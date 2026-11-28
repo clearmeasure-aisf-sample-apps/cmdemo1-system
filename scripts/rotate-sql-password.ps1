@@ -112,8 +112,9 @@ $restarted = 0
 # A static site has no database access at all: only container apps restart.
 foreach ($deployable in @($outputs.deployables.value | Where-Object { $_['containerApp'] })) {
     $app = [string] $deployable.containerApp
-    $holders = [int] ([string] (az containerapp show --name $app --resource-group $resourceGroup --query "length(properties.configuration.secrets[?name=='sql-connection-string'])" --output tsv)).Trim()
-    if ($holders -eq 0) {
+    # An app with no secrets at all has none in its configuration: the names list is then empty, not an error.
+    $secretNames = @(az containerapp show --name $app --resource-group $resourceGroup --query 'properties.configuration.secrets[].name' --output tsv | ForEach-Object { "$_".Trim() })
+    if ('sql-connection-string' -notin $secretNames) {
         Write-Host "$app holds no SQL connection string: left running"
         continue
     }
