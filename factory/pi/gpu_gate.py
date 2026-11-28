@@ -24,9 +24,8 @@ import gpu as G
 BUSY_EXIT = 75
 POLL_S, HEARTBEAT_S = 5, 60
 
-def lock_dir(env=None):
-    env = os.environ if env is None else env
-    d = env.get("FACTORY_PI_LOCK_DIR") or os.path.join(os.path.expanduser("~"), ".config", "factory", "gpu-slots")
+def lock_dir():
+    d = os.environ.get("FACTORY_PI_LOCK_DIR") or os.path.join(os.path.expanduser("~"), ".config", "factory", "gpu-slots")
     os.makedirs(d, exist_ok=True); return os.path.realpath(d)
 
 def caps(env=None):
@@ -39,11 +38,10 @@ def caps(env=None):
 
 def slot_path(g, i): return os.path.join(lock_dir(), f"factory-pi-{g}-slot-{i}.lock")
 
-def slot_dirs(env=None):
+def slot_dirs():
     """Where slots live: the slot dir plus the legacy dir (/tmp: drivers still on old code; $FACTORY_PI_LEGACY_LOCK_DIR)."""
-    env = os.environ if env is None else env
-    legacy = env.get("FACTORY_PI_LEGACY_LOCK_DIR", "" if env.get("FACTORY_PI_LOCK_DIR") else "/tmp")
-    return [lock_dir(env)] + ([os.path.realpath(legacy)] if legacy else [])
+    legacy = os.environ.get("FACTORY_PI_LEGACY_LOCK_DIR", "" if os.environ.get("FACTORY_PI_LOCK_DIR") else "/tmp")
+    return [lock_dir()] + ([os.path.realpath(legacy)] if legacy else [])
 
 def _parent(proc, pid):
     """pid's parent pid, from <proc>/<pid>/stat; 0 when the process is gone or unreadable."""
@@ -96,16 +94,16 @@ def tasks(h, mine=frozenset(), proc="/proc"):
     return sum(1 for i in range(len(sets))
                if not any(sets[j] & ancs[i] for j in range(len(sets)) if j != i))
 
-def try_acquire(g, env=None):
+def try_acquire(g):
     """An inheritable fd holding one of g's slots, or None when g already has cap live holders."""
     if g not in G.GPUS: raise ValueError(f"unknown GPU {g}")
-    cap = caps(env)[g]
-    with open(os.path.join(lock_dir(env), "gate.lock"), "a") as mutex:
+    cap = caps()[g]
+    with open(os.path.join(lock_dir(), "gate.lock"), "a") as mutex:
         fcntl.flock(mutex, fcntl.LOCK_EX)
         mine, h = ancestors(), holders(g)
         if tasks(h, mine) >= cap: return None
         fd = next((x for x in (_lock(slot_path(g, i)) for i in range(cap)) if x is not None), None)
-        legacy = slot_dirs(env)[1:]
+        legacy = slot_dirs()[1:]
         if fd is None or not legacy or any(pids <= mine for pids in h.values()): return fd
         # rollout: also hold a legacy slot, so a run-task still on old code (it only sees /tmp) cannot start beside us
         lfd = next((x for x in (_lock(os.path.join(legacy[0], f"factory-pi-{g}-slot-{i}.lock"))
@@ -127,14 +125,14 @@ def release(fd):
     for x in slot_fds(fd): os.close(x)
     COMPAT.pop(fd, None)
 
-def acquire(g, wait=True, log=sys.stderr, env=None):
+def acquire(g, wait=True, log=sys.stderr):
     t0 = last = time.monotonic()
     while True:
-        fd = try_acquire(g, env=env)
+        fd = try_acquire(g)
         if fd is not None or not wait: return fd
         if time.monotonic() - last >= HEARTBEAT_S:
             last = time.monotonic()
-            print(f"gpu_gate: waiting for a {g} slot ({tasks(holders(g))}/{caps(env)[g]} held, {int(last - t0)} s)", file=log, flush=True)
+            print(f"gpu_gate: waiting for a {g} slot ({tasks(holders(g))}/{caps()[g]} held, {int(last - t0)} s)", file=log, flush=True)
         time.sleep(POLL_S)
 
 def acquire_any(gs, wait=True, log=sys.stderr, max_wait=None):

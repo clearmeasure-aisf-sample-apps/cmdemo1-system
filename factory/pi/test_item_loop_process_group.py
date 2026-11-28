@@ -807,8 +807,12 @@ class GpuGate(unittest.TestCase):   # cmdemo1-system#861: hard caps pro5000 2, p
         rt.__spec__.loader.exec_module(rt)
         os.environ["FACTORY_PI_LOCK_DIR"] = self.env["FACTORY_PI_LOCK_DIR"]
         self.addCleanup(os.environ.pop, "FACTORY_PI_LOCK_DIR", None)
+        # gpu_gate.acquire reads caps from os.environ; remove host FACTORY_GPU_* so the test is hermetic
+        _saved = {k: v for k, v in os.environ.items() if k.startswith("FACTORY_GPU_")}
+        for k in _saved: del os.environ[k]
+        self.addCleanup(os.environ.update, _saved)
         import gpu_gate
-        fd = gpu_gate.acquire("obs", wait=False, env=self.env); self.assertIsNotNone(fd)
+        fd = gpu_gate.acquire("obs", wait=False); self.assertIsNotNone(fd)
         env = dict(self.env, FACTORY_GPU_SLOT_FD=f"obs:{fd}")
         code = "import gpu_gate,sys; print(gpu_gate.held_fd('obs'))"
         run = rt.run_pi([sys.executable, "-c", code], cwd=self.HERE, timeout=20, slot_fd=fd, env=env)
@@ -898,8 +902,12 @@ class SharedRunCmd(PidfileKill, unittest.TestCase):   # cmdemo1-system#839: run-
         rt = self.rt()
         os.environ["FACTORY_PI_LOCK_DIR"] = self.env["FACTORY_PI_LOCK_DIR"]   # the fixture's private slot dir
         self.addCleanup(os.environ.pop, "FACTORY_PI_LOCK_DIR", None)
+        # gpu_gate.acquire reads caps from os.environ; remove host FACTORY_GPU_* so the test is hermetic
+        _saved = {k: v for k, v in os.environ.items() if k.startswith("FACTORY_GPU_")}
+        for k in _saved: del os.environ[k]
+        self.addCleanup(os.environ.update, _saved)
         import gpu_gate
-        fd = gpu_gate.acquire("obs", wait=False, env=self.env)
+        fd = gpu_gate.acquire("obs", wait=False)
         self.assertIsNotNone(fd, "the fixture must really take a slot in the private lock dir")
         self.addCleanup(gpu_gate.release, fd)
         env = dict(self.env, FACTORY_GPU_SLOT_FD=f"obs:{fd}")
