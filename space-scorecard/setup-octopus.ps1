@@ -302,7 +302,7 @@ foreach ($id in $wantedRoles) {
 }
 
 # --- Project ---------------------------------------------------------------------------------------------------
-$projectDescription = "The nightly delivery scorecard of space $space (space-scorecard/ of $SourceRepository): runbook '$($names.Runbook)' harvests every project of the space with cmis, keeps the store as package $($settings.StorePackage) in the built-in feed, renders the pages with Scorecard.Web's export$(if ($cfg['site'] -and $cfg.site['account']) { ", publishes them to https://$($cfg.site.account).blob.core.windows.net/$($cfg.site.container)/index.html" })$(if ($settings.PublishPages) { ", publishes them with a data layer for AI tools to GitHub Pages ($($cfg.site.pages.url), branch $(if ($cfg.site.pages['branch']) { $cfg.site.pages.branch } else { 'gh-pages' }) of $($cfg.site.pages.repo))" }) and attaches them to its task. No deployments; made by space-scorecard/setup-octopus.ps1."
+$projectDescription = "The nightly delivery scorecard of space $space (space-scorecard/ of $SourceRepository): runbook '$($names.Runbook)' harvests every project of the space with cmis, keeps the store as package $($settings.StorePackage) in the built-in feed, renders the pages with Scorecard.Web's export$(if ($cfg['site'] -and $cfg.site['account']) { ", publishes them to https://$($cfg.site.account).blob.core.windows.net/$($cfg.site.container)/index.html" })$(if ($settings.PublishPages) { ", publishes them with a data layer for AI tools to GitHub Pages ($($cfg.site.pages.url), branch $(if ($cfg.site.pages['branch']) { $cfg.site.pages.branch } else { 'gh-pages' }) of $($cfg.site.pages.repo))" }) and attaches them to its task. No deployments, only the Sign-off step the policy asks for; made by space-scorecard/setup-octopus.ps1."
 $project = Find-One @(Invoke-Octopus "/api/$space/projects/all") $names.Project
 if ($project) { Assert-Ours $project 'Project' $project.Description }
 if (-not $project) {
@@ -315,6 +315,42 @@ elseif ($project.Description -cne $projectDescription -or $project.ProjectGroupI
 }
 else { Write-Host "project: $($project.Id) there" }
 $created.project = $project.Id
+
+# --- Sign-off ----------------------------------------------------------------------------------------------------
+# The space's policy prod_has_sign_off asks every project for an enabled manual intervention step that runs in prod
+# (cmdemo1-system #257). The project has no deployment otherwise, so its deployment process holds that step alone:
+# named Sign-off, answered by the team "<prefix> approvers" (octopus/approvers.tf of the system), left out of the
+# first environment of the system's lifecycle like the system project's own. Made again when it is gone or differs.
+$approversName = "$prefix approvers"
+$approvers = Find-One @((Invoke-Octopus "/api/$space/teams?partialName=$([uri]::EscapeDataString($approversName))&take=100").Items | Where-Object { $_.SpaceId -eq $space }) $approversName
+if (-not $approvers) { throw "No team named '$approversName' in $space (the system's Terraform makes it)." }
+$lifecycle = Invoke-Octopus "/api/$space/lifecycles/$($system.LifecycleId)"
+$firstPhase = @($lifecycle.Phases)[0]
+$firstEnvironmentId = @(@($firstPhase.AutomaticDeploymentTargets) + @($firstPhase.OptionalDeploymentTargets) | Where-Object { $_ })[0]
+if (-not $firstEnvironmentId) { throw "The lifecycle $($system.LifecycleId) of $($system.Name) has no environment in its first phase." }
+$signOffProperties = [ordered]@{
+    'Octopus.Action.Manual.BlockConcurrentDeployments' = 'False'
+    'Octopus.Action.Manual.Instructions'               = 'Sign off #{Octopus.Project.Name} #{Octopus.Release.Number} for #{Octopus.Environment.Name}: check the earlier environments, then Proceed with a note, or Abort.'
+    'Octopus.Action.Manual.ResponsibleTeamIds'         = $approvers.Id
+    'Octopus.Action.RunOnServer'                       = 'false'
+}
+$process = Invoke-Octopus "/api/$space/deploymentprocesses/$($project.DeploymentProcessId)"
+$signOffStep = @($process.Steps | Where-Object { $_.Name -ceq 'Sign-off' }) | Select-Object -First 1
+$signOffAction = if ($signOffStep) { @($signOffStep.Actions)[0] } else { $null }
+$signOffRight = $signOffAction -and @($process.Steps).Count -eq 1 -and @($signOffStep.Actions).Count -eq 1 -and $signOffAction.ActionType -ceq 'Octopus.Manual' -and -not $signOffAction.IsDisabled  -and (Test-Same @($signOffAction.ExcludedEnvironments) @($firstEnvironmentId)) -and (Test-Same @($signOffAction.Properties.Keys | Sort-Object) @($signOffProperties.Keys | Sort-Object))  -and @($signOffProperties.Keys | Where-Object { $signOffAction.Properties[$_] -cne $signOffProperties[$_] }).Count -eq 0
+if ($signOffRight) { Write-Host "sign-off: step Sign-off of $($project.Id) as it should be" }
+else {
+    $process.Steps = @([ordered]@{
+            Name = 'Sign-off'; PackageRequirement = 'LetOctopusDecide'; Properties = @{}; Condition = 'Success'; StartTrigger = 'StartAfterPrevious'
+            Actions = @([ordered]@{
+                    Name = 'Sign-off'; ActionType = 'Octopus.Manual'; IsDisabled = $false; IsRequired = $false; Environments = @(); ExcludedEnvironments = @($firstEnvironmentId)
+                    Channels = @(); TenantTags = @(); Packages = @(); Condition = 'Success'; Properties = $signOffProperties
+                })
+        })
+    $process = Invoke-Octopus "/api/$space/deploymentprocesses/$($project.DeploymentProcessId)" Put $process
+    Write-Host "sign-off: step Sign-off of $($project.Id) set (team $($approvers.Id), not in $firstEnvironmentId)"; $changed = $true
+}
+$created.signOff = $project.DeploymentProcessId
 
 # --- Variables -------------------------------------------------------------------------------------------------
 $variableSet = Invoke-Octopus "/api/$space/variables/$($project.VariableSetId)"
