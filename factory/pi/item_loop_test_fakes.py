@@ -40,6 +40,10 @@ def fake_modules(swaps):
         for obj, name, value in reversed(old):
             setattr(obj, name, value)
 
+class PromptMentions:   # mixin for prompt tests (moved out of test_item_loop.py, #1027): every phrase the prompt must name, on one line, needle named on failure
+    def assert_mentions(self, text, *needles):
+        for n in needles: self.assertIn(n, text, n)
+
 def make_driver(issue=1, repo="cmdemo1-workorders", dry_run=True, **kw):
     """Create a standard test Driver; dry_run is explicit so callers can opt out."""
     return L.Driver(repo, issue, dry_run=dry_run, **kw)
