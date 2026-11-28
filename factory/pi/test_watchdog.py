@@ -719,6 +719,84 @@ class OwnGreenPrsEntry(unittest.TestCase):
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "item_loop.py")).read()
         self.assertIn("watchdog.run_checks(log=drv.log, own_prs=True)", src)
 
+class OwnPrGuardsDecomposition(unittest.TestCase):
+    """Pins the decomposition of watchdog._own_pr into the _own_pr_guards helper, the checks_green helper,
+    and the module-level FAIL / PASS comment-body formatters. These tests may fail until the code task lands."""
+
+    REPO = "cmdemo1-workorders"
+    PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
+          "mergeable": "MERGEABLE", "closingIssuesReferences": [{"number": 99}]}
+    LIVE_STATES = [("run", {"repo": REPO, "issue": 99, "pid": os.getpid(), "stage": "implement",
+                             "progress_at": L.now().isoformat()})]
+
+    def test_own_pr_guards_returns_none_for_each_guard_and_issue_when_all_pass(self):
+        # human-authored PR
+        self.assertIsNone(W._own_pr_guards(self.REPO, dict(self.PR, author={"login": "some-human"}), []))
+        # CONFLICTING mergeable PR
+        self.assertIsNone(W._own_pr_guards(self.REPO, dict(self.PR, mergeable="CONFLICTING"), []))
+        # excluded PR number
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 100)}):
+            self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, []))
+        # excluded closing issue
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 99)}):
+            self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, []))
+        # closing issue with a live driver
+        self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, self.LIVE_STATES))
+        # all guards pass: returns the same-repo closing issue number
+        self.assertEqual(W._own_pr_guards(self.REPO, self.PR, []), 99)
+        # all guards pass, but the PR closes no same-repo issue: returns None
+        pr_no_issue = dict(self.PR, closingIssuesReferences=[])
+        self.assertIsNone(W._own_pr_guards(self.REPO, pr_no_issue, []))
+
+    def test_checks_green_makes_one_gh_json_call_and_returns_mergegate_green(self):
+        calls = []
+        def fake_gh_json(gh, args, what):
+            calls.append((list(args), what))
+            return GREEN_CHECKS
+        with mock.patch.object(W, "gh_json", fake_gh_json):
+            self.assertTrue(W.checks_green(self.REPO, self.PR, gh=lambda a: None))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("pr", calls[0][0])
+        self.assertIn("checks", calls[0][0])
+        # not green: a red required check
+        def fake_gh_json_red(gh, args, what):
+            calls.clear()
+            calls.append((list(args), what))
+            return [{"name": "Build result", "bucket": "fail"}]
+        with mock.patch.object(W, "gh_json", fake_gh_json_red):
+            self.assertFalse(W.checks_green(self.REPO, self.PR, gh=lambda a: None))
+        self.assertEqual(len(calls), 1)
+
+    def test_fail_body_formatter_matches_inline_body(self):
+        label = "RTX 5070 Ti"
+        findings = "- a finding\n- another finding"
+        body = W.fail_body(label, findings)
+        self.assertTrue(body.startswith("Review \u2192 In Progress\n\nReview: FAIL (watchdog independent review on the "
+                                        + label + ")."))
+        self.assertIn(W.scrub(findings)[:3000], body)
+        self.assertTrue(body.endswith("The watchdog will not merge this PR until the findings are addressed with a new commit."))
+        # byte-identical to what _own_pr_verdict_action builds inline
+        expected = (f"Review \u2192 In Progress\n\nReview: FAIL (watchdog independent review on the {label}).\n\n"
+                    f"{W.scrub(findings)[:3000]}\n\nThe watchdog will not merge this PR until the findings are "
+                    "addressed with a new commit.")
+        self.assertEqual(body, expected)
+
+    def test_pass_body_formatter_matches_inline_body(self):
+        label = "RTX 5070 Ti"
+        pr_number = 100
+        head_ref_oid = "abc123def456"
+        body = W.pass_body(label, pr_number, head_ref_oid)
+        self.assertTrue(body.startswith("Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the "
+                                        + label + ")."))
+        self.assertIn("PR #100", body)
+        self.assertIn("--match-head-commit", body)
+        self.assertIn(head_ref_oid[:8], body)
+        self.assertTrue(body.endswith("(the branch stays for the record)."))
+        # byte-identical to what _own_pr_verdict_action builds inline
+        expected = (f"Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the {label}). Squash-merged PR "
+                    f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")
+        self.assertEqual(body, expected)
+
 class PiReviewDefault(unittest.TestCase):
     """Check 3's default review runner: one run-task on the given (non-author) GPU with the diff in the prompt;
     the record's result and the findings file become the ReviewVerdict pair."""

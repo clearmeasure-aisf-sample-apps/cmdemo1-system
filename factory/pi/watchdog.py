@@ -598,7 +598,18 @@ JEFFREY_HOLD = "Not merging until Jeffrey confirms"   # a human hold: the watchd
 HOLD_FAIL = "Review: FAIL"
 HOLD_BLOCKER = "Blocker:"
 PASS_MARK = "Review: PASS"
-REVIEW_DIFF_LIMIT = 24000   # the diff copy in the review prompt (any GPU may take it: size for the smallest)
+REVIEW_DIFF_LIMIT = 24000
+
+def fail_body(label, findings):
+    """The review-FAIL comment body check 3 posts on the closing issue and the PR after an independent FAIL."""
+    return (f"Review \u2192 In Progress\n\nReview: FAIL (watchdog independent review on the {label}).\n\n"
+            f"{scrub(findings)[:3000]}\n\nThe watchdog will not merge this PR until the findings are "
+            "addressed with a new commit.")
+
+def pass_body(label, pr_number, head_ref_oid):
+    """The review-PASS comment body check 3 posts after squash-merging a passed independent review."""
+    return (f"Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the {label}). Squash-merged PR "
+            f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")   # the diff copy in the review prompt (any GPU may take it: size for the smallest)
 
 def green_pr_hold(comments, head_at):
     """Check 3's pure rule: the hold on a green, mergeable, unmerged bot PR. `comments` is the PR's journal
@@ -668,59 +679,116 @@ def pi_review(repo, pr, issue, gpu, gh=None, runner=None):
         findings = scrub(open(out).read()) if os.path.exists(out) else None
         return rec.get("result"), findings   # the bare pair: the caller maps it through L.review_verdict
 
-def _own_pr(repo, pr, states, gh, up, busy, review, clock, log):
-    """Check 3 for one open PR. Returns 'merged', 'review-fail', 'wait' or None (not an own bot PR / not green /
-    held / left to the driver): a comment lands only on 'merged' and 'review-fail', through post_comment's guards
-    (excluded items and live, progressing drivers are never commented on)."""
+def comment_issue_and_pr(repo, issue, pr_number, body, states, gh, clock, log):
+    """The repeated post-on-issue-then-PR sequence of check 3's comment paths: post `body` on the closing issue
+    (when there is one) and then on the PR, each through post_comment's guards (a failed or withheld issue post
+    is not retried on the PR, exactly as the inline sequence behaved). Returns True only when the issue post
+    landed (the PR post is best-effort in that case)."""
+    if issue is not None:
+        if not post_comment(repo, issue, body, states, gh=gh, clock=clock, log=log):
+            return False
+        post_comment(repo, pr_number, body, states, gh=gh, clock=clock, log=log)   # the PR post rides on the issue post's guards
+        return True
+    return post_comment(repo, pr_number, body, states, gh=gh, clock=clock, log=log) is not None
+
+def _own_pr_guards(repo, pr, states):
+    """Check 3's gh-free guards for one open PR, in order: the author must be the bot, the PR must be mergeable,
+    the PR and its closing issue must not be excluded, and the closing issue must not have a live driver (a live
+    driver owns the PR -- check 2's rule). Returns the same-repo closing issue number (or None when the PR closes
+    no same-repo issue) when every guard passes, else None (the caller skips the PR: it is not an own bot PR, not
+    mergeable, excluded, or owned by a live driver)."""
     if (pr.get("author") or {}).get("login") != L.BOT: return None
     if pr.get("mergeable") != "MERGEABLE": return None
     issues = _same_repo_issues(repo, pr)
     issue = issues[0] if issues else None
     if excluded(repo, pr["number"]) or (issue is not None and excluded(repo, issue)): return None
     if issue is not None and driver_alive(states, repo, issue): return None   # a live driver owns the PR (check 2's rule)
+    return issue
+
+def checks_green(repo, pr, gh):
+    """Check 3's green guard, the one gh call _own_pr_guards leaves out: the PR's required checks must be green
+    (item_loop's MergeGate)."""
     cs = gh_json(gh, ["pr", "checks", str(pr["number"]), "-R", f"{L.ORG}/{repo}", "--json", "name,bucket"], "gh pr checks failed")
-    if not L.MergeGate(cs, L.REQUIRED.get(repo)).green(): return None
+    return L.MergeGate(cs, L.REQUIRED.get(repo)).green()
+
+def _own_pr_hold(repo, pr, issue, gh):
+    """Check 3's two-pass green_pr_hold resolution for one open PR: the PR's journal (its own comments plus the
+    closing issue's, when there is one) is judged with no commit time first, and only a non-jeffrey hold
+    (a `Review: FAIL` or `Blocker:` that a commit can address) re-runs the rule with the head commit's committer
+    time (head_commit_at, one REST call -- jeffrey holds are unconditional and never re-judged). Returns the
+    hold (green_pr_hold's (kind, comment) pair) or None when the PR may be reviewed and merged."""
     comments = issue_comments(repo, pr["number"], gh)
     if issue is not None: comments += issue_comments(repo, issue, gh)
     hold = green_pr_hold(comments, None)
     if hold is not None and hold[0] != "jeffrey":   # only FAIL / Blocker holds can be addressed by a commit
         hold = green_pr_hold(comments, head_commit_at(repo, pr, gh))
-    if hold is not None:
-        log("watchdog own-prs: %s PR #%s held (%s): %s" % (repo, pr["number"], hold[0], scrub(hold[1]["body"][:200])))
-        return None
-    authors = author_gpus(states, repo, issue) if issue is not None else []
+    return hold
+
+def _reviewer_gpu_pick(authors, up, busy):
+    """Check 3's reviewer-GPU pick: the first healthy, non-busy non-author reviewer GPU (G.reviewer_gpus' order)
+    or None when no such GPU is free (the caller logs the wait)."""
     rv = [g for g in G.reviewer_gpus(authors, up) if g not in busy]
-    if not rv:
-        log("watchdog own-prs: %s PR #%s waits: no healthy non-author GPU free (authors %s)"
-            % (repo, pr["number"], ", ".join(authors) or "unknown"))
-        return "wait"
-    v = review(repo, pr["number"], issue, rv[0])
-    verdict = v if isinstance(v, L.ReviewVerdict) else L.review_verdict(*v)   # a bare (result, findings) pair takes the INFRA rule
-    label = G.GPUS[rv[0]]["label"]
+    return rv[0] if rv else None
+
+def _own_pr_verdict_action(repo, pr, issue, gpu, verdict, gh, states, clock, log):
+    """Check 3's verdict-action branches for one reviewed PR: an INFRA verdict waits (nothing about the code:
+    no action, no comment, the next pass retries); a FAIL verdict posts the review-FAIL comment on the closing
+    issue and the PR (comment_issue_and_pr) and returns 'review-fail'; a PASS verdict squash-merges with
+    --match-head-commit (item_loop.merge_args: never --delete-branch) and, when the merge succeeds, posts the
+    review-PASS comment on the issue and the PR (comment_issue_and_pr) and returns 'merged' -- a failed merge
+    waits (the next pass retries; a failed merge is not an action that gets a comment)."""
+    label = G.GPUS[gpu]["label"]
     if verdict.is_infra:
         log("watchdog own-prs: %s PR #%s review infra failure on %s: %s"
-            % (repo, pr["number"], rv[0], scrub(verdict.findings)[:300]))
+            % (repo, pr["number"], gpu, scrub(verdict.findings)[:300]))
         return "wait"   # nothing about the code: no action, no comment, the next pass retries
     if verdict.is_fail:
-        body = (f"Review \u2192 In Progress\n\nReview: FAIL (watchdog independent review on the {label}).\n\n"
-                f"{scrub(verdict.findings)[:3000]}\n\nThe watchdog will not merge this PR until the findings are "
-                "addressed with a new commit.")
-        if post_comment(repo, issue if issue is not None else pr["number"], body, states, gh=gh, clock=clock, log=log):
-            if issue is not None:   # the FAIL goes on the PR too, so the PR never looks clean (the driver's rule)
-                post_comment(repo, pr["number"], body, states, gh=gh, clock=clock, log=log)
-            log("watchdog own-prs: %s PR #%s review FAIL on %s" % (repo, pr["number"], rv[0]))
+        body = fail_body(label, verdict.findings)
+        if comment_issue_and_pr(repo, issue, pr["number"], body, states, gh, clock, log):
+            log("watchdog own-prs: %s PR #%s review FAIL on %s" % (repo, pr["number"], gpu))
         return "review-fail"
     m = gh(L.merge_args(f"{L.ORG}/{repo}", pr["number"], pr["headRefOid"]))   # squash, --match-head-commit, never --delete-branch
     if m.returncode != 0:
         log("watchdog own-prs: merge of %s PR #%s failed: %s" % (repo, pr["number"], scrub(m.stdout or "")))
         return "wait"   # the next pass retries; a failed merge is not an action that gets a comment
-    body = (f"Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the {label}). Squash-merged PR "
-            f"#{pr['number']} with --match-head-commit {str(pr['headRefOid'])[:8]} (the branch stays for the record).")
-    if issue is not None:
-        post_comment(repo, issue, body, states, gh=gh, clock=clock, log=log)
-    post_comment(repo, pr["number"], body, states, gh=gh, clock=clock, log=log)
-    log("watchdog own-prs: merged %s PR #%s after an independent review on %s" % (repo, pr["number"], rv[0]))
+    body = pass_body(label, pr["number"], pr["headRefOid"])
+    comment_issue_and_pr(repo, issue, pr["number"], body, states, gh, clock, log)
+    log("watchdog own-prs: merged %s PR #%s after an independent review on %s" % (repo, pr["number"], gpu))
     return "merged"
+
+def _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clock, log):
+    """Check 3's review-through-merge tail for one guard-passed, checks-green, unheld PR: pick the reviewer GPU
+    (author_gpus + G.reviewer_gpus, avoiding the busy GPUs -- a no-free-GPU case logs the wait and waits), run the
+    review (pi_review's bare (result, findings) pair or a ReviewVerdict, mapped through L.review_verdict), then act
+    on the verdict via _own_pr_verdict_action. Returns 'merged', 'review-fail' or 'wait'."""
+    authors = author_gpus(states, repo, issue) if issue is not None else []
+    rv = _reviewer_gpu_pick(authors, up, busy)
+    if rv is None:
+        log("watchdog own-prs: %s PR #%s waits: no healthy non-author GPU free (authors %s)"
+            % (repo, pr["number"], ", ".join(authors) or "unknown"))
+        return "wait"
+    v = review(repo, pr["number"], issue, rv)
+    verdict = v if isinstance(v, L.ReviewVerdict) else L.review_verdict(*v)   # a bare (result, findings) pair takes the INFRA rule
+    return _own_pr_verdict_action(repo, pr, issue, rv, verdict, gh, states, clock, log)
+
+def _own_pr(repo, pr, states, gh, up, busy, review, clock, log):
+    """Check 3 for one open PR. Returns 'merged', 'review-fail', 'wait' or None (not an own bot PR / not green /
+    held / left to the driver): a comment lands only on 'merged' and 'review-fail', through post_comment's guards
+    (excluded items and live, progressing drivers are never commented on)."""
+    issue = _own_pr_guards(repo, pr, states)
+    if issue is None and ((pr.get("author") or {}).get("login") != L.BOT
+                          or pr.get("mergeable") != "MERGEABLE"
+                          or excluded(repo, pr["number"])
+                          or _same_repo_issues(repo, pr)):
+        # _own_pr_guards also returns None when every guard passed but the PR closes no same-repo issue (that
+        # case has none of these true and continues); every other None is a failed guard and the PR is skipped
+        return None
+    if not checks_green(repo, pr, gh): return None
+    hold = _own_pr_hold(repo, pr, issue, gh)
+    if hold is not None:
+        log("watchdog own-prs: %s PR #%s held (%s): %s" % (repo, pr["number"], hold[0], scrub(hold[1]["body"][:200])))
+        return None
+    return _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clock, log)
 
 def own_green_prs_check(repos=REPOS, gh=None, health=None, clock=None, log=None, review=None):
     """Check 3: an own (cm-ai-ops-bot) PR that is green, mergeable and unmerged gets the independent Pi review on
