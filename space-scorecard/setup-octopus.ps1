@@ -325,8 +325,8 @@ $approversName = "$prefix approvers"
 $approvers = Find-One @((Invoke-Octopus "/api/$space/teams?partialName=$([uri]::EscapeDataString($approversName))&take=100").Items | Where-Object { $_.SpaceId -eq $space }) $approversName
 if (-not $approvers) { throw "No team named '$approversName' in $space (the system's Terraform makes it)." }
 $lifecycle = Invoke-Octopus "/api/$space/lifecycles/$($system.LifecycleId)"
-$firstPhase = @($lifecycle.Phases)[0]
-$firstEnvironmentId = @(@($firstPhase.AutomaticDeploymentTargets) + @($firstPhase.OptionalDeploymentTargets) | Where-Object { $_ })[0]
+$firstPhase = @($lifecycle.Phases) | Select-Object -First 1
+$firstEnvironmentId = if ($firstPhase) { @(@($firstPhase['AutomaticDeploymentTargets']) + @($firstPhase['OptionalDeploymentTargets']) | Where-Object { $_ })[0] }
 if (-not $firstEnvironmentId) { throw "The lifecycle $($system.LifecycleId) of $($system.Name) has no environment in its first phase." }
 $signOffProperties = [ordered]@{
     'Octopus.Action.Manual.BlockConcurrentDeployments' = 'False'
@@ -337,16 +337,17 @@ $signOffProperties = [ordered]@{
 $process = Invoke-Octopus "/api/$space/deploymentprocesses/$($project.DeploymentProcessId)"
 $signOffStep = @($process.Steps | Where-Object { $_.Name -ceq 'Sign-off' }) | Select-Object -First 1
 $signOffAction = if ($signOffStep) { @($signOffStep.Actions)[0] } else { $null }
-$signOffRight = $signOffAction -and @($process.Steps).Count -eq 1 -and @($signOffStep.Actions).Count -eq 1 -and $signOffAction.ActionType -ceq 'Octopus.Manual' -and -not $signOffAction.IsDisabled  -and (Test-Same @($signOffAction.ExcludedEnvironments) @($firstEnvironmentId)) -and (Test-Same @($signOffAction.Properties.Keys | Sort-Object) @($signOffProperties.Keys | Sort-Object))  -and @($signOffProperties.Keys | Where-Object { $signOffAction.Properties[$_] -cne $signOffProperties[$_] }).Count -eq 0
+$signOffRight = $signOffAction -and @($signOffStep.Actions).Count -eq 1 -and $signOffAction.ActionType -ceq 'Octopus.Manual' -and -not $signOffAction.IsDisabled  -and (Test-Same @($signOffAction.ExcludedEnvironments) @($firstEnvironmentId)) -and (Test-Same @($signOffAction.Properties.Keys | Sort-Object) @($signOffProperties.Keys | Sort-Object))  -and @($signOffProperties.Keys | Where-Object { $signOffAction.Properties[$_] -cne $signOffProperties[$_] }).Count -eq 0
 if ($signOffRight) { Write-Host "sign-off: step Sign-off of $($project.Id) as it should be" }
 else {
+    # Any other step of the process stays; the Sign-off goes first, once.
     $process.Steps = @([ordered]@{
             Name = 'Sign-off'; PackageRequirement = 'LetOctopusDecide'; Properties = @{}; Condition = 'Success'; StartTrigger = 'StartAfterPrevious'
             Actions = @([ordered]@{
                     Name = 'Sign-off'; ActionType = 'Octopus.Manual'; IsDisabled = $false; IsRequired = $false; Environments = @(); ExcludedEnvironments = @($firstEnvironmentId)
                     Channels = @(); TenantTags = @(); Packages = @(); Condition = 'Success'; Properties = $signOffProperties
                 })
-        })
+        }) + @($process.Steps | Where-Object { $_.Name -cne 'Sign-off' })
     $process = Invoke-Octopus "/api/$space/deploymentprocesses/$($project.DeploymentProcessId)" Put $process
     Write-Host "sign-off: step Sign-off of $($project.Id) set (team $($approvers.Id), not in $firstEnvironmentId)"; $changed = $true
 }
