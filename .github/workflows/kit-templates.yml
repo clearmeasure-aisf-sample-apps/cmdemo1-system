@@ -74,7 +74,7 @@ jobs:
           repositories: ${{ steps.follow.outputs.kit-name }}
           permission-contents: read
 
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
         if: steps.follow.outputs.on == 'true'
         with:
           repository: ${{ vars.KIT_REPOSITORY }}

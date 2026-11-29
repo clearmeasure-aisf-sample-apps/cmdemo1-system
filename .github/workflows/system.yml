@@ -59,7 +59,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
 
       - name: Build and push the acceptance-test worker image
         env:
@@ -87,7 +87,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: octopus
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
 
       - name: Sign in to Octopus
         uses: OctopusDeploy/login@v2
@@ -135,7 +135,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: octopus
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
 
       - name: Package this commit
         id: package

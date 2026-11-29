@@ -41,7 +41,7 @@ jobs:
     steps:
       # The whole history: the pins of environments/<env>/versions.json say when each release reached each
       # environment.
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 

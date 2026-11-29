@@ -48,7 +48,7 @@ jobs:
     # (the default is six hours; issue #1282).
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
 
       # The checks compare Git, Octopus and Azure at rest, so they first wait until no Octopus task runs. They sign in to
       # Azure only after that: a GitHub OIDC sign-in cannot fetch new tokens (such as the registry's) an hour later.
@@ -163,7 +163,7 @@ jobs:
       outcome: ${{ steps.own.outcome }}
       failed: ${{ steps.result.outputs.failed }}
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
