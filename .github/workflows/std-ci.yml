@@ -283,7 +283,7 @@ jobs:
             echo "solution=$(jq -r .solution <<<"$CFG")"
           } >> "$GITHUB_OUTPUT"
       - name: Qodana scan (community linter, no Qodana Cloud token)
-        uses: JetBrains/qodana-action@v2025.2
+        uses: JetBrains/qodana-action@v2026.3
         with:
           args: --linter,${{ steps.q.outputs.linter }},--solution,${{ steps.q.outputs.solution }},--baseline,${{ steps.q.outputs.baseline }},--fail-threshold,${{ steps.q.outputs.threshold }}
           results-dir: ${{ runner.temp }}/qodana/results
