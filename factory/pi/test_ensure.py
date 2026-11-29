@@ -10,7 +10,7 @@ Run: python3 -m unittest factory/pi/test_ensure.py"""
 import json, os, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import item_loop as L
-from item_loop_test_fakes import PLAN, fake_home, make_driver, fake_gh
+from item_loop_test_fakes import PLAN, fake_home, make_driver, driver_with_gh
 
 class EnsureIssueTests(unittest.TestCase):   # cmdemo1-system#831: the shared ensure_issue helper - mocked self.gh, no network
     """Every test records each d.gh call (positional args and kwargs) and asserts them exactly:
@@ -20,12 +20,10 @@ class EnsureIssueTests(unittest.TestCase):   # cmdemo1-system#831: the shared en
     REPO = "cmdemo1-system"
 
     def driver_and_gh(self, titles, create_rc=0, create_stdout="123\n"):
-        d = make_driver(repo=self.REPO, issue=831)
-        gh = fake_gh({
+        d, gh = driver_with_gh({
             ('api',): json.dumps(titles),
             ('issue', 'create'): (create_rc, create_stdout),
-        })
-        d.gh = gh
+        }, repo=self.REPO, issue=831)
         return d, gh.calls
 
     def test_creates_when_title_absent_and_returns_issue_number(self):
@@ -33,13 +31,13 @@ class EnsureIssueTests(unittest.TestCase):   # cmdemo1-system#831: the shared en
             d, calls = self.driver_and_gh(["Some other followup"])
             self.assertEqual(d.ensure_issue("New followup", "Body text", "enhancement", assignee=L.BOT), "123")
             full = f"{L.ORG}/{self.REPO}"   # the default repo is self.repo, as a full repo name
-            list_args, list_kw = calls[0]
+            list_args, list_kw = calls[0].args, calls[0].kwargs
             self.assertEqual(list_args, ["api", f"repos/{full}/issues?state=open&labels=enhancement&per_page=100",
                                         "--jq", "[.[].title]"])
             self.assertEqual(list_kw, {"check": False})
-            create_args, create_kw = calls[1]
+            create_args, create_kw = calls[1].args, calls[1].kwargs
             self.assertEqual(create_kw, {"write": True, "check": False})
-            body_f = create_args[create_args.index("--body-file") + 1]
+            body_f = calls[1].arg_value('--body-file')
             self.assertTrue(body_f.startswith(d.run_dir + os.sep + "logs" + os.sep), body_f)
             self.assertIn(L.scrub("Body text"), open(body_f).read())
             self.assertEqual(create_args, ["issue", "create", "-R", full, "--title", "New followup",
@@ -51,8 +49,8 @@ class EnsureIssueTests(unittest.TestCase):   # cmdemo1-system#831: the shared en
             d, calls = self.driver_and_gh(["Some other followup"])
             self.assertEqual(d.ensure_issue("New followup", "Body text", "enhancement"), "123")
             full = f"{L.ORG}/{self.REPO}"
-            create_args, create_kw = calls[1]
-            body_f = create_args[create_args.index("--body-file") + 1]
+            create_args, create_kw = calls[1].args, calls[1].kwargs
+            body_f = calls[1].arg_value('--body-file')
             self.assertEqual(create_args, ["issue", "create", "-R", full, "--title", "New followup",
                                            "--body-file", body_f, "--label", "enhancement"])
             self.assertEqual(create_kw, {"write": True, "check": False})
@@ -76,8 +74,8 @@ class EnsureIssueTests(unittest.TestCase):   # cmdemo1-system#831: the shared en
             full = f"{L.ORG}/{self.REPO}"
             self.assertEqual(d.ensure_issue("Fix: A", "Body text", "fix-forward", assignee=L.BOT, case_insensitive=False), "123")
             self.assertEqual(len(calls), 2)   # different case is not a duplicate: it is created
-            create_args, create_kw = calls[1]
-            body_f = create_args[create_args.index("--body-file") + 1]
+            create_args, create_kw = calls[1].args, calls[1].kwargs
+            body_f = calls[1].arg_value('--body-file')
             self.assertEqual(create_args, ["issue", "create", "-R", full, "--title", "Fix: A",
                                            "--body-file", body_f, "--label", "fix-forward", "--assignee", L.BOT])
             self.assertEqual(create_kw, {"write": True, "check": False})
@@ -87,9 +85,9 @@ class EnsureIssueTests(unittest.TestCase):   # cmdemo1-system#831: the shared en
             d, calls = self.driver_and_gh([])
             self.assertEqual(d.ensure_issue("New followup", "Body text", "enhancement", repo="other"), "123")
             full = f"{L.ORG}/other"
-            self.assertEqual(calls[0][0][1], f"repos/{full}/issues?state=open&labels=enhancement&per_page=100")
-            create_args, _ = calls[1]
-            self.assertEqual(create_args[create_args.index("-R") + 1], full)
+            self.assertEqual(calls[0].cmd[1], f"repos/{full}/issues?state=open&labels=enhancement&per_page=100")
+            create_args = calls[1].args
+            self.assertEqual(calls[1].arg_value('-R'), full)
 
     def test_create_failure_returns_none(self):
         with fake_home() as h:
@@ -109,18 +107,16 @@ class EnsurePrTests(unittest.TestCase):   # cmdemo1-system#922: the shared ensur
     def driver_and_gh(self, list_stdout="", create_stdout="", create_rc=0, saved_pr=None, issue=922):
         """A dry-run driver with its plan/default/gpu/run_id set and self.gh mocked: `pr list` answers `list_stdout`,
         `pr create` answers (create_rc, create_stdout). Returns (driver, call recorder)."""
-        d = make_driver(repo=self.REPO, issue=issue)
+        d, gh = driver_with_gh({
+            ('pr', 'list'): list_stdout,
+            ('pr', 'create'): (create_rc, create_stdout),
+        }, repo=self.REPO, issue=issue)
         d.s["plan"] = PLAN
         d.s["default"] = "main"
         d.s["gpu"] = "obs"
         d.s["run_id"] = "run922"
         if saved_pr is not None: d.s["pr"] = saved_pr
         d.usage = lambda final=False: "usage"
-        gh = fake_gh({
-            ('pr', 'list'): list_stdout,
-            ('pr', 'create'): (create_rc, create_stdout),
-        })
-        d.gh = gh
         return d, gh.calls
 
     def test_saved_pr_shortcut_returns_without_gh_call(self):
@@ -136,9 +132,9 @@ class EnsurePrTests(unittest.TestCase):   # cmdemo1-system#922: the shared ensur
             self.assertEqual(d.s["pr"], 55)
             # exactly one gh call: the pr list; no create
             self.assertEqual(len(calls), 1)
-            args, kw = calls[0]
+            args, kw = calls[0].args, calls[0].kwargs
             self.assertEqual(args[0:2], ["pr", "list"])
-            self.assertEqual(args[args.index("--head") + 1], PLAN["branch"])
+            self.assertEqual(calls[0].arg_value('--head'), PLAN["branch"])
             self.assertEqual(kw.get("check"), False)
 
     def test_creates_new_pr_when_none_open(self):
@@ -147,14 +143,14 @@ class EnsurePrTests(unittest.TestCase):   # cmdemo1-system#922: the shared ensur
             d, calls = self.driver_and_gh(list_stdout="", create_stdout=url + "\n")
             self.assertEqual(d.ensure_pr("abc123def"), 42)
             self.assertEqual(d.s["pr"], 42)
-            verbs = [(a[0], a[1]) for a, _ in calls if a]
+            verbs = [(c.args[0], c.args[1]) for c in calls if c.args]
             # the first two gh calls are the find-then-create; move/comment add api/graphql + issue/comment after
             self.assertEqual(verbs[0], ("pr", "list")); self.assertEqual(verbs[1], ("pr", "create"))
-            create_args = next(a for a, _ in calls if a and a[0:2] == ["pr", "create"])
+            create_args = next(c.args for c in calls if c.args and c.args[0:2] == ["pr", "create"])
             self.assertEqual(create_args, ["pr", "create", "-R", f"{L.ORG}/{self.REPO}",
                                            "--head", PLAN["branch"], "--base", "main", "--title", PLAN["pr_title"],
                                            "--body-file", create_args[create_args.index("--body-file") + 1]])
-            self.assertEqual(next(k for a, k in calls if a and a[0:2] == ["pr", "create"]).get("write"), True)
+            self.assertEqual(next(c.kwargs for c in calls if c.args and c.args[0:2] == ["pr", "create"]).get("write"), True)
 
     def test_create_pr_parses_number_from_url_with_trailing_slash(self):
         with fake_home():
