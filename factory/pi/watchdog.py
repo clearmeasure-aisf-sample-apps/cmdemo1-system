@@ -132,36 +132,13 @@ def wip_full(states, repo, me=None, alive=L.pid_alive):
     """True while the repo is at its WIP cap (item_loop's repo_wip): a check must not open new work there."""
     return L.repo_wip(states, repo, me, alive) >= wip_limit(repo)
 
-class StateLookup:
-    """A one-pass index of the raw state list for O(1) item lookups: {(repo, int(issue)): state} over every
-    (run, state) pair, with the (repo, int(issue)) key canonicalized through L.Item so str issue numbers
-    normalize in one place. .get(item) returns the state dict, or {} when the item has no recorded run."""
-    def __init__(self, states):
-        self._m = {}
-        for _, s in states or []:
-            repo, issue = s.get("repo"), s.get("issue")
-            if repo is None or issue is None:
-                continue
-            key = L.Item(repo, int(issue))
-            if key not in self._m:
-                self._m[key] = s   # first state wins, matching next() semantics
-
-    def get(self, item):
-        """The state dict for `item` ((repo, issue), issue as int or str), or {} when absent."""
-        repo, issue = item
-        return self._m.get(L.Item(repo, int(issue)), {})
-
-    def items(self):
-        return self._m.items()
-
-def state_lookup(states):
-    """Build a StateLookup index from a raw state list (the [(run, state)] pairs from L.all_states())."""
-    return StateLookup(states)
-
 def state_index(states):
-    """The per-run (repo, int(issue)) -> state dict that makes state_for an O(1) lookup (#1092): build it once
-    per check run (fix_handoff_check, own_green_prs_check, own_pr_red_check, bot_enhancement_count) and pass the
-    index in. First entry wins on a duplicate (repo, issue), matching the old linear scan."""
+    """The one-pass (repo, int(issue)) -> state index over the raw [(run, state)] list: the single build every
+    O(1) item lookup in the watchdog shares (#1092), so the (repo, int(issue)) key is canonicalized in one place
+    (str issue numbers normalize to int here). Returns a plain dict keyed by (repo, int(issue)) -- an L.Item is
+    equal to and hashes like that tuple, so .get accepts either. Build it once per check run
+    (fix_handoff_check, own_green_prs_check, own_pr_red_check, bot_enhancement_count) and pass the index in.
+    First entry wins on a duplicate (repo, issue), matching the old next(...) linear scan."""
     m = {}
     for _, s in states or []:
         repo, issue = s.get("repo"), s.get("issue")
@@ -174,14 +151,12 @@ def state_index(states):
 
 def state_for(states, item, index=None):
     """The item's driver state ({} when the item has no recorded run): the one (repo, issue) lookup every check
-    uses for the driver-alive guard and the author-GPU rule. Pass a prebuilt `index` (state_index) for an O(1)
-    lookup; with `index=None` it builds state_index(states) once and does the same lookup."""
-    if isinstance(states, StateLookup):
-        return states.get(item)
+    uses for the driver-alive guard and the author-GPU rule. `states` is the raw [(run, state)] list; pass a
+    prebuilt `index` (the dict from state_index) for an O(1) lookup, otherwise one is built from `states`."""
+    repo, issue = item
     if index is not None:
-        repo, issue = item
         return index.get((repo, int(issue)), {})
-    return state_index(states).get((item[0], int(item[1])), {})
+    return state_index(states).get((repo, int(issue)), {})
 
 def gh_subprocess(args):
     return subprocess.run(["gh", *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -209,7 +184,9 @@ def post_comment(item, body, states, gh=None, clock=None, log=None, gapper=None,
     and its driver must not be alive and progressing; a comment lands at least COMMENT_GAP_S after the
     watchdog's own last comment on that item (its own tracking, kept in this module) and after the item's
     last driver comment (read from the caller's state, never written there); the posted body is scrubbed.
-    Returns the posted body, or None when nothing was posted."""
+    `states` is the raw [(run, state)] list (the caller's source of truth); pass the check's prebuilt `index`
+    (state_index(states)) for an O(1) driver-state lookup -- the index is built from the same `states`, so they
+    cannot drift apart. Returns the posted body, or None when nothing was posted."""
     gapper = gapper or _gapper
     clock = clock or L.now
     log = log or print
@@ -338,8 +315,9 @@ def driver_alive(states, item, alive=None):
     """True when any driver run for the item has a live pid: a running driver (mid-fix, waiting on CI or a review
     GPU) is never reported as a hand-off that did not run, however stale its progress stamp is."""
     alive = alive or L.pid_alive
-    idx = states if isinstance(states, StateLookup) else state_lookup(states)
-    return alive(idx.get(item).get("pid"))
+    repo, issue = item
+    issue = int(issue)
+    return any(s.get("repo") == repo and s.get("issue") == issue and alive(s.get("pid")) for _, s in states or [])
 
 def _stalled_pr(repo, pr, states, gh, clock):
     """(issue, fail_at) when this open PR is a driver PR whose fix-up hand-off stalled, else None."""
@@ -347,7 +325,7 @@ def _stalled_pr(repo, pr, states, gh, clock):
     issues = _same_repo_issues(repo, pr)   # same-repo issues only
     if not issues or excluded(L.Item(repo, issues[0])) or excluded(L.Item(repo, pr["number"])): return None
     issue = issues[0]
-    if driver_alive(states, L.Item(repo, issue)): return None
+    if driver_alive(states, L.Item(repo, issue)): return None   # driver_alive scans states directly (any live pid wins)
     comments = issue_comments(repo, issue, gh)
     if fix_handoff_stalled(comments, None, clock()) is None: return None   # cheap: no stale FAIL, no commit lookup
     fail_at = fix_handoff_stalled(comments, head_commit_at(repo, pr, gh), clock())
@@ -361,7 +339,9 @@ def fix_handoff_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
     no fix commit, no activity and no live driver for the item, post one flagged comment on the issue and on the PR (post_comment's guards apply:
     excluded items and live, progressing drivers are left alone). Read-only otherwise: it never relaunches anything."""
     clock = clock or L.now; log = log or print; gh = gh or gh_subprocess
-    states = L.all_states(); idx = state_index(states); flagged = []; failed = []
+    states = L.all_states()
+    idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
+    flagged = []; failed = []
     for repo in repos:
         try:
             prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
@@ -574,7 +554,7 @@ def bot_enhancement_count(repos, gh, states=None):
     "are returned for the title dedupe. Returns (count, open titles lower-cased); raises RuntimeError on a failed\n"
     "lookup (the caller then files nothing, as file_fix_forward does on a failed lookup)."""
     states = states if states is not None else L.all_states()
-    idx = state_index(states)
+    idx = state_index(states)   # the (repo, int(issue)) index built once from states
     total, titles = 0, set()
     for repo in repos:
         r = gh(["api", "--paginate", f"repos/{L.ORG}/{repo}/issues?state=open&labels={','.join(ENH_LABELS)}&assignee={L.BOT}&per_page=100",
@@ -712,7 +692,8 @@ def green_pr_hold(comments, head_at):
 def author_gpus(states, item, index=None):
     """The GPUs a watchdog review must avoid for this item: the driver's recorded GPU plus every GPU that ran an
     authoring call (item_loop's author-gpus rule). [] when the item has no recorded state (author unknown: any
-    healthy GPU is offered, and the pick is logged). Pass a prebuilt `index` (state_index) for an O(1) lookup."""
+    healthy GPU is offered, and the pick is logged). Pass the check's prebuilt `index` (state_index(states)) for
+    an O(1) lookup; the index is built from the same `states`, so they cannot drift apart."""
     st = state_for(states, item, index)
     gs = [st.get("gpu")] + list(st.get("author_gpus") or [])
     return [g for g in dict.fromkeys(gs) if g in G.GPUS]
@@ -758,8 +739,9 @@ def pi_review(repo, pr, issue, gpu, gh=None, runner=None):
 def comment_issue_and_pr(repo, issue, pr_number, body, states, gh, clock, log, index=None):
     """The repeated post-on-issue-then-PR sequence of check 3's comment paths: post `body` on the closing issue
     (when there is one) and then on the PR, each through post_comment's guards (a failed or withheld issue post
-    is not retried on the PR, exactly as the inline sequence behaved). Returns True only when the issue post
-    landed (the PR post is best-effort in that case)."""
+    is not retried on the PR, exactly as the inline sequence behaved). Forwards the check's prebuilt `index` to
+    post_comment for an O(1) lookup. Returns True only when the issue post landed (the PR post is best-effort in
+    that case)."""
     if issue is not None:
         if not post_comment(L.Item(repo, issue), body, states, gh=gh, clock=clock, log=log, index=index):
             return False
@@ -778,7 +760,7 @@ def _own_pr_guards(repo, pr, states):
     issues = _same_repo_issues(repo, pr)
     issue = issues[0] if issues else None
     if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))): return None
-    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None   # a live driver owns the PR (check 2's rule)
+    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None   # a live driver owns the PR (check 2's rule); scans states directly
     return issue
 
 def checks_green(repo, pr, gh):
@@ -812,7 +794,8 @@ def _own_pr_verdict_action(repo, pr, issue, gpu, verdict, gh, states, clock, log
     issue and the PR (comment_issue_and_pr) and returns 'review-fail'; a PASS verdict squash-merges with
     --match-head-commit (item_loop.merge_args: never --delete-branch) and, when the merge succeeds, posts the
     review-PASS comment on the issue and the PR (comment_issue_and_pr) and returns 'merged' -- a failed merge
-    waits (the next pass retries; a failed merge is not an action that gets a comment)."""
+    waits (the next pass retries; a failed merge is not an action that gets a comment). Forwards the check's
+    prebuilt `index` to comment_issue_and_pr for an O(1) lookup."""
     label = G.GPUS[gpu]["label"]
     if verdict.is_infra:
         log("watchdog own-prs: %s PR #%s review infra failure on %s: %s"
@@ -836,7 +819,8 @@ def _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clo
     """Check 3's review-through-merge tail for one guard-passed, checks-green, unheld PR: pick the reviewer GPU
     (author_gpus + G.reviewer_gpus, avoiding the busy GPUs -- a no-free-GPU case logs the wait and waits), run the
     review (pi_review's bare (result, findings) pair or a ReviewVerdict, mapped through L.review_verdict), then act
-    on the verdict via _own_pr_verdict_action. Returns 'merged', 'review-fail' or 'wait'."""
+    on the verdict via _own_pr_verdict_action. Forwards the check's prebuilt `index` for an O(1) lookup. Returns
+    'merged', 'review-fail' or 'wait'."""
     authors = author_gpus(states, L.Item(repo, issue), index=index) if issue is not None else []
     rv = _reviewer_gpu_pick(authors, up, busy)
     if rv is None:
@@ -878,7 +862,7 @@ def own_green_prs_check(repos=REPOS, gh=None, health=None, clock=None, log=None,
     review = review or pi_review
     up = G.available(health())
     states = L.all_states()
-    idx = state_index(states)
+    idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     busy = L.busy_gpus(states, alive=L.pid_alive)
     acted, waited, failed = [], [], []
     for repo in repos:
@@ -908,10 +892,9 @@ def _own_pr_red(repo, pr, states, gh, clock, log, index=None):
     Returns 'flagged' when a comment was posted, None otherwise. Guards (in order):
     - the PR author must be the bot;
     - the PR or its closing issue must not be excluded (NEVER_MERGE, HANDS_OFF, #652, #1672);
-    - the closing issue must not have a live driver;
-    - the repo must not be WIP-full;
-    - the required checks must be RED (MergeGate.required_state);
-    - the head SHA must not already carry a RED_MARK comment."""
+    - the closing issue must not have a live driver (driver_alive scans `states` directly); the repo must not be
+      WIP-full; the required checks must be RED (MergeGate.required_state); the head SHA must not already carry a
+      RED_MARK comment. Forwards the check's prebuilt `index` to post_comment for an O(1) lookup."""
     if (pr.get("author") or {}).get("login") != L.BOT: return None
     issues = _same_repo_issues(repo, pr)
     issue = issues[0] if issues else None
@@ -940,7 +923,7 @@ def own_pr_red_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
     never writes state.json, and never edits run dirs. One bad PR never hides the others; the check never raises."""
     clock = clock or L.now; log = log or print; gh = gh or gh_subprocess
     states = L.all_states()
-    idx = state_index(states)
+    idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     flagged, failed = [], []
     for repo in repos:
         try:
