@@ -534,9 +534,8 @@ class HandoffStartWatchdog(unittest.TestCase):   # t85u: a Pi hand-off that has 
         json.dump({"top_session": "t", "start": "2026-01-01T00:00:00+00:00", "pi_version": "0-test"}, open(os.path.join(run, "run.json"), "w"))
         prompt = os.path.join(tmp, "prompt.md"); open(prompt, "w").write("do it\n")
         fake = os.path.join(tmp, "fake-pi"); open(fake, "w").write("#!/usr/bin/env bash\n" + (pi_script or "echo PASS\n")); os.chmod(fake, 0o755)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("LOCAL_LLM_")}
-        env.update({"FACTORY_PI_GPU_BIN": fake, "FACTORY_PI_LOCK_DIR": lockdir, "TMPDIR": tmp, "FACTORY_MIN_CLIENT_TIMEOUT_S": "1",
-                    "FACTORY_GPU_CAPS": GpuGate.HARD_CAPS}, **(env_extra or {}))   # pin the caps: a box GPU exclusion would zero obs and the child could never take a slot
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("LOCAL_LLM_", "FACTORY_GPU_"))}   # the test owns its GPU env: no box exclusions or caps
+        env.update({"PYTHONNOUSERSITE": "1", "FACTORY_PI_GPU_BIN": fake, "FACTORY_PI_LOCK_DIR": lockdir, "TMPDIR": tmp, "FACTORY_MIN_CLIENT_TIMEOUT_S": "1"}, **(env_extra or {}))
         p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "run-task"), "--run-dir", run,
                             "--cwd", cwd, "--prompt-file", prompt, *args], env=env, capture_output=True, text=True, timeout=30)
         return p, run, lockdir
