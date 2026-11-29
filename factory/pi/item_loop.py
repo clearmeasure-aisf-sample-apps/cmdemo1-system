@@ -835,11 +835,27 @@ def gpu_for_item(rec, size, up, busy):
     g = G.pick_gpu(size, up, busy)
     return g, None if g else f"no free GPU for a {size} item (up: {', '.join(up) or 'none'})"
 
+def _held_default(repo, issue):
+    """The default held check for wip_counting: the real held() (defined below in the box-wide-state section).
+    Named here so wip_counting can default to it next to repo_wip without depending on definition order."""
+    return held(repo, issue)
+
+def wip_counting(state, alive, held=_held_default):
+    """True when one item's state counts as In Progress or Review WIP: an active stage (not pickup) with a live
+    driver, or a block mid-review whose resume stage is active (not pickup), and the item is not held (a HOLD file
+    in its run dir). `alive` and `held` are injectable; `alive` defaults to a dead driver and `held` to the real
+    held()."""
+    s = state or {}
+    if held(s.get("repo"), s.get("issue")): return False
+    return ((s.get("stage") in ACTIVE_STAGES and s.get("stage") != "pickup" and alive(s.get("pid")))
+            or (s.get("stage") == "blocked" and s.get("resume_stage") in ACTIVE_STAGES and s.get("resume_stage") != "pickup"))
+
 def repo_wip(states, repo, me=None, alive=lambda pid: False):
-    """Driver items of `repo` in In Progress or Review (active stages) on this box, live or blocked mid-review."""
-    return sum(1 for k, s in states if k != me and s.get("repo") == repo and
-               ((s.get("stage") in ACTIVE_STAGES and s.get("stage") != "pickup" and alive(s.get("pid")))
-                or (s.get("stage") == "blocked" and s.get("resume_stage") in ACTIVE_STAGES and s.get("resume_stage") != "pickup")))
+    """Driver items of `repo` in In Progress or Review (active stages) on this box, live or blocked mid-review.
+    Held items are excluded: a state with status `held`, or a HOLD file in its run dir (`_runs_dir()/k/HOLD`)."""
+    def _not_held(k, s):
+        return s.get("status") != "held" and not os.path.exists(os.path.join(_runs_dir(), k, "HOLD"))
+    return sum(1 for k, s in states if k != me and s.get("repo") == repo and _not_held(k, s) and wip_counting(s, alive))
 
 def hold_resumes(blocker):
     """Whether a Blocker may clear itself when the PR's checks turn green. A Review FAIL blocker never does: its checks
@@ -966,7 +982,7 @@ def _runs_dir(): return os.path.join(HOME, "factory-runs")
 def held(repo, issue):
     """The text of <run dir>/HOLD (an item handed off or held by Jeffrey), or None. A held item is never started,
     resumed or touched by a watchdog check (t85u: #1944 handed to FactoryBot1)."""
-    try: return read_text(os.path.join(_runs_dir(), f"{repo}-{int(issue)}", "HOLD")).strip() or "held"
+    try: return read_text(os.path.join(_runs_dir(), Item(repo, issue).key, "HOLD")).strip() or "held"
     except (OSError, TypeError, ValueError): return None
 
 RELAUNCH_NOTE = ("\n\nNote: an earlier attempt at this task (`{name}`) was stopped because it never started or stalled. It "

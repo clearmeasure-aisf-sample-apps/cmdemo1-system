@@ -902,6 +902,22 @@ class Concurrency(unittest.TestCase):
         self.assertEqual(L.WIP_LIMIT, 3)
         self.assertEqual((L.wip_limit("cmdemo1-dashboard"), L.wip_limit("cmdemo1-workorders"), L.wip_limit("cmdemo1-system")), (8, 3, 3))
 
+    def test_held_blocked_mid_review_is_not_wip(self):   # cmdemo1-system#1064: a held (status-based) blocked item is not WIP
+        states = [("cmdemo1-system-816", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "status": "held", "pid": 1})]
+        self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 0)
+
+    def test_hold_file_run_dir_is_not_wip(self):   # cmdemo1-system#1064: a HOLD file in the run dir (located from the state key) is not WIP
+        with fake_home() as h:
+            run = os.path.join(h, "factory-runs", "cmdemo1-system-921")
+            os.makedirs(run, exist_ok=True)
+            open(os.path.join(run, "HOLD"), "w").write("handed-off")
+            states = [("cmdemo1-system-921", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "pid": 1})]
+            self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 0)
+
+    def test_blocked_not_held_mid_review_still_wip(self):   # cmdemo1-system#1064: a plain blocked-mid-review item is still WIP
+        states = [("cmdemo1-system-7", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "pid": 1})]
+        self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 1)
+
     def test_review_and_merge_items_do_not_hold_their_author_gpu(self):   # cmdemo1-system#877
         alive = lambda pid: True
         st = [("rev", {"gpu": "ts3", "stage": "review", "pid": 1}),
@@ -972,6 +988,28 @@ class Concurrency(unittest.TestCase):
     def test_blocked_at_pickup_is_not_wip(self):
         self.assertEqual(L.repo_wip([("x", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "pickup", "pid": 1})], "cmdemo1-system"), 0)
         self.assertEqual(L.repo_wip([("y", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "pid": 1})], "cmdemo1-system"), 1)
+
+    def test_held_item_in_active_stage_does_not_count(self):
+        alive = lambda pid: True
+        st = {"repo": "cmdemo1-workorders", "issue": 42, "stage": "implement", "pid": 1}
+        self.assertTrue(L.wip_counting(st, alive, held=lambda r, i: None))     # not held -> counts as WIP
+        self.assertFalse(L.wip_counting(st, alive, held=lambda r, i: "held"))  # a held item in an active stage does not count
+
+    def test_held_blocked_mid_review_is_not_wip(self):   # cmdemo1-system#1064: a status-based held item is excluded from WIP
+        states = [("cmdemo1-system-816", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "status": "held", "pid": 1})]
+        self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 0)
+
+    def test_hold_file_run_dir_is_not_wip(self):   # cmdemo1-system#1064: a HOLD file in the run dir (located from the state key) excludes the item
+        with fake_home() as h:
+            d = os.path.join(h, "factory-runs", "cmdemo1-system-921")
+            os.makedirs(d, exist_ok=True)
+            open(os.path.join(d, "HOLD"), "w").write("handed-off: FactoryBot1")
+            states = [("cmdemo1-system-921", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "pid": 1})]
+            self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 0)
+
+    def test_blocked_not_held_mid_review_still_wip(self):   # cmdemo1-system#1064: a blocked-mid-review item with no held marker still counts
+        states = [("cmdemo1-system-7", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "pid": 1})]
+        self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 1)
 
 class Gates(unittest.TestCase):
     def test_quality_checks_are_hard_merge_gates(self):
