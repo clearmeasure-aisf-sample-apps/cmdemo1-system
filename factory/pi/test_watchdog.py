@@ -258,6 +258,80 @@ FAIL = "Review → In Progress\n\nReview: FAIL (independent review on the RTX 50
 def c(body, minutes_after_t0):
     return {"body": body, "created_at": (T0 + dt.timedelta(minutes=minutes_after_t0)).isoformat().replace("+00:00", "Z")}
 
+class CommentValueObject(unittest.TestCase):
+    """Pins the Comment value object the comment rules build from a raw [{"body", "created_at"}] journal
+    (the element of W._sorted_comments): each entry exposes .body (str) and .at (a tz-aware datetime equal
+    to the parsed created_at), entries without a created_at are dropped, and the list is sorted ascending by
+    .at; each entry carries the marker predicates is_review_fail / is_heartbeat / is_pass, true iff .body
+    startswith W.REVIEW_FAIL_HEAD / startswith any entry of W.QUIET_HEADS / has W.PASS_MARK in .body.
+    fix_handoff_stalled and green_pr_hold still accept raw dicts and return exactly what the existing
+    FixHandoffRule / GreenPrHoldRule tests assert, and the comment object green_pr_hold returns carries a
+    .body attribute with the marker text. These tests may fail until the code task lands."""
+
+    def test_sorted_comments_give_body_str_and_tz_aware_at_in_any_order(self):
+        a = c("body a", 10)
+        b = c("body b", 1)
+        out = W._sorted_comments([a, b])   # any order in, ascending by .at out
+        self.assertEqual([o.body for o in out], [b["body"], a["body"]])
+        self.assertEqual([o.at for o in out],
+                        [dt.datetime.fromisoformat(b["created_at"].replace("Z", "+00:00")),
+                         dt.datetime.fromisoformat(a["created_at"].replace("Z", "+00:00"))])
+        for o in out:
+            self.assertIsInstance(o.body, str)
+            self.assertIsInstance(o.at, dt.datetime)
+            self.assertIsNotNone(o.at.tzinfo)   # tz-aware: equal to the parsed created_at
+
+    def test_entries_without_created_at_are_dropped(self):
+        out = W._sorted_comments([{"body": "no stamp"}, c("kept", 3)])
+        self.assertEqual([o.body for o in out], ["kept"])
+        self.assertEqual(out[0].at, dt.datetime.fromisoformat(c("kept", 3)["created_at"].replace("Z", "+00:00")))
+
+    def test_marker_predicates(self):
+        def is_review_fail(o): return o.body.startswith(W.REVIEW_FAIL_HEAD)
+        def is_heartbeat(o): return any(o.body.startswith(h) for h in W.QUIET_HEADS)
+        def is_pass(o): return W.PASS_MARK in o.body
+        fail = W._sorted_comments([c(FAIL, 5)])[0]
+        quiet = W._sorted_comments([c("Status: no progress for 30+ min.", 25)])[0]
+        passed = W._sorted_comments([c("Review: PASS", 9)])[0]
+        plain = W._sorted_comments([c("In Progress → Review", 0)])[0]
+        self.assertTrue(is_review_fail(fail))
+        self.assertFalse(is_heartbeat(fail))
+        self.assertFalse(is_pass(fail))
+        self.assertTrue(is_heartbeat(quiet))
+        self.assertFalse(is_review_fail(quiet))
+        self.assertFalse(is_pass(quiet))
+        self.assertTrue(is_pass(passed))
+        self.assertFalse(is_review_fail(passed))
+        self.assertFalse(is_heartbeat(passed))
+        for o in (plain,):
+            self.assertFalse(is_review_fail(o))
+            self.assertFalse(is_heartbeat(o))
+            self.assertFalse(is_pass(o))
+
+    def test_fix_handoff_stalled_still_accepts_raw_dicts(self):
+        AT = T0 + dt.timedelta(minutes=30)
+        self.assertEqual(W.fix_handoff_stalled([c("In Progress → Review", 0), c(FAIL, 5)], None, AT),
+                         T0 + dt.timedelta(minutes=5))
+        self.assertIsNone(W.fix_handoff_stalled([c(FAIL, 15)], None, AT))
+        self.assertEqual(W.fix_handoff_stalled([c(FAIL, 0), c(W.STALL_MARK, 3), c(FAIL, 8)], None, AT),
+                         T0 + dt.timedelta(minutes=8))
+        self.assertIsNone(W.fix_handoff_stalled([], None, AT))
+
+    def test_green_pr_hold_still_accepts_raw_dicts_and_comment_carries_body(self):
+        self.assertIsNone(W.green_pr_hold([c("In Progress → Review", 0), c("Status: no progress", 1)], None))
+        self.assertIsNone(W.green_pr_hold([], None))
+        h = W.green_pr_hold([c("Not merging until Jeffrey confirms", 5), c("Review: PASS", 10)],
+                           (T0 + dt.timedelta(minutes=50)).isoformat())
+        self.assertEqual(h[0], "jeffrey")
+        self.assertEqual(h[1].body, "Not merging until Jeffrey confirms")
+        h2 = W.green_pr_hold([c(FAIL, 5)], (T0 + dt.timedelta(minutes=1)).isoformat())
+        self.assertEqual(h2[0], "fail")
+        self.assertTrue(h2[1].body.startswith(W.REVIEW_FAIL_HEAD))
+        h3 = W.green_pr_hold([c("Blocker: needs Jeffrey. The Pi driver stopped.", 5)], None)
+        self.assertEqual(h3[0], "blocker")
+        self.assertTrue(h3[1].body.startswith("Blocker:"))
+        self.assertIsNone(W.green_pr_hold([c(FAIL, 5), c("Review: PASS", 9)], None))
+
 class FixHandoffRule(unittest.TestCase):
     """Check 2's pure rule: a review FAIL whose fix-up hand-off produced no commit and no activity in 20+ min."""
     AT = T0 + dt.timedelta(minutes=30)

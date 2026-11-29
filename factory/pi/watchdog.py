@@ -248,7 +248,7 @@ def _ts(s):
     return dt.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
 
 def _sorted_comments(comments):
-    return sorted([{'body': c.get('body') or '', 'at': _ts(c['created_at'])} for c in comments or [] if c.get('created_at')], key=lambda c: c['at'])
+    return sorted([Comment(c.get('body') or '', _ts(c['created_at'])) for c in comments or [] if c.get('created_at')], key=lambda c: c.at)
 
 # ---------------------------------------------------------------- dead-driver idle items (pure rule, not a registered check)
 IDLE_MIN = 90
@@ -289,15 +289,15 @@ def fix_handoff_stalled(comments, head_at, at, minutes=FIX_HANDOFF_MIN):
     stalled: the FAIL is at least `minutes` old, no commit reached the PR after it, no comment after it other than
     driver heartbeats shows activity, and the watchdog has not flagged it yet. Otherwise None."""
     cs = _sorted_comments(comments)
-    fails = [c for c in cs if c["body"].startswith(REVIEW_FAIL_HEAD)]
+    fails = [c for c in cs if c.is_review_fail()]
     if not fails: return None
-    fail_at = fails[-1]["at"]
+    fail_at = fails[-1].at
     if (at - fail_at).total_seconds() < minutes * 60: return None
     if head_at is not None and _ts(head_at) > fail_at: return None
     for c in cs:
-        if c["at"] <= fail_at: continue
-        if STALL_MARK in c["body"]: return None           # already flagged
-        if not c["body"].startswith(QUIET_HEADS): return None   # the driver (or someone) acted after the FAIL
+        if c.at <= fail_at: continue
+        if STALL_MARK in c.body: return None           # already flagged
+        if not c.is_heartbeat(): return None   # the driver (or someone) acted after the FAIL
     return fail_at
 
 def _json_lines(text):
@@ -638,6 +638,23 @@ HOLD_BLOCKER = "Blocker:"
 PASS_MARK = "Review: PASS"
 REVIEW_DIFF_LIMIT = 24000
 
+class Comment:
+    """A small value object for one journal comment: .body (str) and .at (datetime), plus the module
+    marker predicates is_review_fail / is_heartbeat / is_pass for REVIEW_FAIL_HEAD, any QUIET_HEADS
+    entry, or PASS_MARK."""
+    def __init__(self, body, at):
+        self.body = body
+        self.at = at
+
+    def is_review_fail(self):
+        return self.body.startswith(REVIEW_FAIL_HEAD)
+
+    def is_heartbeat(self):
+        return any(self.body.startswith(h) for h in QUIET_HEADS)
+
+    def is_pass(self):
+        return PASS_MARK in self.body
+
 def fail_body(label, findings):
     """The review-FAIL comment body check 3 posts on the closing issue and the PR after an independent FAIL."""
     return (f"Review \u2192 In Progress\n\nReview: FAIL (watchdog independent review on the {label}).\n\n"
@@ -660,16 +677,16 @@ def green_pr_hold(comments, head_at):
       `Review: PASS` comment came after it."""
     cs = _sorted_comments(comments)
     for c in cs:
-        if JEFFREY_HOLD in c["body"]: return ("jeffrey", c)
+        if JEFFREY_HOLD in c.body: return ("jeffrey", c)
     hold = None
     for c in cs:
-        if HOLD_FAIL in c["body"] or HOLD_BLOCKER in c["body"]:
-            if hold is None or c["at"] > hold["at"]: hold = c
+        if HOLD_FAIL in c.body or HOLD_BLOCKER in c.body:
+            if hold is None or c.at > hold.at: hold = c
     if hold is None: return None
     for c in cs:
-        if c is not hold and c["at"] > hold["at"] and PASS_MARK in c["body"]: return None
-    if head_at is not None and _ts(head_at) > hold["at"]: return None   # a commit after the hold: addressed
-    return ("fail" if HOLD_FAIL in hold["body"] else "blocker", hold)
+        if c is not hold and c.at > hold.at and c.is_pass(): return None
+    if head_at is not None and _ts(head_at) > hold.at: return None   # a commit after the hold: addressed
+    return ("fail" if HOLD_FAIL in hold.body else "blocker", hold)
 
 def author_gpus(states, item):
     """The GPUs a watchdog review must avoid for this item: the driver's recorded GPU plus every GPU that ran an
@@ -824,7 +841,7 @@ def _own_pr(repo, pr, states, gh, up, busy, review, clock, log):
     if not checks_green(repo, pr, gh): return None
     hold = _own_pr_hold(repo, pr, issue, gh)
     if hold is not None:
-        log("watchdog own-prs: %s PR #%s held (%s): %s" % (repo, pr["number"], hold[0], scrub(hold[1]["body"][:200])))
+        log("watchdog own-prs: %s PR #%s held (%s): %s" % (repo, pr["number"], hold[0], scrub(hold[1].body[:200])))
         return None
     return _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clock, log)
 
