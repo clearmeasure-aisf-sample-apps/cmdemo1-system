@@ -1209,6 +1209,34 @@ $c = Select-Candidate -Environments $envs3 -Releases @($rHeld, $rNewer, $rUat) `
     -GetTaskState { param($d) $keepStates[$d.TaskId] }.GetNewClosure() `
     -PreferHeld @(@{ Version = '2.4.2292'; Environment = 'uat' })
 Test-Case '688 (1): held pipeline release is not superseded by newer tdd' @($c.Release.Id, $c.Target.Name, ($c.Notes[0] -like '*kept as the candidate (issue #688)*2.4.2298*')) @('R2292', 'uat', $true)
+# Issue #1277 (the #1251 deadlock): a held pipeline candidate that tdd has moved past and that was never read Healthy
+# while live there can never close its health window, so the newest green tdd release supersedes it.
+function Select-Held($deps, $states, $seen, $rels = @($rHeld, $rNewer, $rUat)) {
+    Select-Candidate -Environments $envs3 -Releases $rels `
+        -GetDeployments { param($id) @($deps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() `
+        -GetTaskState { param($d) $states[$d.TaskId] }.GetNewClosure() `
+        -PreferHeld @(@{ Version = '2.4.2292'; Environment = 'uat' }) -GetLiveHealthSeen { param($r, $p) [bool] $seen[$r.Id] }.GetNewClosure()
+}
+$c = Select-Held $keepDeps $keepStates @{ R2292 = $false; R2298 = $true }
+Test-Case '1277: held release tdd moved past, never read live: newest green tdd release is the candidate' @($c.Release.Id, $c.Target.Name) @('R2298', 'uat')
+Test-Case '1277: the note names the held release, the newer one and the issue' (@($c.Notes | Where-Object { $_ -like '*2.4.2292 is held*moved on to 2.4.2298*superseded*(issue #1277)*' }).Count) 1
+$c = Select-Held $keepDeps $keepStates @{ R2292 = $true; R2298 = $true }
+Test-Case '1277: held release read Healthy while live keeps its place (#688)' @($c.Release.Id, $c.Target.Name) @('R2292', 'uat')
+$liveDeps = @($keepDeps | Where-Object { $_.ReleaseId -ne 'R2298' })
+$c = Select-Held $liveDeps $keepStates @{ R2292 = $false } @($rHeld, $rUat)
+Test-Case '1277: held release still live on tdd keeps its place (normal case)' @($c.Release.Id, $c.Target.Name, (@($c.Notes | Where-Object { $_ -like '*superseded*' }).Count)) @('R2292', 'uat', 0)
+$failedNewer = $keepStates.Clone(); $failedNewer['t2298'] = 'Failed'
+$c = Select-Held $keepDeps $failedNewer @{ R2292 = $false }
+Test-Case '1277: a newer release that failed in tdd does not supersede (not green on tdd)' @($c.Release.Id, $c.Target.Name) @('R2292', 'uat')
+$rNewest = New-Rel 'R2299' '2.4.2299' 7
+$c = Select-Held ($keepDeps + @((New-Dep 'R2299' 'E1' '30' 't2299'))) ($keepStates + @{ t2299 = 'Failed' }) @{ R2292 = $false } @($rHeld, $rNewer, $rNewest, $rUat)
+Test-Case '1277: superseded by the newest green tdd release, never a red one' @($c.Release.Id, $c.Target.Name) @('R2298', 'uat')
+$d = Get-PromotionDecision -Facts (New-Pipe 30 'green')
+Test-Case '1277: the new candidate gets the same pipeline-change window (held before 60 minutes)' @($d.Decision, ($d.Note -like 'Pipeline change is the only flag*')) @('hold', $true)
+$d = Get-PromotionDecision -Facts (New-Pipe 60 'green')
+Test-Case '1277: the new candidate promotes once that window passes with master green' @($d.Decision, $d.Reason) @('promote', 'pipeline-override')
+$d = Get-PromotionDecision -Facts (New-Pipe 60 'green' @{ LiveHealthSeen = $false })
+Test-Case '1277: the new candidate still needs its own live health read' $d.Decision 'hold'
 $d = Get-PromotionDecision -Facts (New-Pipe 60 'green')
 Test-Case '688 (1): that held release promotes when its window passes' @($d.Decision, $d.Reason) @('promote', 'pipeline-override')
 # After the held release has been promoted through uat (and on to prod), the newer tdd release is compared to that
