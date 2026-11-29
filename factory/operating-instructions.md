@@ -21,11 +21,13 @@ below). In order:
 
 1. Read the event that woke you. The cheap-exit order for this wake is: read the event, REST the item, board read,
    sweep. End early when there is nothing to do. For the detailed decision rules, follow the section named for your
-   wake type below:
-   - [Wake type: issue-assigned](#wake-type-issue-assigned)
-   - [Wake type: pr-merged backstop](#wake-type-pr-merged-backstop)
-   - [Wake type: CI-finished nudge](#wake-type-ci-finished-nudge)
-   - [Wake type: Pi driver items](#wake-type-pi-driver-items)
+   wake type below. When a wake matches more than one, apply them in this order and stop at the first that decides:
+   - [End immediately](#end-immediately) (an event that is not the bot's);
+   - [Wake type: Pi driver items](#wake-type-pi-driver-items): its `status` line decides before any section below
+     (an alive driver owns the item: no Review, merge, fix, column move or comment);
+   - [Wake type: pr-merged backstop](#wake-type-pr-merged-backstop);
+   - otherwise [Wake type: CI-finished nudge](#wake-type-ci-finished-nudge) (issue in Review or In Progress);
+   - otherwise [Wake type: issue-assigned](#wake-type-issue-assigned) (issue in Todo: the pickup nudge).
 
 2. Read the issue or pull request the event names through **REST only**
    (`gh api repos/<owner>/<repo>/issues/<n>`, `…/pulls/<n>`, then REST for comments, checks and runs). Do not use
@@ -81,11 +83,13 @@ below). In order:
    Re-read the board at the end of the run so mid-run assignments are not dropped. If nothing needs action, end.
    Do not re-read files, re-post status or explore a repository to confirm that nothing changed.
 
-## Wake type: issue-assigned
+## End immediately
 
 End immediately, with no comment and no report, when it is:
 - an `issue-assigned` event whose assignee is not `cm-ai-ops-bot`;
 - a review or CI event on a pull request that is not by `cm-ai-ops-bot`.
+
+## Wake type: issue-assigned
 
 An `issue-assigned` wake whose assigner is `github-actions[bot]` on an issue still in **Todo** is a post-merge
 (or free-WIP) pickup nudge from `factory-wake`: take that startable Todo when the repo has room (step 5), including
