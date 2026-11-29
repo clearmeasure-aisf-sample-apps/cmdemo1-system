@@ -787,14 +787,6 @@ class PiReviewDefault(unittest.TestCase):
     """Check 3's default review runner: one run-task on the given (non-author) GPU with the diff in the prompt;
     the record's result and the findings file become the ReviewVerdict pair."""
 
-    def _gh(self, diff="diff --git a/a b/b"):
-        def gh(args):
-            if args[:2] == ["pr", "view"]: return subprocess.CompletedProcess(args, 0, "the PR body\n", "")
-            if args[:2] == ["issue", "view"]: return subprocess.CompletedProcess(args, 0, "the issue body\n", "")
-            if args[:2] == ["pr", "diff"]: return subprocess.CompletedProcess(args, 0, diff, "")
-            raise AssertionError(args)
-        return gh
-
     def test_fail_reads_the_findings_file_and_keeps_the_diff_in_the_prompt(self):
         def runner(cmd, **kw):
             self.assertEqual(cmd[0], os.path.join(L.HERE, "run-task"))
@@ -809,7 +801,7 @@ class PiReviewDefault(unittest.TestCase):
             self.assertIn("the PR body", prompt)
             open(os.path.join(d, "independent-review.md"), "w").write("- a real finding\n")
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "FAIL", "gpu": "ts3"}) + "\n", "")
-        result, findings = W.pi_review("cmdemo1-workorders", 100, 99, "ts3", gh=self._gh(), runner=runner)
+        result, findings = W.pi_review("cmdemo1-workorders", 100, 99, "ts3", gh=FakeGh(), runner=runner)
         v = L.review_verdict(result, findings)
         self.assertTrue(v.is_fail)
         self.assertIn("a real finding", findings)
@@ -817,7 +809,7 @@ class PiReviewDefault(unittest.TestCase):
     def test_pass_with_no_findings_file_is_infra_not_a_code_verdict(self):
         def runner(cmd, **kw):
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "PASS", "gpu": "obs"}) + "\n", "")
-        result, findings = W.pi_review("cmdemo1-workorders", 100, 99, "obs", gh=self._gh(), runner=runner)
+        result, findings = W.pi_review("cmdemo1-workorders", 100, 99, "obs", gh=FakeGh(), runner=runner)
         v = L.review_verdict(result, findings)
         self.assertTrue(v.is_infra)   # PASS with no findings file: the reviewer wrote nothing, not a code verdict
         self.assertFalse(v.is_fail)
@@ -825,7 +817,7 @@ class PiReviewDefault(unittest.TestCase):
     def test_timeout_with_no_issue_is_infra(self):
         def runner(cmd, **kw):
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "timeout", "gpu": "obs"}) + "\n", "")
-        result, findings = W.pi_review("cmdemo1-workorders", 100, None, "obs", gh=self._gh(diff=""), runner=runner)
+        result, findings = W.pi_review("cmdemo1-workorders", 100, None, "obs", gh=FakeGh(diff=""), runner=runner)
         v = L.review_verdict(result, findings)
         self.assertTrue(v.is_infra)
         self.assertFalse(v.is_fail)
@@ -919,24 +911,28 @@ class FakeGh:
     """ObjectMother gh stub for the watchdog checks: pr list (optionally filtered by the repo-like 4th element),
     pr checks, pr merge, issue comment, issue create (whose body file is read before the check deletes it),
     the api lookups (main's head sha, a sha's committer date, a sha's push runs, an issue's comments, the open
-    fix-forward titles (or a failed lookup) and the open enhancement issues for the floor count) and label create.
+    fix-forward titles (or a failed lookup) and the open enhancement issues for the floor count) and label create;
+    plus the review runner's `pr view` / `issue view` / `pr diff`.
     Every call is recorded in self.calls; the comments posted in self.posted, the merges in self.merged, the
     creates in self.creates (with their body files in self.bodies). Any call it does not answer raises.
 
     Constructor (all keyword, all defaulted): prs, comments, checks, heads (sha -> committer date), titles,
     titles_rc, runs, main_sha, create (exception to raise on `issue create`), fail_pr_list, bad_comment_for
     (issue numbers whose comments lookup returns non-JSON), bad_checks_for (PR numbers whose `pr checks`
-    fails), no_comments, assert_pr_list_json, assert_runs_query."""
+    fails), no_comments, assert_pr_list_json, assert_runs_query, pr_body (`pr view` stdout),
+    issue_body (`issue view` stdout), diff (`pr diff` stdout)."""
 
     def __init__(self, prs=None, comments=None, checks=None, heads=None, titles=None, titles_rc=0, runs=None,
                  main_sha=HEAD_SHA, create=None, fail_pr_list=False, bad_comment_for=None, bad_checks_for=None,
-                 no_comments=False, assert_pr_list_json=None, assert_runs_query=None):
+                 no_comments=False, assert_pr_list_json=None, assert_runs_query=None,
+                 pr_body="the PR body\n", issue_body="the issue body\n", diff="diff --git a/a b/b"):
         self.prs, self.comments, self.checks = list(prs or []), list(comments or []), list(checks or [])
         self.heads, self.titles, self.runs = dict(heads or {}), list(titles or []), list(runs or [])
         self.titles_rc, self.main_sha, self.create = titles_rc, main_sha, create
         self.fail_pr_list, self.no_comments = fail_pr_list, no_comments
         self.bad_comment_for, self.bad_checks_for = set(bad_comment_for or set()), set(bad_checks_for or set())
         self.assert_pr_list_json, self.assert_runs_query = assert_pr_list_json, assert_runs_query
+        self.pr_body, self.issue_body, self.diff = pr_body, issue_body, diff
         self.posted = []    # (issue str, body) of each `issue comment` --body-file, in order
         self.merged = []    # args of each `pr merge`, in order
         self.creates = []   # args of each `issue create`, in order
@@ -946,6 +942,9 @@ class FakeGh:
     def __call__(self, args):
         self.calls.append(args)
         ok = lambda out: subprocess.CompletedProcess(args, 0, out, "")
+        if args[:2] == ["pr", "view"]: return ok(self.pr_body)
+        if args[:2] == ["issue", "view"]: return ok(self.issue_body)
+        if args[:2] == ["pr", "diff"]: return ok(self.diff)
         if args[:2] == ["pr", "list"]:
             if self.fail_pr_list: return subprocess.CompletedProcess(args, 1, "gh: pr list failed", "")
             if self.assert_pr_list_json is not None:
