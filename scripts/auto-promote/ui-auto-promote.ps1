@@ -23,7 +23,9 @@
     looked at before uat. Exception (issue #688): an open release-held issue for this deployable before that environment
     whose body lists Pipeline or infra change as its only flag keeps that held release as the candidate until it is
     promoted (or no longer qualifies, including when the hold later lists another flag); a newer success in the previous
-    environment does not supersede it and does not restart the 60-minute pipeline-change clock. The newest $ReleaseWindow
+    environment does not supersede it and does not restart the 60-minute pipeline-change clock, unless it no longer runs
+    in the previous environment and was never read Healthy while live there (issue #1277, the #1251 deadlock: its window
+    can never close): then the newest green release there is the candidate under the same rules. The newest $ReleaseWindow
     Default channel releases are listed; a running Default release older than those is found through
     the newest deployments to that environment (issue #314). A newer release that ended otherwise in the previous environment is skipped and the run log says so.
     Health window first (2026-11-24): among the releases that qualify for an environment, the newest whose health window
@@ -1536,8 +1538,13 @@ function Select-Candidate {
        release whose health window in the previous environment is complete (stored reads, Test-HealthWindowComplete) is
        the candidate, so a steady stream of newer tdd releases cannot starve uat; when none is complete, the newest
        qualifying release is the candidate (it takes the reads), as before. A preferred held release (#688) is never
-       passed over for this. #>
-    param([object[]] $Environments, [object[]] $Releases, [scriptblock] $GetDeployments, [scriptblock] $GetTaskState, [scriptblock] $GetRunningOutside = $null, [object[]] $PreferHeld = @(), [scriptblock] $GetWindowComplete = $null, [scriptblock] $GetRetryBlocker = $null)
+       passed over for this.
+       GetLiveHealthSeen {param($release, $previousDeployment)} -> bool (optional, issue #1277): a preferred held release
+       that no longer runs in the previous environment (a newer release succeeded there) and was never read Healthy while
+       live there can never close its health window, so it is superseded: the preference is dropped and the newest green
+       release in the previous environment is the candidate under the normal rules (its own flags and pipeline-change
+       window). Without it the preference is kept as before. #>
+    param([object[]] $Environments, [object[]] $Releases, [scriptblock] $GetDeployments, [scriptblock] $GetTaskState, [scriptblock] $GetRunningOutside = $null, [object[]] $PreferHeld = @(), [scriptblock] $GetWindowComplete = $null, [scriptblock] $GetRetryBlocker = $null, [scriptblock] $GetLiveHealthSeen = $null)
     $sorted = @(Get-ReleasesNewestFirst $Releases)
     $cache = @{}; $outside = @{}
     $deps = { param($r) if (-not $cache.ContainsKey($r.Id)) { $cache[$r.Id] = @(& $GetDeployments $r.Id) }; $cache[$r.Id] }
@@ -1563,6 +1570,17 @@ function Select-Candidate {
         $preferVersion = $null
         foreach ($p in @($PreferHeld)) {
             if ($p -and [string] $p.Environment -eq $target.Name -and [string] $p.Version) { $preferVersion = [string] $p.Version; break }
+        }
+        if ($preferVersion -and $GetLiveHealthSeen) {
+            $held = @($sorted | Where-Object { $_.Version -eq $preferVersion } | Select-Object -First 1)
+            $heldPrev = if ($held.Count -gt 0) { @(& $deps $held[0] | Where-Object { $_.EnvironmentId -eq $previous.Id } | Sort-Object { [datetimeoffset] $_.Created } -Descending) | Select-Object -First 1 } else { $null }
+            if ($heldPrev) {
+                $livePrev = (& $resolveRunning $previous).Running
+                if ($livePrev -and $livePrev.Id -ne $held[0].Id -and (Compare-Release $livePrev $held[0]) -gt 0 -and -not [bool] (& $GetLiveHealthSeen $held[0] $heldPrev)) {
+                    $notes.Add("$Deployable $preferVersion is held under the pipeline-change window before $($target.Name), but $($previous.Name) has moved on to $($livePrev.Version) and $preferVersion was never read Healthy while live there: superseded, the newest green $($previous.Name) release is the candidate (issue #1277)")
+                    $preferVersion = $null
+                }
+            }
         }
         $tryOrder = $sorted
         if ($preferVersion) {
@@ -2546,14 +2564,34 @@ $windowComplete = {
     $prevName = [string] (@($script:envs | Where-Object { $_.Id -eq $prevDeployment.EnvironmentId }) | Select-Object -First 1).Name
     $envRs = @(Read-StateReads $script:state "env-$prevName" | ForEach-Object { @{ At = Get-Utc $_.at; Status = [string] $_.status; Commit = [string] $_.commit } })
     if ((@($own) + @($envRs)).Count -lt 2) { return $false }
-    # An unreadable task or release commit is not complete (the newest release is then the candidate), never a stopped run.
-    if (-not $script:taskCache.ContainsKey($prevDeployment.TaskId)) { try { $script:taskCache[$prevDeployment.TaskId] = Invoke-Octopus "/api/tasks/$($prevDeployment.TaskId)" } catch { return $false } }
-    $completed = $script:taskCache[$prevDeployment.TaskId].CompletedTime
-    if (-not $completed) { return $false }
-    $finishedAt = Get-Utc $completed
+    $finishedAt = & $script:prevFinishedAt $prevDeployment
+    if (-not $finishedAt) { return $false }
     $commit = try { [string] (Get-Commit $r) } catch { '' }
     if (-not (Test-LiveHealthSeen -Own $own -Environment $envRs -Finished $finishedAt -Commit $commit)) { return $false }
     Test-HealthWindowComplete -HealthRequired $true -Finished $finishedAt -Now ([datetime]::UtcNow) -Reads @(Get-WindowReads -Own $own -Environment $envRs -Finished $finishedAt)
+}
+# When the previous deployment finished, or $null. An unreadable task is not complete (the newest release is then the
+# candidate), never a stopped run.
+$prevFinishedAt = {
+    param($prevDeployment)
+    if (-not $script:taskCache.ContainsKey($prevDeployment.TaskId)) { try { $script:taskCache[$prevDeployment.TaskId] = Invoke-Octopus "/api/tasks/$($prevDeployment.TaskId)" } catch { return $null } }
+    $completed = $script:taskCache[$prevDeployment.TaskId].CompletedTime
+    if (-not $completed) { return $null }
+    Get-Utc $completed
+}
+# Issue #1277: a held pipeline-change candidate that tdd has moved past and that was never read Healthy while live there
+# can never close its window (#1251 deadlock), so Select-Candidate supersedes it. Health none (system): always seen.
+# Unreadable task: not seen (superseding only changes the candidate; the newer one still meets every rule).
+$liveHealthSeen = {
+    param($r, $prevDeployment)
+    if (-not $script:healthRequiredHere) { return $true }
+    $own = @(Read-StateReads $script:state ([string] $prevDeployment.Id) | ForEach-Object { @{ At = Get-Utc $_.at; Status = [string] $_.status } })
+    $prevName = [string] (@($script:envs | Where-Object { $_.Id -eq $prevDeployment.EnvironmentId }) | Select-Object -First 1).Name
+    $envRs = @(Read-StateReads $script:state "env-$prevName" | ForEach-Object { @{ At = Get-Utc $_.at; Status = [string] $_.status; Commit = [string] $_.commit } })
+    $finishedAt = & $script:prevFinishedAt $prevDeployment
+    if (-not $finishedAt) { return $false }
+    $commit = try { [string] (Get-Commit $r) } catch { '' }
+    Test-LiveHealthSeen -Own $own -Environment $envRs -Finished $finishedAt -Commit $commit
 }
 # A failed deployment is retried only when it was this workflow's and no person answered its task (Get-RetryBlocker).
 # An unreadable interruption list blocks the retry (fail closed).
@@ -2562,7 +2600,7 @@ $retryBlocker = {
     try { Get-RetryBlocker -Deployment $d -Interruptions @((Invoke-Octopus "/api/$script:space/interruptions?regarding=$($d.TaskId)").Items) }
     catch { "the interruptions of $($d.TaskId) could not be read: $($_.Exception.Message)" }
 }
-$candidate = Select-Candidate -Environments $envs -Releases $releases -GetDeployments { param($id) Get-ReleaseDeployments $id } -GetTaskState { param($d) Get-TaskState $d } -GetRunningOutside { param($t) Get-RunningOutsideList $t } -PreferHeld $preferHeld -GetWindowComplete $windowComplete -GetRetryBlocker $retryBlocker
+$candidate = Select-Candidate -Environments $envs -Releases $releases -GetDeployments { param($id) Get-ReleaseDeployments $id } -GetTaskState { param($d) Get-TaskState $d } -GetRunningOutside { param($t) Get-RunningOutsideList $t } -PreferHeld $preferHeld -GetWindowComplete $windowComplete -GetRetryBlocker $retryBlocker -GetLiveHealthSeen $liveHealthSeen
 $candidate.Notes | ForEach-Object { Say $_ }
 if (-not $candidate.Release) {
     # No new promotion candidate: still cancel an older Sign-off/MI when a newer deployment is already Queued (#733).
