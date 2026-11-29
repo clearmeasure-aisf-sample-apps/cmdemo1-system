@@ -1,0 +1,70 @@
+{
+  "$comment": "cmdemo1 pipeline standard v1: the gates and thresholds every deployable's pipeline enforces. std-ci and std-release read this file from the std-ref they are pinned to, so a repository gets new thresholds only when it moves its pin. Change it only in a pull request that also moves the std-vN tag (docs/pipeline-standard.md).",
+  "version": "std-v1",
+  "gates": {
+    "build": {
+      "warningsAsErrors": true
+    },
+    "integrationBuild": {
+      "timeoutMinutes": 10,
+      "breachFails": true,
+      "$comment": "Owner, Jeffrey Palermo, Nov 29 2026: integration builds take 10 minutes max for every application. Never raise."
+    },
+    "format": {
+      "required": true
+    },
+    "coverage": {
+      "ratchet": true,
+      "minimumLineRate": 0.0
+    },
+    "crap": {
+      "maxThreshold": 30,
+      "thresholdMayOnlyGoDown": true,
+      "noNewMethodsOverThreshold": true
+    },
+    "qodana": {
+      "required": true,
+      "linters": {
+        "dotnet": "jetbrains/qodana-cdnet:latest"
+      },
+      "failThreshold": 0,
+      "baselineRequired": true
+    },
+    "codeql": {
+      "querySuite": "security-extended",
+      "failOnSeverity": [
+        "critical",
+        "high"
+      ]
+    },
+    "dependencies": {
+      "failOnSeverity": [
+        "critical",
+        "high"
+      ]
+    },
+    "secrets": {
+      "tool": "gitleaks",
+      "version": "8.30.1"
+    },
+    "acceptance": {
+      "requiredWhenSuiteExists": true
+    },
+    "smoke": {
+      "requiredIn": [
+        "tdd",
+        "uat",
+        "prod"
+      ],
+      "readOnlyIn": [
+        "uat",
+        "prod"
+      ]
+    },
+    "promotion": {
+      "healthReads": 2,
+      "minutesApart": 5,
+      "minutesAfterDeploy": 10
+    }
+  }
+}
