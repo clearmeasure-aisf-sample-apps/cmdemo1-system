@@ -2784,6 +2784,13 @@ class ItemTest(unittest.TestCase):   # cmdemo1-system#869: the Item NamedTuple v
 
 
 class ConflictingPrMerge(unittest.TestCase):   # cmdemo1-system#921: a CONFLICTING PR is unblocked by merging the default branch, not a 4 h wait
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()   # Driver.__init__ resolves run_dir from L.HOME: keep it in a temp dir
+        self._old_home = L.HOME
+        L.HOME = self._td.name
+    def tearDown(self):
+        L.HOME = self._old_home
+        self._td.cleanup()
     def driver(self):
         d = make_driver(issue=921, repo="cmdemo1-system")
         d.s.update(plan=dict(PLAN, branch="cm-ai-ops-bot/921-x"), default="main", pr=920, wt=tempfile.mkdtemp(),

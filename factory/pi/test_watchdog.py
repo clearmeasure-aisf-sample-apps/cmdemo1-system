@@ -783,6 +783,58 @@ class OwnPrGuardsDecomposition(unittest.TestCase):
                     f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")
         self.assertEqual(body, expected)
 
+class ListOwnPrsHelpers(unittest.TestCase):
+    """Tests for the _list_own_prs(repos, gh, log, log_prefix) helper: one `gh pr list` per repo using
+    OWN_PR_LIST_FIELDS, returning (prs_by_repo, failed). prs_by_repo maps a repo to its open PRs only for repos
+    whose list succeeded; failed lists the repos whose list failed. A failed list is logged
+    '<log_prefix> PR list for <repo> failed: <scrubbed error>'. log_prefix (e.g. 'watchdog own-prs:') preserves
+    the exact log message format each check uses."""
+
+    REPOS = ("cmdemo1-workorders", "cmdemo1-dashboard")
+    LOG_PREFIX = "watchdog own-prs:"
+
+    def _stub(self, prs_by_repo, fail_repos=()):
+        """A stub gh (the FakeGh pattern) that records argv and returns canned pr-list responses: a
+        CompletedProcess with returncode=0 and stdout=JSON for a repo that succeeds, returncode=1 for a repo in
+        fail_repos."""
+        calls = []
+        def gh(argv):
+            calls.append(list(argv))
+            repo = argv[argv.index("-R") + 1].split("/")[-1]
+            if repo in fail_repos:
+                return subprocess.CompletedProcess(argv, 1, "gh: pr list failed", "")
+            return subprocess.CompletedProcess(argv, 0, json.dumps(prs_by_repo.get(repo, [])), "")
+        gh.calls = calls
+        return gh
+
+    def test_list_own_prs_success(self):
+        prs = {"cmdemo1-workorders": [{"number": 1}],
+               "cmdemo1-dashboard": [{"number": 2}, {"number": 3}]}
+        logs = []
+        gh = self._stub(prs)
+        out, failed = W._list_own_prs(self.REPOS, gh, logs.append, self.LOG_PREFIX)
+        self.assertEqual(out, prs)   # prs_by_repo has both repos
+        self.assertEqual(failed, [])   # no repo failed
+
+    def test_list_own_prs_one_repo_fails(self):
+        prs = {"cmdemo1-workorders": [{"number": 1}], "cmdemo1-dashboard": [{"number": 2}]}
+        logs = []
+        gh = self._stub(prs, fail_repos=("cmdemo1-dashboard",))
+        out, failed = W._list_own_prs(self.REPOS, gh, logs.append, self.LOG_PREFIX)
+        self.assertEqual(out, {"cmdemo1-workorders": [{"number": 1}]})   # only the repo that succeeded
+        self.assertEqual(failed, ["cmdemo1-dashboard"])   # the failed repo is recorded
+        # the log carries the exact '<log_prefix> PR list for <repo> failed:' message format
+        self.assertTrue(any(self.LOG_PREFIX + " PR list for cmdemo1-dashboard failed:" in s for s in logs))
+
+    def test_list_own_prs_uses_own_pr_list_fields(self):
+        gh = self._stub({"cmdemo1-workorders": [], "cmdemo1-dashboard": []})
+        W._list_own_prs(self.REPOS, gh, lambda s: None, self.LOG_PREFIX)
+        pr_list_calls = [a for a in gh.calls if a[:2] == ["pr", "list"]]
+        self.assertTrue(pr_list_calls)   # at least one pr list call was made
+        for argv in pr_list_calls:
+            self.assertIn(W.OWN_PR_LIST_FIELDS, argv)   # the argv carries OWN_PR_LIST_FIELDS
+
+
 class PiReviewDefault(unittest.TestCase):
     """Check 3's default review runner: one run-task on the given (non-author) GPU with the diff in the prompt;
     the record's result and the findings file become the ReviewVerdict pair."""

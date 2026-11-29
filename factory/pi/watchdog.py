@@ -159,6 +159,22 @@ def gh_json(gh, args, what):
     if r.returncode != 0: raise RuntimeError(r.stdout or what + " failed")
     return json.loads(r.stdout or "[]")
 
+def _list_own_prs(repos, gh, log, log_prefix):
+    """The open-PR list call shared by own_green_prs_check and own_pr_red_check: one `gh pr list` per repo
+    (argv ['pr', 'list', '-R', ORG/repo, '--state', 'open', '--limit', '100', '--json', OWN_PR_LIST_FIELDS]).
+    A failed list is logged '<log_prefix> PR list for <repo> failed: <scrubbed error>' and the repo is recorded
+    as failed; the remaining repos still run (one bad repo never hides the others). log_prefix (e.g.
+    'watchdog own-prs:') preserves the exact log message format each check uses. Returns (prs_by_repo, failed):
+    prs_by_repo maps each repo whose list succeeded to its open PRs, and failed lists the repo names that failed."""
+    prs_by_repo, failed = {}, []
+    for repo in repos:
+        try:
+            prs_by_repo[repo] = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open",
+                                             "--limit", "100", "--json", OWN_PR_LIST_FIELDS], "gh pr list")
+        except Exception as e:
+            log("%s PR list for %s failed: %s" % (log_prefix, repo, scrub(str(e)))); failed.append(repo)
+    return prs_by_repo, failed
+
 def post_comment(item, body, states, gh=None, clock=None, log=None, gapper=None):
     """Comment only when a check took an action: the body must be non-empty, the item must not be excluded
     and its driver must not be alive and progressing; a comment lands at least COMMENT_GAP_S after the
@@ -842,12 +858,8 @@ def own_green_prs_check(repos=REPOS, gh=None, health=None, clock=None, log=None,
     states = L.all_states()
     busy = L.busy_gpus(states, alive=L.pid_alive)
     acted, waited, failed = [], [], []
-    for repo in repos:
-        try:
-            prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
-                               "--json", OWN_PR_LIST_FIELDS], "gh pr list")
-        except Exception as e:
-            log("watchdog own-prs: PR list for %s failed: %s" % (repo, scrub(str(e)))); failed.append(repo); continue
+    prs_by_repo, failed = _list_own_prs(repos, gh, log, 'watchdog own-prs:')
+    for repo, prs in prs_by_repo.items():
         for pr in prs:
             try:
                 a = _own_pr(repo, pr, states, gh, up, busy, review, clock, log)
@@ -901,13 +913,9 @@ def own_pr_red_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
     never writes state.json, and never edits run dirs. One bad PR never hides the others; the check never raises."""
     clock = clock or L.now; log = log or print; gh = gh or gh_subprocess
     states = L.all_states()
-    flagged, failed = [], []
-    for repo in repos:
-        try:
-            prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
-                               "--json", OWN_PR_LIST_FIELDS], "gh pr list")
-        except Exception as e:
-            log("watchdog own-pr-red: PR list for %s failed: %s" % (repo, scrub(str(e)))); failed.append(repo); continue
+    flagged = []
+    prs_by_repo, failed = _list_own_prs(repos, gh, log, 'watchdog own-pr-red:')
+    for repo, prs in prs_by_repo.items():
         for pr in prs:
             try:
                 a = _own_pr_red(repo, pr, states, gh, clock, log)
