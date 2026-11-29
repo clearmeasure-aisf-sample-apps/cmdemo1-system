@@ -830,9 +830,10 @@ def paused_resume_stage(state):
 def busy_gpus(states, me=None, alive=lambda pid: False):
     """GPUs whose slots are all held by other live items in a GPU-holding stage (pro5000 has 2, pro6000, obs and ts3
     have 1). states: [(key, state dict)]. Review and merge items do not hold their recorded (author) GPU: the
-    independent review runs on a different GPU (gpu_gate.py enforces the real slot), and merge is gate-only."""
-    held = Counter(s.get("gpu") for k, s in states
-                   if k != me and s.get("gpu") and s.get("stage") in GPU_HOLDING_STAGES and alive(s.get("pid")))
+    independent review runs on a different GPU (gpu_gate.py enforces the real slot), and merge is gate-only.
+    Thin wrapper over BoxState: the 'which items count on this box' scan and the per-item held/GPU tests live there."""
+    b = BoxState(states, me, alive)
+    held = Counter(s.get("gpu") for k, s in b.items() if b.holds_gpu(k, s))
     return {g for g, n in held.items() if n >= G.GPUS.get(g, {}).get("slots", 1)}
 
 def gpu_for_item(rec, size, up, busy):
@@ -862,10 +863,10 @@ def wip_counting(state, alive, held=_held_default):
 
 def repo_wip(states, repo, me=None, alive=lambda pid: False):
     """Driver items of `repo` in In Progress or Review (active stages) on this box, live or blocked mid-review.
-    Held items are excluded: a state with status `held`, or a HOLD file in its run dir (`_runs_dir()/k/HOLD`)."""
-    def _not_held(k, s):
-        return s.get("status") != "held" and not os.path.exists(os.path.join(_runs_dir(), k, "HOLD"))
-    return sum(1 for k, s in states if k != me and s.get("repo") == repo and _not_held(k, s) and wip_counting(s, alive))
+    Held items are excluded: a state with status `held`, or a HOLD file in its run dir (`_runs_dir()/k/HOLD`).
+    Thin wrapper over BoxState: one BoxState over `states`, then the shared `items()` / `wip()` predicates."""
+    b = BoxState(states, me, alive)
+    return sum(1 for k, s in b.items() if s.get("repo") == repo and b.wip(k, s))
 
 def hold_resumes(blocker):
     """Whether a Blocker may clear itself when the PR's checks turn green. A Review FAIL blocker never does: its checks
@@ -1044,6 +1045,38 @@ def red_clear(key): _red_write(lambda r: r.pop(key, None))
 def pid_alive(pid):
     try: os.kill(int(pid), 0); return True
     except Exception: return False
+
+class BoxState:
+    """The one box-state scan built from (states, me, alive): `states` is [(key, state dict)], `me` the caller's own
+    run-dir key, `alive` the liveness predicate for a driver pid. It owns the shared per-item predicates: `is_me`
+    (the caller's own state, excluded everywhere), `held` (status `held`, or a HOLD file in _runs_dir()/k), `wip` (a
+    live WIP counter for a repo: wip_counting and not held) and `holds_gpu` (a recorded GPU in a GPU-holding stage
+    with a live driver). `items()` is the shared convention -- iterate `states` and exclude the caller's own state
+    (`k != me`) -- so the 'which items count on this box' rule lives here and nowhere else; busy_gpus / repo_wip are
+    thin wrappers over it."""
+    def __init__(self, states, me=None, alive=lambda pid: False):
+        self.states, self.me, self.alive = states, me, alive
+
+    def items(self):
+        """[(key, state dict)] for every item that counts on this box: all states except the caller's own (`k != me`)."""
+        return [(k, s) for k, s in (self.states or []) if k != self.me]
+
+    def is_me(self, k):
+        """True for the caller's own state (`k == me`): the one predicate every item scan is built from."""
+        return k == self.me
+
+    def held(self, k, s):
+        """True when the item is held: a state with status `held`, or a HOLD file in its run dir (_runs_dir()/k/HOLD)."""
+        return s.get("status") == "held" or os.path.exists(os.path.join(_runs_dir(), k, "HOLD"))
+
+    def wip(self, k, s):
+        """True when the item is a live WIP counter for its repo: wip_counting (an active stage with a live driver, or
+        a block mid-review whose resume stage is active) and not held."""
+        return not self.held(k, s) and wip_counting(s, self.alive)
+
+    def holds_gpu(self, k, s):
+        """True when the item holds its recorded (author) GPU: a gpu, a stage in GPU_HOLDING_STAGES and a live driver."""
+        return bool(s.get("gpu")) and s.get("stage") in GPU_HOLDING_STAGES and self.alive(s.get("pid"))
 
 def all_states():
     out = []

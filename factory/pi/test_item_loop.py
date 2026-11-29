@@ -938,6 +938,36 @@ class Concurrency(unittest.TestCase):
         self.assertEqual(L.busy_gpus(st3, None, alive), {"ts3"},
                          "a GPU-holding item on ts3 (1 slot) makes it busy even though a review item is also recorded there")
 
+    def test_shared_box_state_predicates_on_the_same_state_lists(self):   # the per-item WIP and GPU-holding predicates, pinned to the same expected counts/GPU sets the aggregate helpers assert
+        alive = lambda pid: pid != 9
+        st = [("a", {"repo": "cmdemo1-workorders", "gpu": "pro5000", "stage": "ci", "pid": 1}),
+              ("b", {"repo": "cmdemo1-workorders", "gpu": "obs", "stage": "deploy", "pid": 2}),        # past merge: frees GPU
+              ("c", {"repo": "cmdemo1-workorders", "gpu": "ts3", "stage": "implement", "pid": 9}),     # dead driver
+              ("d", {"repo": "cmdemo1-workorders", "gpu": "obs", "stage": "blocked", "resume_stage": "ci", "pid": 4}),
+              ("e", {"repo": "cmdemo1-dashboard", "gpu": "ts3", "stage": "review", "pid": 5})]
+        # per-item WIP predicate (is this item a live WIP counter for its repo)
+        wip = {k: L.wip_counting(s, alive) for k, s in st}
+        self.assertEqual(wip, {"a": True, "b": False, "c": False, "d": True, "e": True})
+        # same repo counts busy_gpus/repo_wip assert: workorders 2 (a + d), dashboard 1 (e)
+        self.assertEqual(sum(1 for k, s in st if s.get("repo") == "cmdemo1-workorders" and wip[k]), 2)
+        self.assertEqual(sum(1 for k, s in st if s.get("repo") == "cmdemo1-dashboard" and wip[k]), 1)
+        # per-item GPU-holding predicate (is this item holding its GPU)
+        holding = {k: (s.get("gpu") and s.get("stage") in L.GPU_HOLDING_STAGES and alive(s.get("pid"))) for k, s in st}
+        self.assertEqual(holding, {"a": True, "b": False, "c": False, "d": False, "e": False})
+        # pro5000 holds only a (1 < 2 slots) -> not busy; same as busy_gpus(st) == set()
+        self.assertEqual(L.busy_gpus(st, None, alive), set())
+        # the review/merge author-GPU list from the other test
+        alive2 = lambda pid: True
+        st2 = [("rev", {"gpu": "ts3", "stage": "review", "pid": 1}),
+              ("mrg", {"gpu": "obs", "stage": "merge", "pid": 2}),
+              ("imp", {"gpu": "pro5000", "stage": "implement", "pid": 3})]
+        holding2 = {k: (s.get("gpu") and s.get("stage") in L.GPU_HOLDING_STAGES and alive2(s.get("pid"))) for k, s in st2}
+        self.assertEqual(holding2, {"rev": False, "mrg": False, "imp": True})   # only imp holds its GPU
+        self.assertEqual(L.busy_gpus(st2, None, alive2), set())   # imp holds pro5000 1<2 -> not busy
+        # fill pro5000's second slot: now busy, matching the other test
+        st2b = st2 + [("imp2", {"gpu": "pro5000", "stage": "ci", "pid": 4})]
+        self.assertEqual(L.busy_gpus(st2b, None, alive2), {"pro5000"})
+
     def test_intake_stops_while_red_except_fix_forward(self):
         self.assertTrue(L.intake_open({}, PLAN))
         self.assertFalse(L.intake_open({"cmdemo1-workorders main": {"what": "Build red"}}, PLAN))
