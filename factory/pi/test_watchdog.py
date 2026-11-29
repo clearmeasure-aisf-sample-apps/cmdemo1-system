@@ -14,12 +14,6 @@ from test_item_loop import fake_modules   # the shared save/swap/restore helper,
 
 T0 = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
 
-def clock_swaps(now, sleeps):
-    """The (L.now, W.time.sleep) swaps for fake_modules in the comment-gap tests: the clock is frozen at now[0] and a
-    sleep(secs) records secs in sleeps and moves now[0] on, so COMMENT_GAP_S is tested without waiting a minute."""
-    return {(L, "now"): lambda: now[0],
-            (W.time, "sleep"): lambda secs: (sleeps.append(secs), now.__setitem__(0, now[0] + dt.timedelta(seconds=secs)))[1]}
-
 class Guards(unittest.TestCase):
     """The shared hard-rule guards every watchdog check must obey."""
 
@@ -56,7 +50,7 @@ class Guards(unittest.TestCase):
 
 class Comments(unittest.TestCase):
     def setUp(self):
-        W._last_comment.clear()      # the watchdog's own comment tracking is per process: start each test clean
+        W._gapper.clear()      # the watchdog's own comment tracking is per process: start each test clean
 
     def test_no_action_posts_no_comment(self):
         def gh(args): raise AssertionError("a no-op check must not call gh")
@@ -84,39 +78,93 @@ class Comments(unittest.TestCase):
         self.assertIn("[redacted]", out)
 
     def test_actions_are_spaced_at_least_61_s(self):
-        sleeps, calls = [], []
+        """The gapper spaces two comments: it remembers what it posted, so it never needs the item's state."""
+        sleeps = []
         now = [T0]
-        def gh(args):
-            calls.append(args)
-            return subprocess.CompletedProcess(args, 0, "", "")
-        with fake_modules(clock_swaps(now, sleeps)):
-            W.post_comment(L.Item("cmdemo1-workorders", 7), "action A", states=[], gh=gh)
-            st = {"repo": "cmdemo1-workorders", "issue": 7, "last_comment_at": T0.isoformat()}   # action A commented at T0
-            now[0] = T0 + dt.timedelta(seconds=10)                                           # the check acts again ten seconds later
-            W.post_comment(L.Item("cmdemo1-workorders", 7), "action B", [("x", st)], gh=gh)
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(sleeps[-1], 51.0)                    # sleeps so action B lands 61 s after action A
+        key = ("cmdemo1-workorders", 7)
+        def sleep(s): sleeps.append(s); now[0] = now[0] + dt.timedelta(seconds=s)
+        W._gapper.record(key, lambda: now[0])                  # action A commented at T0
+        now[0] = T0 + dt.timedelta(seconds=10)                 # the check acts again ten seconds later
+        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        self.assertEqual(sleeps, [51.0])                       # sleeps so action B lands 61 s after action A
         self.assertGreaterEqual((now[0] - T0).total_seconds(), W.COMMENT_GAP_S)
 
     def test_two_watchdog_actions_are_spaced_without_any_state(self):
         """The watchdog spaces its own comments: it remembers what it posted, so it never needs the item's state."""
-        sleeps, calls = [], []
+        sleeps = []
         now = [T0]
-        def gh(args):
-            calls.append(args)
-            return subprocess.CompletedProcess(args, 0, "", "")
-        with fake_modules(clock_swaps(now, sleeps)):
-            self.assertIsNotNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "action A", states=[], gh=gh))
-            self.assertIsNotNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "action B", states=[], gh=gh))
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(sleeps, [W.COMMENT_GAP_S])           # the second action waited the whole gap on its own
+        key = ("cmdemo1-workorders", 7)
+        def sleep(s): sleeps.append(s); now[0] = now[0] + dt.timedelta(seconds=s)
+        W._gapper.record(key, lambda: now[0])                  # action A commented at T0
+        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        self.assertEqual(sleeps, [W.COMMENT_GAP_S])            # the second action waited the whole gap on its own
         self.assertGreaterEqual((now[0] - T0).total_seconds(), W.COMMENT_GAP_S)
 
     def test_failed_comment_is_logged_and_nothing_is_recorded(self):
         logs = []
         def gh(args): return subprocess.CompletedProcess(args, 1, "gh: no such issue", "")
         self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "acted", states=[], gh=gh, log=logs.append))
-        self.assertEqual(W._last_comment, {})
+        self.assertIsNone(W._gapper.last(('cmdemo1-workorders', 7)))
+        self.assertTrue(any("watchdog comment on cmdemo1-workorders#7 failed: gh: no such issue" in s for s in logs))
+
+class CommentGapper(unittest.TestCase):
+    """The gapper's own API: wait_for_gap and record, with clock and sleep passed as call arguments.
+    The clock is a frozen now=[T0] list; sleep appends to a sleeps list and advances now[0] —
+    no W.time patching."""
+    def setUp(self):
+        W._gapper.clear()
+
+    def test_first_call_with_no_stamps_sleeps_nothing(self):
+        sleeps = []
+        now = [T0]
+        key = ("cmdemo1-workorders", 7)
+        def sleep(s): sleeps.append(s); now[0] = now[0] + dt.timedelta(seconds=s)
+        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(now[0], T0)
+
+    def test_second_call_on_same_key_sleeps_exactly_61_minus_elapsed(self):
+        sleeps = []
+        now = [T0]
+        key = ("cmdemo1-workorders", 7)
+        def sleep(s): sleeps.append(s); now[0] = now[0] + dt.timedelta(seconds=s)
+        W._gapper.record(key, lambda: now[0])   # records T0
+        now[0] = T0 + dt.timedelta(seconds=10)   # 10 s have elapsed since the first comment
+        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        self.assertEqual(sleeps, [W.COMMENT_GAP_S - 10.0])
+        self.assertAlmostEqual(sleeps[0], 51.0)
+        self.assertGreaterEqual((now[0] - T0).total_seconds(), W.COMMENT_GAP_S)
+
+    def test_last_driver_stamp_newer_than_gapper_stamp_wins(self):
+        """When the driver's last_comment_at is newer than the gapper's own stamp, the wait starts from
+        the driver stamp, not the gapper's."""
+        sleeps = []
+        # clock is at T0+20 s; the gapper recorded T0; the driver stamped T0+15 s (newer than the gapper)
+        now = [T0 + dt.timedelta(seconds=20)]
+        key = ("cmdemo1-workorders", 7)
+        def sleep(s): sleeps.append(s); now[0] = now[0] + dt.timedelta(seconds=s)
+        W._gapper.record(key, lambda: T0)   # gapper's stamp: T0
+        driver_stamp = (T0 + dt.timedelta(seconds=15)).isoformat()   # driver stamp: T0+15 s (newer)
+        W._gapper.wait_for_gap(key, driver_stamp, lambda: now[0], sleep)
+        # last = max(T0, T0+15 s) = T0+15 s; elapsed = 20 - 15 = 5 s; wait = 61 - 5 = 56 s
+        self.assertEqual(sleeps, [56.0])
+
+    def test_no_sleep_when_gap_already_satisfied(self):
+        sleeps = []
+        now = [T0 + dt.timedelta(seconds=61)]   # clock is exactly 61 s after the gapper's stamp
+        key = ("cmdemo1-workorders", 7)
+        def sleep(s): sleeps.append(s); now[0] = now[0] + dt.timedelta(seconds=s)
+        W._gapper.record(key, lambda: T0)   # gapper's stamp: T0
+        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        self.assertEqual(sleeps, [])   # wait = 61 - 61 = 0, not > 0, so no sleep
+        self.assertEqual(now[0], T0 + dt.timedelta(seconds=61))
+
+    def test_record_only_happens_explicitly_failed_post_records_nothing(self):
+        """A failed post_comment (gh returns non-zero) never calls record: the gapper's map stays clean."""
+        logs = []
+        def gh(args): return subprocess.CompletedProcess(args, 1, "gh: no such issue", "")
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "acted", states=[], gh=gh, log=logs.append))
+        self.assertIsNone(W._gapper.last(("cmdemo1-workorders", 7)))
         self.assertTrue(any("watchdog comment on cmdemo1-workorders#7 failed: gh: no such issue" in s for s in logs))
 
 HEAD_SHA = "a" * 40
@@ -254,7 +302,7 @@ class FixHandoffRule(unittest.TestCase):
 class FixHandoffCheck(unittest.TestCase):
     """Check 2 end to end with a stub gh: one flagged comment on the issue and the PR, guards respected."""
     def setUp(self):
-        W._last_comment.clear()
+        W._gapper.clear()
 
     def _gh(self, prs, comments, posted):
         def gh(args):
@@ -540,7 +588,7 @@ class OwnGreenPrsCheck(unittest.TestCase):
           "closingIssuesReferences": [{"number": 99}]}
 
     def setUp(self):
-        W._last_comment.clear()
+        W._gapper.clear()
 
     def _gh(self, prs, comments, checks, posted, merged):
         def gh(args):
@@ -1059,7 +1107,7 @@ class OwnPrRedCheck(unittest.TestCase):
           "mergeable": "MERGEABLE", "closingIssuesReferences": [{"number": 99}]}
 
     def setUp(self):
-        W._last_comment.clear()
+        W._gapper.clear()
 
     def _gh(self, prs, comments, checks, posted):
         """gh stub: pr list, pr checks (name,bucket,link), api (issue comments), issue comment."""

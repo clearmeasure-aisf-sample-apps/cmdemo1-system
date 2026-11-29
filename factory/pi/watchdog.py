@@ -65,7 +65,40 @@ REPOS = ("cmdemo1-workorders", "cmdemo1-dashboard", "cmdemo1-system")
 # item_loop's NEVER_MERGE and HANDS_OFF, plus the excluded issues Jeffrey named: system #652, workorders #1672.
 EXCLUDED = L.NEVER_MERGE | L.HANDS_OFF | {L.Item("cmdemo1-system", 652), L.Item("cmdemo1-workorders", 1672)}
 COMMENT_GAP_S = 61.0   # never two comments on one item within a minute
-_last_comment = {}     # watchdog-owned: L.Item(repo, issue) -> iso time of the watchdog's last comment (state.json is never written)
+
+class CommentGapper:
+    """The watchdog's per-item last-comment state and the COMMENT_GAP_S policy: at most one comment per item
+    within a minute. Owns the (repo, int(issue)) -> iso time map (state.json is never written)."""
+    def __init__(self):
+        self._last = {}
+
+    def last(self, key):
+        """The iso time of the watchdog's last comment on `key` ((repo, int(issue))), or None."""
+        return self._last.get(key)
+
+    def record(self, key, clock):
+        """Remember that the watchdog commented on `key` now (clock() gives the current time)."""
+        self._last[key] = clock().isoformat()
+
+    def clear(self):
+        """Drop every recorded last comment (tests reset between runs)."""
+        self._last = {}
+
+    def wait_for_gap(self, key, last_driver_stamp, clock, sleep=None):
+        """Sleep so a comment lands at least COMMENT_GAP_S after the newer of the gapper's own last stamp for
+        `key` and `last_driver_stamp` (the item state's last_comment_at): wait = COMMENT_GAP_S -
+        (clock() - last).total_seconds(); sleeps via the injected `sleep` (defaults to time.sleep) only when
+        wait > 0; with no stamps there is nothing to wait for."""
+        sleep = sleep or time.sleep
+        stamps = [t for t in (self._last.get(key), last_driver_stamp) if t]
+        if not stamps:
+            return
+        last = max(dt.datetime.fromisoformat(t) for t in stamps)
+        wait = COMMENT_GAP_S - (clock() - last).total_seconds()
+        if wait > 0:
+            sleep(wait)
+
+_gapper = CommentGapper()   # the shared watchdog instance: the issue-then-PR double posts stay spaced
 
 def excluded(*args):
     """Hard rule: a check must never touch these items (no action, no comment).
@@ -126,12 +159,13 @@ def gh_json(gh, args, what):
     if r.returncode != 0: raise RuntimeError(r.stdout or what + " failed")
     return json.loads(r.stdout or "[]")
 
-def post_comment(item, body, states, gh=None, clock=None, log=None):
+def post_comment(item, body, states, gh=None, clock=None, log=None, gapper=None):
     """Comment only when a check took an action: the body must be non-empty, the item must not be excluded
     and its driver must not be alive and progressing; a comment lands at least COMMENT_GAP_S after the
     watchdog's own last comment on that item (its own tracking, kept in this module) and after the item's
     last driver comment (read from the caller's state, never written there); the posted body is scrubbed.
     Returns the posted body, or None when nothing was posted."""
+    gapper = gapper or _gapper
     clock = clock or L.now
     log = log or print
     body = scrub(body)
@@ -142,18 +176,13 @@ def post_comment(item, body, states, gh=None, clock=None, log=None):
         return None
     repo, issue = item
     key = L.Item(repo, int(issue))
-    stamps = [t for t in (_last_comment.get(key), st.get("last_comment_at")) if t]
-    if stamps:
-        last = max(dt.datetime.fromisoformat(t) for t in stamps)
-        wait = COMMENT_GAP_S - (clock() - last).total_seconds()
-        if wait > 0:
-            time.sleep(wait)
+    gapper.wait_for_gap(key, st.get("last_comment_at"), clock, sleep=time.sleep)
     with gh_body_file(body, "wd-comment-") as p:
         r = (gh or gh_subprocess)(["issue", "comment", str(issue), "-R", f"{L.ORG}/{repo}", "--body-file", p])
     if r.returncode != 0:
         log("watchdog comment on %s#%s failed: %s" % (repo, issue, scrub(r.stdout or "")))
         return None
-    _last_comment[key] = clock().isoformat()
+    gapper.record(key, clock)
     return body
 
 # ---------------------------------------------------------------- check registry
