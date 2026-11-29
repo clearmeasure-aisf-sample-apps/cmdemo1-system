@@ -135,7 +135,8 @@ class RunTaskTimeout(PidfileKill, unittest.TestCase):   # cmdemo1-system#817: --
         prompt = os.path.join(tmp, "prompt.md"); open(prompt, "w").write("do the task\n")
         env = {k: v for k, v in os.environ.items() if not k.startswith("LOCAL_LLM_")}   # no secrets to the child
         env.update({"FACTORY_PI_GPU_BIN": fake_pi, "FACTORY_PI_LOCK_DIR": lockdir, "TMPDIR": tmp,
-                    "FACTORY_MIN_CLIENT_TIMEOUT_S": "1"})
+                    "FACTORY_MIN_CLIENT_TIMEOUT_S": "1",
+                    "FACTORY_GPU_CAPS": GpuGate.HARD_CAPS})   # pin the caps: a box GPU exclusion would zero obs and the child could never take a slot
         return run, cwd, lockdir, prompt, env
 
     def test_run_task_timeout_releases_slot_and_leaves_no_grandchild(self):
@@ -700,10 +701,19 @@ class GpuGate(unittest.TestCase):   # cmdemo1-system#861: hard caps pro5000 2, p
     HERE = os.path.dirname(os.path.abspath(__file__))
     GATE = os.path.join(HERE, "gpu_gate.py")
 
+    HARD_CAPS = "pro5000=2,pro6000=1,obs=1,ts3=1"   # the gate's hard caps (gpu.GPUS slots): pinned so a box that excludes a GPU cannot zero its slot here
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(); self.procs = []
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("LOCAL_LLM_", "FACTORY_GPU_"))}
         self.env["FACTORY_PI_LOCK_DIR"] = os.path.join(self.tmp, "slots")
+        self.env["FACTORY_GPU_CAPS"] = GpuGate.HARD_CAPS   # pin the caps: this fixture tests the gate, not a box's GPU exclusion
+        _old_caps = os.environ.get("FACTORY_GPU_CAPS")     # in-process gpu_gate.acquire reads os.environ, not self.env; a box exclusion would zero obs
+        os.environ["FACTORY_GPU_CAPS"] = GpuGate.HARD_CAPS
+        def _restore_caps(old=_old_caps):
+            if old is None: os.environ.pop("FACTORY_GPU_CAPS", None)
+            else: os.environ["FACTORY_GPU_CAPS"] = old
+        self.addCleanup(_restore_caps)
         self.addCleanup(shutil.rmtree, self.tmp, True)   # #1021: the private slot dir is removed after the test (LIFO: after _reap)
         self.addCleanup(self._reap)
 
