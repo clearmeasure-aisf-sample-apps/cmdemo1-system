@@ -842,6 +842,32 @@ class GpuResume(unittest.TestCase):   # bug (a): a resumed item keeps the GPU re
             self.assertIn("--gpu", capture[0])
             self.assertEqual(capture[0][capture[0].index("--gpu") + 1], "ts3")
 
+class GpuWaitDryRun(unittest.TestCase):   # pins st_gpu's dry-run short-circuit before the refactor: a dry driver never waits, it takes the recorded GPU or the LARGE_GPU default
+    def test_dry_run_intake_red_takes_default_gpu(self):
+        with patched_driver_env(gpu_health=lambda max_age=600: {g: ("HEALTHY", "") for g in G.GPUS}) as h:
+            runs = os.path.join(h, "factory-runs"); os.makedirs(runs, exist_ok=True)
+            with open(os.path.join(runs, "red.json"), "w") as f:
+                f.write(json.dumps({"intake": {"what": "red", "at": "2026-01-01T00:00:00+00:00"}}))
+            d = make_driver(issue=28, dry_run=True)
+            d.s["plan"] = dict(PLAN, size="large")
+            d.st_gpu()
+            self.assertEqual(d.s["stage"], "pickup")
+            self.assertEqual(d.s["gpu"], G.LARGE_GPU)
+            self.assertTrue(d.s.get("size"))
+
+    def test_dry_run_wip_full_takes_recorded_gpu(self):
+        with patched_driver_env(time=Clock(),
+                                gpu_health=lambda max_age=600: {g: ("UNREACHABLE", "down") for g in G.GPUS}) as h:
+            runs = os.path.join(h, "factory-runs"); os.makedirs(runs, exist_ok=True)
+            for g in G.GPUS:
+                s = os.path.join(runs, f"cmdemo1-workorders-{g}"); os.makedirs(s)
+                with open(os.path.join(s, "state.json"), "w") as f:
+                    f.write(json.dumps({"gpu": g, "stage": "implement", "pid": 99}))
+            d = make_driver(issue=29, dry_run=True)
+            d.s["plan"] = dict(PLAN); d.s["gpu"] = "ts3"
+            d.st_gpu()
+            self.assertEqual(d.s["gpu"], "ts3")
+
 class TaskRetry(unittest.TestCase):   # bug (b): a failed Pi task must not be marked done: retry it under distinct names, then a Blocker
     def test_failed_pi_task_not_done_retried_then_blocked(self):
         with fake_home() as h:
