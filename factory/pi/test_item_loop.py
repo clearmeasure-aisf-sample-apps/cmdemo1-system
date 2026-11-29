@@ -2868,6 +2868,58 @@ class ConflictingPrMerge(unittest.TestCase):   # cmdemo1-system#921: a CONFLICTI
             self.assertEqual(len([b for b in posted if b.startswith("Blocker:")]), 1, "exactly one Blocker, not the 4 h one on top")
             self.assertFalse(any("4 hours" in b for b in posted), "the 4 h Blocker must not post on top of the conflict one")
 
+    def test_wait_ci_merges_default_when_pending_with_nonempty_checks(self):
+        # cmdemo1-system#1084: a PENDING state with a NON-EMPTY pending list (push-event workflows ran, but the
+        # pull_request checks never start) plus a CONFLICTING PR must still trigger merge_default_if_conflicting's
+        # git merge of origin/<default> inside wait_ci, not just idle until the budget runs out
+        with fake_home() as h:
+            d = self.driver(h)
+            d.pr_checks = lambda: (L.CheckState.PENDING, [{'name': 'Build', 'bucket': 'pending'}])
+            d.pr_mergeable = lambda: "CONFLICTING"
+            d.sh = scripted_sh({"fetch": "", "merge --no-edit": "", "push": "", "rev-parse": "deadbeef"})
+            d.gh = lambda *a, **k: L.subprocess.CompletedProcess(a, 0, "", "")   # the pr checks --watch slice
+            self.quiet(d)
+            with fake_modules({(L, "time"): FakeTime()}):
+                self.assertEqual(d.wait_ci(max_s=60), (L.CheckState.PENDING, []))
+            self.assertTrue(any(c[:1] == ["git"] and "merge" in c and "--no-edit" in c and "origin/main" in c
+                                for c in d.sh.calls),
+                            "merge_default_if_conflicting ran its git merge of origin/<default>")
+            self.assertEqual(d.s["counts"]["conflict_merge"], 1)
+
+    def test_wait_ci_unblocks_conflicting_pr_that_still_has_pending_checks(self):
+        # (a) the unblock precondition no longer requires an empty checks list: with a pending check in the list and
+        # the PR CONFLICTING, wait_ci still merges the default branch in (the 'pushed' path) instead of just idling
+        with fake_home() as h:
+            d = self.driver(h)
+            d.pr_checks = lambda: (L.CheckState.PENDING, [{"name": "build", "bucket": "pending"}])
+            mergeable = [L.Mergeable.CONFLICTING, L.Mergeable.MERGEABLE]   # conflicting now, clear once merged
+            d.pr_mergeable = lambda: mergeable.pop(0) if len(mergeable) > 1 else mergeable[0]
+            d.sh = scripted_sh({"fetch": "", "merge --no-edit": "", "push": "", "rev-parse": "deadbeef"})
+            d.gh = lambda *a, **k: L.subprocess.CompletedProcess(a, 0, "", "")   # the pr checks --watch slice
+            self.quiet(d)
+            with fake_modules({(L, "time"): FakeTime()}):
+                self.assertEqual(d.wait_ci(), (L.CheckState.PENDING, []))
+            pushes = [c for c in d.sh.calls if c[:2] == ["git", "push"]]
+            self.assertEqual(len(pushes), 1, "the default branch was merged in and pushed exactly once")
+            self.assertEqual(d.s["counts"]["conflict_merge"], 1)
+            self.assertNotEqual(d.s.get("stage"), "blocked")
+
+    def test_wait_ci_conflict_limit_blocks_with_one_blocker_not_the_4h_one(self):
+        # (b) same pending-checks + CONFLICTING setup, but conflict_merge already at LIMITS: wait_ci leaves with
+        # exactly one Blocker (the conflict one), never the 4 h one on top
+        with fake_home() as h:
+            d = self.driver(h); d.s["counts"]["conflict_merge"] = L.LIMITS["conflict_merge"]
+            d.pr_checks = lambda: (L.CheckState.PENDING, [{"name": "build", "bucket": "pending"}])
+            d.pr_mergeable = lambda: L.Mergeable.CONFLICTING
+            d.sh = scripted_sh({})
+            posted = []; d.comment = lambda body, **k: posted.append(body); d.wake_bot = lambda *a, **k: None
+            with fake_modules({(L, "time"): FakeTime()}):
+                self.assertEqual(d.wait_ci(), (L.CheckState.PENDING, []))
+            self.assertEqual(d.s["stage"], "blocked")
+            self.assertEqual(len([b for b in posted if b.startswith("Blocker:")]), 1, "exactly one Blocker, not the 4 h one on top")
+            self.assertFalse(any("4 hours" in b for b in posted), "the 4 h Blocker must not post on top of the conflict one")
+            self.assertFalse(any(c[:2] == ["git", "push"] for c in d.sh.calls), "no merge / push once the limit is spent")
+
 
 class CallSiteTimeouts(unittest.TestCase):   # cmdemo1-system#968: git, gh and pi --version get bounded budgets at the call sites
     """Driver.sh's contract is unchanged (None stays None, TimeoutExpired still raises); the budgets come from the
@@ -2954,6 +3006,7 @@ class CallSiteTimeouts(unittest.TestCase):   # cmdemo1-system#968: git, gh and p
             d.s["pr"] = 7
             states = iter([(L.CheckState.PENDING, [{"name": "build"}]), (L.CheckState.GREEN, [{"name": "build"}])])
             d.pr_checks = lambda: next(states)
+            d.pr_mergeable = lambda: L.Mergeable.MERGEABLE   # not conflicting: the unblock is a no-op without a gh call
             d.heartbeat = lambda *a, **k: None
             seen = []
             def gh(*a, **k):

@@ -66,6 +66,16 @@ class CheckBucket(StrEnum):
     CANCEL = "cancel"
     SKIPPING = "skipping"
 
+class Mergeable(StrEnum):
+    """The gh `pr view --json mergeable` values as a value object (cmdemo1-system#921): the one place that names
+    gh's mergeable vocabulary, so the conflict-unblock policy reads these members instead of re-typing the raw
+    literals. Values are string literals for JSON compatibility (a StrEnum member == its string value). pr_mergeable
+    never coerces gh's output, it only defaults to UNKNOWN -- a value gh emits outside this set stays an open string
+    and reads as not-conflicting, the way a raw string compares unequal to Mergeable.CONFLICTING."""
+    MERGEABLE = "MERGEABLE"
+    CONFLICTING = "CONFLICTING"
+    UNKNOWN = "UNKNOWN"
+
 ORG = "clearmeasure-aisf-sample-apps"
 BOT = "cm-ai-ops-bot"
 BOT_GIT = ["-c", f"user.name={BOT}", "-c", "user.email=jeffrey+ai-ops@clear-measure.com"]
@@ -1523,17 +1533,19 @@ class Driver:
         return self.merge_gate(cs).required_state(), cs
 
     def pr_mergeable(self):
-        """The PR's `mergeable` field from gh (MERGEABLE / CONFLICTING / UNKNOWN); `mergeableState` does not exist in
-        gh, so the field name is `mergeable` (cmdemo1-system#921)."""
+        """The PR's `mergeable` field from gh (Mergeable.MERGEABLE / Mergeable.CONFLICTING / Mergeable.UNKNOWN);
+        `mergeableState` does not exist in gh, so the field name is `mergeable` (cmdemo1-system#921)."""
         out = self.gh("pr", "view", str(self.s["pr"]), "-R", self.full, "--json", "mergeable", "-q", ".mergeable", check=False, timeout=TIMEOUTS["api"]).stdout.strip()
-        return out or "UNKNOWN"
+        return out or Mergeable.UNKNOWN
 
     def merge_default_if_conflicting(self):
-        """A CONFLICTING PR starts no `pull_request` workflows, so wait_ci would idle 4 h on an empty checks list
-        (cmdemo1-system#921): fetch, merge origin/<default> as the bot and push when the merge is clean -- the push
-        is what starts CI, so no verify_cmd here. At most LIMITS['conflict_merge'] merges; a non-zero merge is
-        aborted and blocks. 'none' / 'pushed' / 'blocked'."""
-        if self.pr_mergeable() != "CONFLICTING": return "none"   # UNKNOWN counts as not conflicting: the next wait_ci iteration polls again
+        """The conflict-unblock policy (cmdemo1-system#921): wait_ci calls it every iteration and it decides for
+        itself whether to act -- a no-op ('none') when the PR is not CONFLICTING (UNKNOWN counts as not conflicting:
+        the next iteration polls again), otherwise fetch, merge origin/<default> as the bot and push when the merge
+        is clean -- the push is what starts CI (a CONFLICTING PR starts no `pull_request` workflows), so no
+        verify_cmd here. At most LIMITS['conflict_merge'] merges; a non-zero merge is aborted and blocks.
+        'none' / 'pushed' / 'blocked'."""
+        if self.pr_mergeable() != Mergeable.CONFLICTING: return "none"   # UNKNOWN counts as not conflicting: the next wait_ci iteration polls again
         if not self.bump("conflict_merge"):
             self.blocker(f"PR #{self.s['pr']} still conflicts with {self.s['default']} after {LIMITS['conflict_merge']} merge attempts.")
             return "blocked"
@@ -1558,7 +1570,7 @@ class Driver:
         while time.time() < t_end:
             state, cs = self.pr_checks()
             if cs and state != CheckState.PENDING: return state, cs
-            if not cs and self.merge_default_if_conflicting() == "blocked": return CheckState.PENDING, []
+            if state == CheckState.PENDING and self.merge_default_if_conflicting() == "blocked": return CheckState.PENDING, []
             if cs:
                 try:
                     self.gh("pr", "checks", str(self.s["pr"]), "-R", self.full, "--watch", "--interval", "60",
