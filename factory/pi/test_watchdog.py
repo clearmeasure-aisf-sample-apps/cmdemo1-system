@@ -20,10 +20,10 @@ class Guards(unittest.TestCase):
     def test_excluded_reuses_item_loop_rules_plus_652_and_1672(self):
         self.assertEqual(W.EXCLUDED, L.NEVER_MERGE | L.HANDS_OFF | {("cmdemo1-system", 652), ("cmdemo1-workorders", 1672)})
         for repo, issue in W.EXCLUDED:
-            self.assertTrue(W.excluded(repo, issue))
-            self.assertTrue(W.excluded(repo, str(issue)))   # issue numbers may arrive as strings
+            self.assertTrue(W.excluded(L.Item(repo, int(issue))))
+            self.assertTrue(W.excluded(L.Item(repo, int(str(issue)))))   # issue numbers may arrive as strings
         for repo, issue in (("cmdemo1-workorders", 1), ("cmdemo1-dashboard", 1), ("cmdemo1-system", 1)):
-            self.assertFalse(W.excluded(repo, issue))
+            self.assertFalse(W.excluded(L.Item(repo, int(issue))))
 
     def test_wip_cap_reuses_item_loop(self):
         self.assertEqual(W.wip_limit("cmdemo1-workorders"), L.wip_limit("cmdemo1-workorders"))
@@ -54,16 +54,16 @@ class Comments(unittest.TestCase):
 
     def test_no_action_posts_no_comment(self):
         def gh(args): raise AssertionError("a no-op check must not call gh")
-        self.assertIsNone(W.post_comment("cmdemo1-workorders", 7, "", states=[], gh=gh))
-        self.assertIsNone(W.post_comment("cmdemo1-system", 652, "hi", states=[], gh=gh))   # excluded item: left alone
-        self.assertIsNone(W.post_comment("cmdemo1-workorders", 1672, "hi", states=[], gh=gh))
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "", states=[], gh=gh))
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-system", 652), "hi", states=[], gh=gh))   # excluded item: left alone
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 1672), "hi", states=[], gh=gh))
 
     def test_alive_progressing_item_is_left_alone(self):
         def gh(args): raise AssertionError("must not call gh")
         at = L.now()
         s = {"repo": "cmdemo1-workorders", "issue": 7, "pid": os.getpid(),
              "progress_at": (at - dt.timedelta(seconds=10)).isoformat()}
-        self.assertIsNone(W.post_comment("cmdemo1-workorders", 7, "acted", [("x", s)], gh=gh))
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "acted", [("x", s)], gh=gh))
 
     def test_comment_body_is_scrubbed(self):
         url = "https://fake-pro5000.trycloudflare.com/v1"
@@ -71,7 +71,7 @@ class Comments(unittest.TestCase):
         def gh(args):
             with open(args[args.index("--body-file") + 1]) as f: sent.append(f.read())
             return subprocess.CompletedProcess(args, 0, "", "")
-        out = W.post_comment("cmdemo1-workorders", 7, "done with " + url, states=[], gh=gh)
+        out = W.post_comment(L.Item("cmdemo1-workorders", 7), "done with " + url, states=[], gh=gh)
         self.assertEqual(sent, [out])
         self.assertNotIn(url, out)
         self.assertNotIn("trycloudflare", out)
@@ -103,7 +103,7 @@ class Comments(unittest.TestCase):
     def test_failed_comment_is_logged_and_nothing_is_recorded(self):
         logs = []
         def gh(args): return subprocess.CompletedProcess(args, 1, "gh: no such issue", "")
-        self.assertIsNone(W.post_comment("cmdemo1-workorders", 7, "acted", states=[], gh=gh, log=logs.append))
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "acted", states=[], gh=gh, log=logs.append))
         self.assertIsNone(W._gapper.last(('cmdemo1-workorders', 7)))
         self.assertTrue(any("watchdog comment on cmdemo1-workorders#7 failed: gh: no such issue" in s for s in logs))
 
@@ -163,7 +163,7 @@ class CommentGapper(unittest.TestCase):
         """A failed post_comment (gh returns non-zero) never calls record: the gapper's map stays clean."""
         logs = []
         def gh(args): return subprocess.CompletedProcess(args, 1, "gh: no such issue", "")
-        self.assertIsNone(W.post_comment("cmdemo1-workorders", 7, "acted", states=[], gh=gh, log=logs.append))
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "acted", states=[], gh=gh, log=logs.append))
         self.assertIsNone(W._gapper.last(("cmdemo1-workorders", 7)))
         self.assertTrue(any("watchdog comment on cmdemo1-workorders#7 failed: gh: no such issue" in s for s in logs))
 
@@ -352,8 +352,8 @@ class FixHandoffCheck(unittest.TestCase):
                 r = W.fix_handoff_check(gh=self._gh([self.PR], [c(FAIL, 5)], posted),
                                         clock=lambda: T0 + dt.timedelta(minutes=40), log=lambda s: None)
         self.assertEqual((r, posted), ("ok", []))
-        self.assertTrue(W.driver_alive(states, "cmdemo1-dashboard", 1309))
-        self.assertFalse(W.driver_alive([("run", dict(states[0][1], pid=2 ** 22))], "cmdemo1-dashboard", 1309))
+        self.assertTrue(W.driver_alive(states, L.Item("cmdemo1-dashboard", 1309)))
+        self.assertFalse(W.driver_alive([("run", dict(states[0][1], pid=2 ** 22))], L.Item("cmdemo1-dashboard", 1309)))
 
     def test_cross_repo_closing_issue_is_ignored(self):
         pr = dict(self.PR, closingIssuesReferences=[{"number": 1309, "repository": {"name": "cmdemo1-workorders"}}])
@@ -675,9 +675,9 @@ class OwnGreenPrsCheck(unittest.TestCase):
             r, posted, merged, reviews = self._run([self.PR], [], GREEN_CHECKS, states=states)
             self.assertEqual((r, posted, merged, reviews), ("ok", [], [], []))
         self.assertTrue(W.driver_alive([("run", {"repo": "cmdemo1-workorders", "issue": 99, "pid": os.getpid()})],
-                                       "cmdemo1-workorders", 99))
+                                       L.Item("cmdemo1-workorders", 99)))
         self.assertFalse(W.driver_alive([("run", {"repo": "cmdemo1-workorders", "issue": 99, "pid": 2 ** 22})],
-                                        "cmdemo1-workorders", 99))
+                                        L.Item("cmdemo1-workorders", 99)))
 
     def test_workorders_pr_1918_is_never_reviewed_or_merged(self):
         pr = dict(self.PR, number=1918, closingIssuesReferences=[{"number": 1917}])

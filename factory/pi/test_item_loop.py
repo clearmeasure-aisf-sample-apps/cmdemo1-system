@@ -728,9 +728,9 @@ class HandoffStartWatchdog(unittest.TestCase):   # t85u: a Pi hand-off that has 
         import watchdog as W
         with fake_home() as h:
             os.makedirs(os.path.join(h, "factory-runs", "cmdemo1-workorders-1944"))
-            self.assertFalse(W.excluded("cmdemo1-workorders", 1944))
+            self.assertFalse(W.excluded(("cmdemo1-workorders", 1944)))
             open(os.path.join(h, "factory-runs", "cmdemo1-workorders-1944", "HOLD"), "w").write("handed-off: FactoryBot1")
-            self.assertTrue(W.excluded("cmdemo1-workorders", 1944))
+            self.assertTrue(W.excluded(("cmdemo1-workorders", 1944)))
             a = L.argparse.Namespace(repo="cmdemo1-workorders", issue=1944, top_session=None, dry_run=False, resume=True)
             for cmd in (L.cmd_start, L.cmd_run):
                 with self.assertRaises(SystemExit) as e: cmd(a)
