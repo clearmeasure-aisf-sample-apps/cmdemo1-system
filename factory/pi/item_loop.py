@@ -1068,6 +1068,11 @@ def _json_or_none(line):
     try: return json.loads(line)
     except ValueError: return None
 
+def parse_json_list(stdout):
+    """A JSON list parsed from `stdout` (the gh JSON output), or [] when the text is not valid JSON."""
+    try: return json.loads(stdout or "[]")
+    except ValueError: return []
+
 class UnknownStage(Exception):
     """The state file names a stage with no handler: the driver records it and wakes the bot (cmdemo1-system#829)."""
 
@@ -1514,8 +1519,7 @@ class Driver:
 
     def pr_checks(self):
         r = self.gh("pr", "checks", str(self.s["pr"]), "-R", self.full, "--json", "name,bucket,link", check=False, timeout=TIMEOUTS["api"])
-        try: cs = json.loads(r.stdout or "[]")
-        except Exception: cs = []
+        cs = parse_json_list(r.stdout)
         return self.merge_gate(cs).required_state(), cs
 
     def pr_mergeable(self):
@@ -1796,8 +1800,7 @@ class Driver:
         number; None when the title is already open (case-insensitive by default) or the create failed."""
         full = f"{ORG}/{repo or self.repo}"
         r = self.gh("api", f"repos/{full}/issues?state=open&labels={label}&per_page=100", "--jq", "[.[].title]", check=False)
-        try: titles = json.loads(r.stdout or "[]")
-        except Exception: titles = []
+        titles = parse_json_list(r.stdout)
         have = {t.lower() for t in titles} if case_insensitive else titles
         q = title.lower() if case_insensitive else title
         if q in have: return None
@@ -2142,7 +2145,7 @@ class Driver:
         for _ in range(20):   # wait for push runs of the merge commit to appear (none when paths-ignore skips them)
             r = self.gh("api", f"repos/{self.full}/actions/runs?head_sha={sha}&event=push&per_page=50", "--jq",
                         "[.workflow_runs[]|{id,name,conclusion}]", check=False, timeout=TIMEOUTS["api"])
-            runs = json.loads(r.stdout or "[]")
+            runs = parse_json_list(r.stdout)
             if runs: break
             time.sleep(30)
         for run in runs:
@@ -2170,8 +2173,7 @@ class Driver:
     def merge_files(self, sha):
         """Files the merge commit changed ([] when GitHub cannot say, so the item still waits for its deploy)."""
         r = self.gh("api", f"repos/{self.full}/commits/{sha}", "--jq", "[.files[].filename]", check=False, timeout=TIMEOUTS["api"])
-        try: return json.loads(r.stdout or "[]")
-        except Exception: return []
+        return parse_json_list(r.stdout)
 
     def st_deploy(self, max_h=48):
         dep, sha, t_end = DEPLOYABLE[self.repo], self.s["merge_sha"], time.time() + max_h * 3600
