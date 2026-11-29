@@ -169,16 +169,6 @@ class CommentGapper(unittest.TestCase):
 
 HEAD_SHA = "a" * 40
 
-def no_prs(args):   # gh stub for run_checks: no open PRs anywhere (check 2 is a no-op), no runs on main's head
-    # (check 4: unknown) and the enhancement floor already met (check 6: a no-op)
-    if args[:1] == ["api"] and args[1].endswith("/commits/main"):
-        return subprocess.CompletedProcess(args, 0, HEAD_SHA + "\n", "")
-    if args[:1] == ["api"] and "/issues?" in args[1]:
-        # ENH_FLOOR open non-PR issues per repo query: check 6 counts at least the floor and files nothing
-        return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps({"number": i, "title": "open"})
-                                                             for i in range(W.ENH_FLOOR)), "")
-    return subprocess.CompletedProcess(args, 0, "[]", "")
-
 class GpuHealthCheck(unittest.TestCase):
     """Check 1: a down GPU is reported in run_checks' result and log and pick_gpu / gpu_for_item never
     select it; all GPUs healthy is a no-op with no comment."""
@@ -304,31 +294,15 @@ class FixHandoffCheck(unittest.TestCase):
     def setUp(self):
         W._gapper.clear()
 
-    def _gh(self, prs, comments, posted):
-        def gh(args):
-            if args[:2] == ["pr", "list"]:
-                self.assertEqual(args[args.index("--json") + 1], "number,body,closingIssuesReferences,headRefOid")   # never `commits`
-                return subprocess.CompletedProcess(args, 0, json.dumps(prs if "cmdemo1-dashboard" in args[3] else []), "")
-            if args[0] == "api" and "/commits/" in args[1]:
-                sha = args[1].rsplit("/", 1)[1]
-                return subprocess.CompletedProcess(args, 0, self.HEADS.get(sha, (T0 - dt.timedelta(minutes=30)).isoformat()) + "\n", "")
-            if args[0] == "api":
-                return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps(x) for x in comments), "")
-            if args[:2] == ["issue", "comment"]:
-                with open(args[args.index("--body-file") + 1]) as f: posted.append((args[2], f.read()))
-                return subprocess.CompletedProcess(args, 0, "", "")
-            raise AssertionError(args)
-        return gh
-
     def _run(self, prs, comments):
-        posted = []
-        with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):   # no real drivers on disk
-            r = W.fix_handoff_check(gh=self._gh(prs, comments, posted), clock=lambda: T0 + dt.timedelta(minutes=40),
+        gh = FakeGh(prs=prs, comments=comments, assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
+        with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
+            r = W.fix_handoff_check(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40),
                                     log=lambda s: None)
-        return r, posted
+        return r, gh.posted
 
     PR = {"number": 1311, "body": "Closes #1309\n\n" + L.DRIVER_MARK, "closingIssuesReferences": [{"number": 1309}],
-          "headRefOid": "aaa"}
+          "headRefOid": "aaa", "repository": {"name": "cmdemo1-dashboard"}}
     HEADS = {}   # sha -> committer date; default 30 min before T0
 
     def test_stalled_fail_is_flagged_on_issue_and_pr(self):
@@ -344,14 +318,14 @@ class FixHandoffCheck(unittest.TestCase):
             self.assertEqual(self._run([self.PR], [c(FAIL, 5)]), ("ok", []))
 
     def test_live_driver_with_stale_progress_is_not_flagged(self):   # mid-fix / CI wait / review-GPU wait: still running
-        posted = []
-        with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):   # no real drivers on disk
+        gh = FakeGh(prs=[self.PR], comments=[c(FAIL, 5)],
+                    assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
+        with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
             states = [("run", {"repo": "cmdemo1-dashboard", "issue": 1309, "pid": os.getpid(), "stage": "ci",
                                "progress_at": (T0 - dt.timedelta(minutes=60)).isoformat()})]
             with mock.patch.object(L, "all_states", lambda: states):
-                r = W.fix_handoff_check(gh=self._gh([self.PR], [c(FAIL, 5)], posted),
-                                        clock=lambda: T0 + dt.timedelta(minutes=40), log=lambda s: None)
-        self.assertEqual((r, posted), ("ok", []))
+                r = W.fix_handoff_check(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40), log=lambda s: None)
+        self.assertEqual((r, gh.posted), ("ok", []))
         self.assertTrue(W.driver_alive(states, L.Item("cmdemo1-dashboard", 1309)))
         self.assertFalse(W.driver_alive([("run", dict(states[0][1], pid=2 ** 22))], L.Item("cmdemo1-dashboard", 1309)))
 
@@ -360,27 +334,25 @@ class FixHandoffCheck(unittest.TestCase):
         self.assertEqual(self._run([pr], [c(FAIL, 5)]), ("ok", []))
 
     def test_one_bad_comment_response_does_not_hide_the_others(self):
-        posted, logs = [], []
-        good = self._gh([self.PR, dict(self.PR, number=1400, closingIssuesReferences=[{"number": 1398}])], [c(FAIL, 5)], posted)
-        def gh(args):
-            if args[0] == "api" and "/issues/1309/" in args[2]:
-                return subprocess.CompletedProcess(args, 0, "gh: warning not json", "")
-            return good(args)
+        logs = []
+        gh = FakeGh(prs=[self.PR, dict(self.PR, number=1400, closingIssuesReferences=[{"number": 1398}])],
+                    comments=[c(FAIL, 5)], bad_comment_for={'1309'},
+                    assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
             r = W.fix_handoff_check(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40), log=logs.append)
         self.assertEqual(r, "stalled: cmdemo1-dashboard#1398")
         self.assertTrue(any("PR #1311 skipped" in l for l in logs))
 
     def test_fixed_pr_is_not_flagged(self):
-        self.HEADS = {"bbb": (T0 + dt.timedelta(minutes=10)).isoformat().replace("+00:00", "Z")}
-        pr = dict(self.PR, headRefOid="bbb")
-        self.assertEqual(self._run([pr], [c(FAIL, 5)]), ("ok", []))
+        gh = FakeGh(prs=[dict(self.PR, headRefOid="bbb")], comments=[c(FAIL, 5)],
+                    heads={"bbb": (T0 + dt.timedelta(minutes=10)).isoformat().replace("+00:00", "Z")},
+                    assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
+        with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
+            r = W.fix_handoff_check(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40), log=lambda s: None)
+        self.assertEqual((r, gh.posted), ("ok", []))
 
     def test_failed_pr_list_is_in_the_result(self):
-        posted = []
-        def gh(args):
-            if args[:2] == ["pr", "list"]: return subprocess.CompletedProcess(args, 1, "GraphQL: too many nodes", "")
-            raise AssertionError(args)
+        gh = FakeGh(fail_pr_list=True, assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
             r = W.fix_handoff_check(repos=("cmdemo1-dashboard",), gh=gh, clock=lambda: T0, log=lambda s: None)
         self.assertEqual(r, "ok; list failed: cmdemo1-dashboard")
@@ -590,27 +562,9 @@ class OwnGreenPrsCheck(unittest.TestCase):
     def setUp(self):
         W._gapper.clear()
 
-    def _gh(self, prs, comments, checks, posted, merged):
-        def gh(args):
-            if args[:2] == ["pr", "list"]:
-                return subprocess.CompletedProcess(args, 0, json.dumps(prs if "cmdemo1-workorders" in args[3] else []), "")
-            if args[:2] == ["pr", "checks"]:
-                return subprocess.CompletedProcess(args, 0, json.dumps(checks), "")
-            if args[:2] == ["pr", "merge"]:
-                merged.append(args)
-                return subprocess.CompletedProcess(args, 0, "Merged", "")
-            if args[:2] == ["issue", "comment"]:
-                with open(args[args.index("--body-file") + 1]) as f: posted.append((args[2], f.read()))
-                return subprocess.CompletedProcess(args, 0, "", "")
-            if args[0] == "api" and "/commits/" in args[1]:
-                return subprocess.CompletedProcess(args, 0, (T0 - dt.timedelta(hours=1)).isoformat() + "\n", "")
-            if args[0] == "api":
-                return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps(x) for x in comments), "")
-            raise AssertionError(args)
-        return gh
-
     def _run(self, prs, comments, checks, review=None, states=None, health=None, logs=None):
-        posted, merged, reviews = [], [], []
+        gh = FakeGh(prs=prs, comments=comments, checks=checks)
+        reviews = []
         def fake_review(repo, pr, issue, gpu):
             reviews.append((repo, pr, issue, gpu))
             return review(repo, pr, issue, gpu)
@@ -618,10 +572,10 @@ class OwnGreenPrsCheck(unittest.TestCase):
             if states is not None:
                 rd = os.path.join(home, "factory-runs", "run1"); os.makedirs(rd)
                 with open(os.path.join(rd, "state.json"), "w") as f: json.dump(states, f)
-            r = W.own_green_prs_check(repos=("cmdemo1-workorders",), gh=self._gh(prs, comments, checks, posted, merged),
+            r = W.own_green_prs_check(repos=("cmdemo1-workorders",), gh=gh,
                                       health=lambda: health or dict(HEALTHY), review=fake_review,
                                       clock=lambda: T0, log=logs.append if logs is not None else (lambda s: None))
-        return r, posted, merged, reviews
+        return r, gh.posted, gh.merged, reviews
 
     def test_green_mergeable_bot_pr_is_reviewed_off_author_gpu_and_merged(self):
         def review(repo, pr, issue, gpu):
@@ -701,33 +655,17 @@ class OwnGreenPrsCheck(unittest.TestCase):
         bad = dict(self.PR, number=200, closingIssuesReferences=[{"number": 199}])
         def review(repo, pr, issue, gpu):
             return L.ReviewVerdict(True, "- No findings.")
-        posted, merged, logs = [], [], []
-        def gh(args):
-            if args[:2] == ["pr", "list"]:
-                return subprocess.CompletedProcess(args, 0, json.dumps([bad, self.PR]), "")
-            if args[:2] == ["pr", "checks"]:
-                if args[2] == "200": return subprocess.CompletedProcess(args, 0, "not json", "")   # the bad PR
-                return subprocess.CompletedProcess(args, 0, json.dumps(GREEN_CHECKS), "")
-            if args[:2] == ["pr", "merge"]:
-                merged.append(args)
-                return subprocess.CompletedProcess(args, 0, "Merged", "")
-            if args[:2] == ["issue", "comment"]:
-                with open(args[args.index("--body-file") + 1]) as f: posted.append((args[2], f.read()))
-                return subprocess.CompletedProcess(args, 0, "", "")
-            if args[0] == "api":
-                return subprocess.CompletedProcess(args, 0, "", "")
-            raise AssertionError(args)
+        logs = []
+        gh = FakeGh(prs=[bad, self.PR], checks=GREEN_CHECKS, bad_checks_for={'200'})
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
             r = W.own_green_prs_check(repos=("cmdemo1-workorders",), gh=gh, health=lambda: dict(HEALTHY),
                                       review=review, clock=lambda: T0, log=logs.append)
-        self.assertEqual(merged, [L.merge_args("clearmeasure-aisf-sample-apps/cmdemo1-workorders", 100, "abc123def456")])
+        self.assertEqual(gh.merged, [L.merge_args("clearmeasure-aisf-sample-apps/cmdemo1-workorders", 100, "abc123def456")])
         self.assertTrue(any("PR #200 skipped" in l for l in logs))
         self.assertIn("PR #100", r)
 
     def test_failed_pr_list_is_in_the_result(self):
-        def gh(args):
-            if args[:2] == ["pr", "list"]: return subprocess.CompletedProcess(args, 1, "gh: boom", "")
-            raise AssertionError(args)
+        gh = FakeGh(fail_pr_list=True)
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
             r = W.own_green_prs_check(repos=("cmdemo1-workorders",), gh=gh, health=lambda: dict(HEALTHY),
                                       review=lambda *a: None, clock=lambda: T0, log=lambda s: None)
@@ -849,14 +787,6 @@ class PiReviewDefault(unittest.TestCase):
     """Check 3's default review runner: one run-task on the given (non-author) GPU with the diff in the prompt;
     the record's result and the findings file become the ReviewVerdict pair."""
 
-    def _gh(self, diff="diff --git a/a b/b"):
-        def gh(args):
-            if args[:2] == ["pr", "view"]: return subprocess.CompletedProcess(args, 0, "the PR body\n", "")
-            if args[:2] == ["issue", "view"]: return subprocess.CompletedProcess(args, 0, "the issue body\n", "")
-            if args[:2] == ["pr", "diff"]: return subprocess.CompletedProcess(args, 0, diff, "")
-            raise AssertionError(args)
-        return gh
-
     def test_fail_reads_the_findings_file_and_keeps_the_diff_in_the_prompt(self):
         def runner(cmd, **kw):
             self.assertEqual(cmd[0], os.path.join(L.HERE, "run-task"))
@@ -871,7 +801,7 @@ class PiReviewDefault(unittest.TestCase):
             self.assertIn("the PR body", prompt)
             open(os.path.join(d, "independent-review.md"), "w").write("- a real finding\n")
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "FAIL", "gpu": "ts3"}) + "\n", "")
-        result, findings = W.pi_review("cmdemo1-workorders", 100, 99, "ts3", gh=self._gh(), runner=runner)
+        result, findings = W.pi_review("cmdemo1-workorders", 100, 99, "ts3", gh=FakeGh(), runner=runner)
         v = L.review_verdict(result, findings)
         self.assertTrue(v.is_fail)
         self.assertIn("a real finding", findings)
@@ -879,7 +809,7 @@ class PiReviewDefault(unittest.TestCase):
     def test_pass_with_no_findings_file_is_infra_not_a_code_verdict(self):
         def runner(cmd, **kw):
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "PASS", "gpu": "obs"}) + "\n", "")
-        result, findings = W.pi_review("cmdemo1-workorders", 100, 99, "obs", gh=self._gh(), runner=runner)
+        result, findings = W.pi_review("cmdemo1-workorders", 100, 99, "obs", gh=FakeGh(), runner=runner)
         v = L.review_verdict(result, findings)
         self.assertTrue(v.is_infra)   # PASS with no findings file: the reviewer wrote nothing, not a code verdict
         self.assertFalse(v.is_fail)
@@ -887,7 +817,7 @@ class PiReviewDefault(unittest.TestCase):
     def test_timeout_with_no_issue_is_infra(self):
         def runner(cmd, **kw):
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "timeout", "gpu": "obs"}) + "\n", "")
-        result, findings = W.pi_review("cmdemo1-workorders", 100, None, "obs", gh=self._gh(diff=""), runner=runner)
+        result, findings = W.pi_review("cmdemo1-workorders", 100, None, "obs", gh=FakeGh(diff=""), runner=runner)
         v = L.review_verdict(result, findings)
         self.assertTrue(v.is_infra)
         self.assertFalse(v.is_fail)
@@ -978,29 +908,88 @@ def run(rid, name, conclusion, status="completed"):
     return {"id": rid, "name": name, "status": status, "conclusion": conclusion}
 
 class FakeGh:
-    """gh stub for check 4: main's head sha, that sha's push runs, the open fix-forward titles (or a failed lookup),
-    and a recorded `issue create` (whose body file is read before the check deletes it). No open PRs anywhere."""
+    """ObjectMother gh stub for the watchdog checks: pr list (optionally filtered by the repo-like 4th element),
+    pr checks, pr merge, issue comment, issue create (whose body file is read before the check deletes it),
+    the api lookups (main's head sha, a sha's committer date, a sha's push runs, an issue's comments, the open
+    fix-forward titles (or a failed lookup) and the open enhancement issues for the floor count) and label create;
+    plus the review runner's `pr view` / `issue view` / `pr diff`.
+    Every call is recorded in self.calls; the comments posted in self.posted, the merges in self.merged, the
+    creates in self.creates (with their body files in self.bodies). Any call it does not answer raises.
 
-    def __init__(self, runs, titles=(), titles_rc=0, create=None):
-        self.runs, self.titles, self.titles_rc, self.create = runs, list(titles), titles_rc, create
-        self.creates, self.bodies, self.calls = [], [], []
+    Constructor (all keyword, all defaulted): prs, comments, checks, heads (sha -> committer date), titles,
+    titles_rc, runs, main_sha, create (exception to raise on `issue create`), fail_pr_list, bad_comment_for
+    (issue numbers whose comments lookup returns non-JSON), bad_checks_for (PR numbers whose `pr checks`
+    fails), no_comments, assert_pr_list_json, assert_runs_query, pr_body (`pr view` stdout),
+    issue_body (`issue view` stdout), diff (`pr diff` stdout)."""
+
+    def __init__(self, prs=None, comments=None, checks=None, heads=None, titles=None, titles_rc=0, runs=None,
+                 main_sha=HEAD_SHA, create=None, fail_pr_list=False, bad_comment_for=None, bad_checks_for=None,
+                 no_comments=False, assert_pr_list_json=None, assert_runs_query=None,
+                 pr_body="the PR body\n", issue_body="the issue body\n", diff="diff --git a/a b/b"):
+        self.prs, self.comments, self.checks = list(prs or []), list(comments or []), list(checks or [])
+        self.heads, self.titles, self.runs = dict(heads or {}), list(titles or []), list(runs or [])
+        self.titles_rc, self.main_sha, self.create = titles_rc, main_sha, create
+        self.fail_pr_list, self.no_comments = fail_pr_list, no_comments
+        self.bad_comment_for, self.bad_checks_for = set(bad_comment_for or set()), set(bad_checks_for or set())
+        self.assert_pr_list_json, self.assert_runs_query = assert_pr_list_json, assert_runs_query
+        self.pr_body, self.issue_body, self.diff = pr_body, issue_body, diff
+        self.posted = []    # (issue str, body) of each `issue comment` --body-file, in order
+        self.merged = []    # args of each `pr merge`, in order
+        self.creates = []   # args of each `issue create`, in order
+        self.bodies = []    # each `issue create` --body-file content, in creates order (read at call time)
+        self.calls = []     # every args handed to the stub
 
     def __call__(self, args):
         self.calls.append(args)
         ok = lambda out: subprocess.CompletedProcess(args, 0, out, "")
-        if args[:1] == ["api"] and args[1].endswith("/commits/main"): return ok(HEAD_SHA + "\n")
-        if args[:1] == ["api"] and "/actions/runs?" in args[1]:
-            assert f"head_sha={HEAD_SHA}&event=push&per_page=50" in args[1], args[1]
-            return ok(json.dumps(self.runs))
-        if args[:1] == ["api"] and "/issues?state=open&labels=fix-forward" in args[1]:
-            return subprocess.CompletedProcess(args, self.titles_rc, json.dumps(self.titles) if self.titles_rc == 0 else "HTTP 502", "")
+        if args[:2] == ["pr", "view"]: return ok(self.pr_body)
+        if args[:2] == ["issue", "view"]: return ok(self.issue_body)
+        if args[:2] == ["pr", "diff"]: return ok(self.diff)
+        if args[:2] == ["pr", "list"]:
+            if self.fail_pr_list: return subprocess.CompletedProcess(args, 1, "gh: pr list failed", "")
+            if self.assert_pr_list_json is not None:
+                assert args[args.index("--json") + 1] == self.assert_pr_list_json, args
+            repo = args[3] if len(args) > 3 and "/" in args[3] else None   # a repo-like 4th element: `gh pr list ORG/REPO ...`
+            prs = [p for p in self.prs if repo is None or p.get("repository", {}).get("name", "") in repo]
+            return ok(json.dumps(prs))
+        if args[:2] == ["pr", "checks"]:
+            if args[2] in self.bad_checks_for: return subprocess.CompletedProcess(args, 1, "gh: pr checks failed", "")
+            return ok(json.dumps(self.checks))
+        if args[:2] == ["pr", "merge"]:
+            self.merged.append(args)
+            return ok("Merged")
+        if args[:2] == ["issue", "comment"]:
+            if self.no_comments: raise AssertionError("no comments expected: %s" % (args,))
+            with open(args[args.index("--body-file") + 1]) as f: self.posted.append((args[2], f.read()))
+            return ok("")
         if args[:2] == ["issue", "create"]:
-            if self.create: raise self.create
+            if self.create is not None: raise self.create
             with open(args[args.index("--body-file") + 1]) as f: self.bodies.append(f.read())
             self.creates.append(args); self.titles.append(args[args.index("--title") + 1])
             return ok(f"https://github.com/{L.ORG}/{SYS}/issues/9001\n")
-        if args[:1] == ["issue"] and "comment" in args: raise AssertionError("check 4 posts no comments")
-        return ok("[]")
+        if args[:1] == ["label"]: return ok("")   # file_fix_forward's idempotent `label create`
+        if args[:1] == ["api"]:
+            url = next((a for a in args[1:] if not a.startswith("-")), "")   # the URL (after --paginate when present)
+            if url.endswith("/commits/main"): return ok(self.main_sha + "\n")
+            if "/commits/" in url:
+                sha = url.rsplit("/", 1)[1]
+                return ok(self.heads.get(sha, (T0 - dt.timedelta(minutes=30)).isoformat()) + "\n")
+            if "/actions/runs?" in url:
+                if self.assert_runs_query is not None: assert self.assert_runs_query in url, url
+                return ok(json.dumps(self.runs))
+            m = re.search(r"/issues/(\d+)/comments", url)
+            if m:
+                if m.group(1) in self.bad_comment_for: return ok("gh: warning not json")
+                return ok("\n".join(json.dumps(x) for x in self.comments))
+            if "/issues?" in url:
+                if "labels=fix-forward" in url:
+                    if self.titles_rc == 0: return ok(json.dumps(self.titles))
+                    return subprocess.CompletedProcess(args, self.titles_rc, "HTTP 502", "")
+                # the enhancement floor lookup: ENH_FLOOR open non-PR issues, so check 6 counts at least the floor
+                return ok("\n".join(json.dumps({"number": i, "title": "open"}) for i in range(W.ENH_FLOOR)))
+        raise AssertionError(args)
+
+no_prs = FakeGh()  # no prs, no comments; ENH_FLOOR open issues for /issues? queries; HEAD_SHA for /commits/main
 
 class RedMainCheck(unittest.TestCase):
     """Check 4 (red_main_check): a red default-branch head (newest run per workflow on the head sha) sets
@@ -1016,7 +1005,8 @@ class RedMainCheck(unittest.TestCase):
         return W.red_main_check(repos=repos, gh=gh, health=all_healthy, log=self.logs.append)
 
     def test_red_head_sets_the_flag_and_files_one_issue_once(self):
-        gh = FakeGh([run(1, "Build", "success"), run(2, "Integration", "failure")])
+        gh = FakeGh(runs=[run(1, "Build", "success"), run(2, "Integration", "failure")], no_comments=True,
+                    assert_runs_query='head_sha=' + HEAD_SHA + '&event=push&per_page=50')
         sets = []
         real_set = L.red_set
         with fake_modules({(L, "red_set"): lambda k, w: (sets.append(k), real_set(k, w))[1]}):
@@ -1032,14 +1022,16 @@ class RedMainCheck(unittest.TestCase):
         self.assertIn("Integration red at `aaaaaaaa`", gh.bodies[0])
 
     def test_issue_already_open_sets_the_flag_without_a_create(self):
-        gh = FakeGh([run(5, "Build", "failure")], titles=[SYS_TITLE.lower()])
+        gh = FakeGh(runs=[run(5, "Build", "failure")], titles=[SYS_TITLE.lower()], no_comments=True,
+                    assert_runs_query='head_sha=' + HEAD_SHA + '&event=push&per_page=50')
         self.assertEqual(self.check(gh), "acted: cmdemo1-system flagged")
         self.assertEqual(gh.creates, [])
         self.assertIn(SYS_KEY, L.red_load())
 
     def test_failed_then_green_on_the_head_sha_is_green_and_clears_the_flag(self):
         L.red_set(SYS_KEY, "Build red at `bbbbbbbb`")
-        gh = FakeGh([run(7, "Build", "failure"), run(9, "Build", "success"), run(8, "Lint", "skipped")])
+        gh = FakeGh(runs=[run(7, "Build", "failure"), run(9, "Build", "success"), run(8, "Lint", "skipped")],
+                    no_comments=True, assert_runs_query='head_sha=' + HEAD_SHA + '&event=push&per_page=50')
         self.assertEqual(self.check(gh), "acted: cmdemo1-system cleared")
         self.assertNotIn(SYS_KEY, L.red_load())
         self.assertEqual(gh.creates, [])
@@ -1048,13 +1040,14 @@ class RedMainCheck(unittest.TestCase):
         L.red_set(SYS_KEY, "Build red at `bbbbbbbb`")
         for runs in ([], [run(3, "Build", None, status="in_progress")], [run(4, "Build", "cancelled")],
                      [run(4, "Build", "success"), run(6, "Deploy", "timed_out")], [run(2, "Build", "action_required")]):
-            gh = FakeGh(runs)
+            gh = FakeGh(runs=runs, no_comments=True, assert_runs_query='head_sha=' + HEAD_SHA + '&event=push&per_page=50')
             self.assertEqual(self.check(gh), "ok", runs)
             self.assertIn(SYS_KEY, L.red_load())
             self.assertEqual(gh.creates, [])
 
     def test_failed_issue_lookup_creates_nothing_but_sets_the_flag(self):
-        gh = FakeGh([run(1, "Build", "failure")], titles_rc=1)
+        gh = FakeGh(runs=[run(1, "Build", "failure")], titles_rc=1, no_comments=True,
+                    assert_runs_query='head_sha=' + HEAD_SHA + '&event=push&per_page=50')
         self.assertEqual(self.check(gh), "acted: cmdemo1-system flagged")
         self.assertEqual(gh.creates, [])
         self.assertIn(SYS_KEY, L.red_load())
@@ -1062,12 +1055,14 @@ class RedMainCheck(unittest.TestCase):
 
     def test_issue_create_or_red_set_raising_is_logged_scrubbed_and_never_raised(self):
         secret = "https://fake-pro5000.trycloudflare.com/v1"
-        gh = FakeGh([run(1, "Build", "failure")], create=RuntimeError("create broke at " + secret))
+        gh = FakeGh(runs=[run(1, "Build", "failure")], create=RuntimeError("create broke at " + secret),
+                    no_comments=True, assert_runs_query='head_sha=' + HEAD_SHA + '&event=push&per_page=50')
         self.assertEqual(self.check(gh), "acted: cmdemo1-system flagged")
         def boom(k, w): raise OSError("disk full near " + secret)
         L.red_clear(SYS_KEY)
         with fake_modules({(L, "red_set"): boom}):
-            self.assertEqual(self.check(FakeGh([run(1, "Build", "failure")])), "ok")
+            self.assertEqual(self.check(FakeGh(runs=[run(1, "Build", "failure")], no_comments=True,
+                                              assert_runs_query='head_sha=' + HEAD_SHA + '&event=push&per_page=50')), "ok")
         self.assertTrue(any("create broke" in s for s in self.logs))
         self.assertTrue(any("disk full" in s for s in self.logs))
         self.assertNotIn("trycloudflare", "".join(self.logs))
@@ -1075,7 +1070,9 @@ class RedMainCheck(unittest.TestCase):
     def test_deploy_flags_are_never_cleared(self):
         L.red_set("dashboard tdd", "dashboard 1.0 unhealthy in tdd")
         L.red_set(SYS_KEY, "Build red at `bbbbbbbb`")
-        self.assertEqual(self.check(FakeGh([run(1, "Build", "success")])), "acted: cmdemo1-system cleared")
+        self.assertEqual(self.check(FakeGh(runs=[run(1, "Build", "success")], no_comments=True,
+                                          assert_runs_query='head_sha=' + HEAD_SHA + '&event=push&per_page=50')),
+                         "acted: cmdemo1-system cleared")
         self.assertEqual(list(L.red_load()), ["dashboard tdd"])
 
     def test_red_state_keeps_only_the_newest_run_per_workflow(self):
@@ -1085,7 +1082,8 @@ class RedMainCheck(unittest.TestCase):
 
     def test_run_checks_with_own_prs_runs_red_main_check(self):
         """Behavioural wiring: the driver-exit hook's call, run_checks(own_prs=True), runs check 4."""
-        gh = FakeGh([run(1, "Build", "failure")])
+        gh = FakeGh(runs=[run(1, "Build", "failure")], no_comments=True,
+                    assert_runs_query='head_sha=' + HEAD_SHA + '&event=push&per_page=50')
         r = W.run_checks(repos=(SYS,), gh=gh, health=all_healthy, log=self.logs.append, own_prs=True)
         self.assertIn(("red_main_check", "acted: cmdemo1-system flagged, cmdemo1-system filed"), r)
         self.assertEqual([n for n, _ in r][-1], "own_pr_red_check")
@@ -1109,32 +1107,17 @@ class OwnPrRedCheck(unittest.TestCase):
     def setUp(self):
         W._gapper.clear()
 
-    def _gh(self, prs, comments, checks, posted):
-        """gh stub: pr list, pr checks (name,bucket,link), api (issue comments), issue comment."""
-        def gh(args):
-            if args[:2] == ["pr", "list"]:
-                return subprocess.CompletedProcess(args, 0, json.dumps(prs), "")
-            if args[:2] == ["pr", "checks"]:
-                return subprocess.CompletedProcess(args, 0, json.dumps(checks), "")
-            if args[:2] == ["issue", "comment"]:
-                with open(args[args.index("--body-file") + 1]) as f: posted.append((args[2], f.read()))
-                return subprocess.CompletedProcess(args, 0, "", "")
-            if args[0] == "api":
-                return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps(x) for x in comments), "")
-            raise AssertionError(args)
-        return gh
-
     def _run(self, prs, comments, checks, states=None, logs=None):
-        posted = []
+        gh = FakeGh(prs=prs, comments=comments, checks=checks)
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
             if states is not None:
                 rd = os.path.join(home, "factory-runs", "run1"); os.makedirs(rd)
                 with open(os.path.join(rd, "state.json"), "w") as f: json.dump(states, f)
             r = W.own_pr_red_check(repos=("cmdemo1-workorders",),
-                                   gh=self._gh(prs, comments, checks, posted),
+                                   gh=gh,
                                    clock=lambda: T0,
                                    log=logs.append if logs is not None else (lambda s: None))
-        return r, posted
+        return r, gh.posted
 
     def test_red_bot_pr_gets_one_flag_comment(self):
         r, posted = self._run([self.PR], [], RED_CHECKS)
@@ -1188,20 +1171,8 @@ class OwnPrRedCheck(unittest.TestCase):
     def test_failing_gh_pr_checks_is_logged_and_others_still_processed(self):
         good = dict(self.PR, number=101, closingIssuesReferences=[{"number": 100}])
         bad = dict(self.PR, number=200, closingIssuesReferences=[{"number": 199}])
-        posted, logs = [], []
-        def gh(args):
-            if args[:2] == ["pr", "list"]:
-                return subprocess.CompletedProcess(args, 0, json.dumps([bad, good]), "")
-            if args[:2] == ["pr", "checks"]:
-                if args[2] == "200":
-                    return subprocess.CompletedProcess(args, 1, "gh: boom", "")
-                return subprocess.CompletedProcess(args, 0, json.dumps(RED_CHECKS), "")
-            if args[:2] == ["issue", "comment"]:
-                with open(args[args.index("--body-file") + 1]) as f: posted.append((args[2], f.read()))
-                return subprocess.CompletedProcess(args, 0, "", "")
-            if args[0] == "api":
-                return subprocess.CompletedProcess(args, 0, "", "")
-            raise AssertionError(args)
+        logs = []
+        gh = FakeGh(prs=[bad, good], checks=RED_CHECKS, bad_checks_for={'200'})
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
             r = W.own_pr_red_check(repos=("cmdemo1-workorders",), gh=gh, clock=lambda: T0, log=logs.append)
         self.assertIn("PR #101", r)   # the good PR was still flagged
@@ -1215,7 +1186,7 @@ class OwnPrRedCheck(unittest.TestCase):
                        for i in range(3)]
         with fake_modules({(L, "all_states"): lambda: live_states, (L, "HOME"): "nonexistent"}):
             r = W.own_pr_red_check(repos=("cmdemo1-workorders",),
-                                   gh=self._gh([self.PR], [], RED_CHECKS, []),
+                                   gh=FakeGh(prs=[self.PR], checks=RED_CHECKS),
                                    clock=lambda: T0, log=lambda s: None)
         self.assertEqual(r, "ok")
 
