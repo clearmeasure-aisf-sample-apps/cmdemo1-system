@@ -66,7 +66,7 @@ jobs:
         id: kit-reader
         if: steps.follow.outputs.reader == 'true'
         # By commit, not by tag: the action is handed a private key. The commit is the one tag v3.2.0 names.
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.KIT_READER_CLIENT_ID }}
           private-key: ${{ secrets.KIT_READER_PRIVATE_KEY }}
@@ -144,7 +144,7 @@ jobs:
         id: app
         if: steps.identity.outputs.client-id != ''
         # By commit, not by tag: the action is handed a private key. The commit is the one tag v3.2.0 names.
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ steps.identity.outputs.client-id }}
           private-key: ${{ secrets.SYSTEM_APP_PRIVATE_KEY }}
