@@ -13,6 +13,21 @@ import os, signal, subprocess
 
 # ---- The one place the factory runs a command with a deadline. Local commands move onto it from their own
 #      subprocess.run / Popen pairs; it owns #817's process-group rules so every timeout is a real one.
+def _kill_group_and_collect(p, e):
+    """On timeout: SIGTERM then SIGKILL the whole group, re-communicate with a short re-read, and return the
+    collected output (the earliest non-empty output wins); the caller raises TimeoutExpired with it."""
+    collected = e.output if e.output is not None else ""   # bytes or str, whichever text= asked for
+    for sig in (signal.SIGTERM, signal.SIGKILL):           # ask first, then end the whole group
+        try: os.killpg(p.pid, sig)
+        except ProcessLookupError: pass                    # already gone: nothing in the group left to signal
+        try:
+            out, _ = p.communicate(timeout=5)
+            collected = out or collected
+            break
+        except subprocess.TimeoutExpired as e2:            # something outside the group still holds the pipe
+            collected = e2.output or ""                   # fall back to whatever re-read managed to get
+    return collected
+
 def run_cmd(cmd, cwd=None, timeout=None, env=None, stdin=None, shell=None, stdout=subprocess.PIPE, stderr=None,
             text=True, pass_fds=(), on_spawn=None):
     """Run `cmd` (a str goes through the shell) in its OWN process group; return a CompletedProcess(cmd, rc, out, "").
@@ -45,15 +60,7 @@ def run_cmd(cmd, cwd=None, timeout=None, env=None, stdin=None, shell=None, stdou
             out, _ = p.communicate(timeout=timeout)
             return subprocess.CompletedProcess(cmd, p.returncode, out, "")
         except subprocess.TimeoutExpired as e:
-            collected = e.output if e.output is not None else ""   # bytes or str, whichever text= asked for
-            for sig in (signal.SIGTERM, signal.SIGKILL):       # ask first, then end the whole group
-                kill(sig)
-                try:
-                    out, _ = p.communicate(timeout=5)
-                    collected = out or collected
-                    break
-                except subprocess.TimeoutExpired as e2:        # something outside the group still holds the pipe
-                    collected = (e2.output if e2.output is not None else "") or collected
+            collected = _kill_group_and_collect(p, e)
             raise subprocess.TimeoutExpired(cmd, timeout, output=collected) from None
     except BaseException as e:
         if not isinstance(e, subprocess.TimeoutExpired): kill(signal.SIGKILL)   # interrupted (Ctrl-C, ...): subprocess.run
