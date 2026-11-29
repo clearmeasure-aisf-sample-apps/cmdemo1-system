@@ -37,13 +37,22 @@ item_loop's red.json and files one `Fix forward: <repo> main is red` issue (labe
 unless one is open or the open-issue lookup failed; green clears that flag. Deploy keys (`<dep> <env>`) are never
 touched, no comment is posted, and the check never raises.
 
+Check 6 (bot_enhancements_check): the bot keeps at least ENH_FLOOR (3) open enhancement issues (labels
+enhancement + cursor-pi-lane, assigned to the bot) across the scope repos. One REST lookup per repo (non-PR issues
+only) counts the open ones whose driver is not alive and progressing -- an in-flight enhancement is not in the Todo
+queue and is left to its driver -- and the same lookup's titles feed the title dedupe. Below the floor the check
+files up to min(ENH_MAX_PER_RUN, ENH_FLOOR - count) entries of the curated ENHANCEMENTS pool in order (each body
+already carries a substantive `## Refactoring research` section), skipping entries whose title is already open, and
+puts each filed issue on organization project 679 in Todo. It never posts comments, never writes state.json, never
+touches the EXCLUDED items, and never raises.
+
 Check 1: GPU health for pro5000, pro6000 (RTX PRO 6000), obs (RTX 5070 Ti) and ts3 (RTX 5060 Ti) via the gpu.py models list
 (read-only: one GET /models per GPU; it never starts, stops or warms a model server). A down GPU is
 reported in the log and in run_checks' result, and GPU selection routes to the healthy GPUs.
 
 item_loop imports watchdog only lazily (inside watchdog_exit), so importing item_loop here cannot be circular.
 """
-import argparse, datetime as dt, json, os, re, subprocess, sys, tempfile, time
+import argparse, contextlib, datetime as dt, json, os, re, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import gpu as G
@@ -93,6 +102,17 @@ def state_for(states, repo, issue):
 def gh_subprocess(args):
     return subprocess.run(["gh", *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
+@contextlib.contextmanager
+def gh_body_file(body, prefix):
+    """Write `body` to a temp file and yield its path; the file is unlinked when the block ends."""
+    with tempfile.NamedTemporaryFile("w", prefix=prefix, suffix=".md", delete=False) as f:
+        f.write(body)
+        p = f.name
+    try:
+        yield p
+    finally:
+        os.unlink(p)
+
 def gh_json(gh, args, what):
     """One gh call whose stdout is JSON: raises RuntimeError (with gh's output, or `what failed`) on a non-zero
     exit and json.loads the stdout (empty output reads as [])."""
@@ -121,13 +141,8 @@ def post_comment(repo, issue, body, states, gh=None, clock=None, log=None):
         wait = COMMENT_GAP_S - (clock() - last).total_seconds()
         if wait > 0:
             time.sleep(wait)
-    with tempfile.NamedTemporaryFile("w", prefix="wd-comment-", suffix=".md", delete=False) as f:
-        f.write(body)
-        p = f.name
-    try:
+    with gh_body_file(body, "wd-comment-") as p:
         r = (gh or gh_subprocess)(["issue", "comment", str(issue), "-R", f"{L.ORG}/{repo}", "--body-file", p])
-    finally:
-        os.unlink(p)
     if r.returncode != 0:
         log("watchdog comment on %s#%s failed: %s" % (repo, issue, scrub(r.stdout or "")))
         return None
@@ -196,6 +211,9 @@ QUIET_HEADS = ("Status: no progress",)                 # driver heartbeats are n
 def _ts(s):
     return dt.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
 
+def _sorted_comments(comments):
+    return sorted([{'body': c.get('body') or '', 'at': _ts(c['created_at'])} for c in comments or [] if c.get('created_at')], key=lambda c: c['at'])
+
 # ---------------------------------------------------------------- dead-driver idle items (pure rule, not a registered check)
 IDLE_MIN = 90
 
@@ -234,8 +252,7 @@ def fix_handoff_stalled(comments, head_at, at, minutes=FIX_HANDOFF_MIN):
     newest commit time on the PR (or None). Returns the time of the latest review FAIL when its fix-up hand-off has
     stalled: the FAIL is at least `minutes` old, no commit reached the PR after it, no comment after it other than
     driver heartbeats shows activity, and the watchdog has not flagged it yet. Otherwise None."""
-    cs = sorted(({"body": c.get("body") or "", "at": _ts(c["created_at"])} for c in comments or [] if c.get("created_at")),
-                key=lambda c: c["at"])
+    cs = _sorted_comments(comments)
     fails = [c for c in cs if c["body"].startswith(REVIEW_FAIL_HEAD)]
     if not fails: return None
     fail_at = fails[-1]["at"]
@@ -371,12 +388,8 @@ def file_fix_forward(repo, key, what, gh, log):
     body = scrub(f"{what}.\n\nFound by the factory watchdog (check 4, red_main_check). Fix forward with a normal PR (plan "
                  "`fix_forward: true`); never re-run, re-pin or promote by hand, and never weaken a test or gate. Intake of "
                  "other items stays stopped until this is green.\n")
-    with tempfile.NamedTemporaryFile("w", prefix="wd-issue-", suffix=".md", delete=False) as f:
-        f.write(body); p = f.name
-    try:
+    with gh_body_file(body, "wd-issue-") as p:
         x = gh(["issue", "create", "-R", full, "--title", title, "--body-file", p, "--label", FIX_FORWARD, "--assignee", L.BOT])
-    finally:
-        os.unlink(p)
     if x.returncode != 0:
         log("watchdog red-main: %s: issue create failed: %s" % (repo, scrub(x.stdout or ""))); return False
     return True
@@ -406,6 +419,173 @@ def red_main_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
             log("watchdog red-main: %s skipped: %s" % (repo, scrub(str(e))))
     return "ok" if not acted else "acted: " + ", ".join(acted)
 
+# ---------------------------------------------------------------- check 6: bot-enhancements floor
+ENH_LABELS = ("enhancement", "cursor-pi-lane")   # the two labels a bot enhancement issue carries
+ENH_FLOOR = 3         # at least this many open enhancement issues across the repos
+ENH_MAX_PER_RUN = 6   # never more issue creates than this in one run
+PROJECT_NUMBER = 679  # organization project 679 (L.PROJECT is its node id)
+
+# The curated enhancement pool: (repo, title, files, body). Every files entry is a real file in the repo, and every
+# body already carries a substantive refactoring research section (item_loop.research_ok), so a filed enhancement
+# never regresses to placeholder research.
+ENHANCEMENTS = [
+    ("cmdemo1-system", "Extract the timeout group-kill into one helper in runner.py", ["factory/pi/runner.py"],
+     "The driver, run-task and everything else that runs a local command goes through runner.py's run_cmd, and the\n"
+     "timeout path (SIGTERM, then SIGKILL to the whole process group, then re-reading whatever is still on the pipe)\n"
+     "is written inline inside run_cmd's except block. This item pulls that sequence into one small helper so run_cmd\n"
+     "stays one screen.\n\n"
+     "## Refactoring research\n\n"
+     "Read runner.py in full and traced every path through run_cmd's wait block.\n\n"
+     "- factory/pi/runner.py already owns the process-group rules once (#817/#839: start_new_session, killpg, reap in\n"
+     "  finally); the timeout branch is the only place the SIGTERM-then-SIGKILL-with-recommunicate sequence lives, and\n"
+     "  it is nested four levels deep, which is why run_cmd's docstring has to explain it twice.\n"
+     "- The sequence (kill the group, communicate with a short re-read, keep the collected output, re-raise\n"
+     "  TimeoutExpired carrying it) has no caller-specific branching, so it is one helper taking the Popen and the\n"
+     "  original TimeoutExpired and returning the collected output.\n"
+     "- Nothing changes observably: same signals, same order, same collected output on the exception; run-task's rc\n"
+     "  124 mapping and the driver's RuntimeError stay with the callers, as the module docstring requires.\n"
+     "- Only factory/pi/runner.py is touched; the existing timeout tests keep passing because the public contract\n"
+     "  (exception type, output) does not move.\n"),
+    ("cmdemo1-system", "One helper for the REST list JSON parses in item_loop.py", ["factory/pi/item_loop.py"],
+     "item_loop.py parses the same shape of GitHub CLI response in several places: a return-code check, then\n"
+     "`json.loads(r.stdout or \"[]\")` in its own try/except. This item collects that into one small helper so a bad\n"
+     "response is handled the same way everywhere the driver reads a list.\n\n"
+     "## Refactoring research\n\n"
+     "Grepped every `json.loads(r.stdout` site in the driver and read each call path.\n\n"
+     "- factory/pi/item_loop.py parses a REST list the same way at least five times (the board lookup, the checks\n"
+     "  lists, the open-issue title lookup, the workflow runs and the default-branch conclusion scan), each with its\n"
+     "  own rc check and its own `json.loads(r.stdout or \"[]\")` in a try/except ValueError.\n"
+     "- The variants differ only in what a bad stdout means: most read `[]`, while the board lookup parses an object\n"
+     "  and maps its KeyError/TypeError itself, so the helper stays one line (parse-or-empty for lists) and the board\n"
+     "  lookup keeps its own object parse.\n"
+     "- One small helper returning the parsed list (or []) when the rc is 0 shrinks the list call sites to one line\n"
+     "  each and moves the ValueError handling to one place.\n"
+     "- Only factory/pi/item_loop.py is touched; what each call site receives does not change, so the driver's tests\n"
+     "  keep passing unchanged.\n"),
+    ("cmdemo1-system", "Split step 1 of operating-instructions.md into per-wake-type sections",
+     ["factory/operating-instructions.md"],
+     "The factory bot reads factory/operating-instructions.md on every wake, and step 1 (decide cheaply, end early)\n"
+     "is one long numbered list in which the per-wake-type rules (issue-assigned, pr-merged backstop, CI nudge, Pi\n"
+     "driver items) are nested prose inside the steps. This item pulls each wake type's decision rules into their own\n"
+     "section so a rule change touches one place.\n\n"
+     "## Refactoring research\n\n"
+     "Read the file top to bottom and traced how the bot uses step 1 on each wake kind.\n\n"
+     "- factory/operating-instructions.md's step 1 interleaves the cheap-exit order with the per-wake-type decisions,\n"
+     "  and the Pi driver item block alone is a nested bullet tree inside list item 1.\n"
+     "- The per-wake-type rules are stable and orthogonal to the cheap-exit order, so each can be its own section that\n"
+     "  step 1 links to by name; the step list then states only the order (read the event, REST the item, board read,\n"
+     "  sweep).\n"
+     "- Nothing executable changes: the file is instructions, so the refactor is pure layout -- the same rules and the\n"
+     "  same order, one section per wake type.\n"
+     "- Only factory/operating-instructions.md is touched.\n"),
+    ("cmdemo1-system", "One row per file in the factory/README.md table", ["factory/README.md"],
+     "factory/README.md's table carries one row per top-level file, and the pi/ row is a single paragraph naming\n"
+     "every module in the folder. This item gives each pi/ module its own line in that row so a new module gets a new\n"
+     "line instead of a longer paragraph.\n\n"
+     "## Refactoring research\n\n"
+     "Read the README table and compared it with the files factory/pi/ actually holds.\n\n"
+     "- factory/README.md's pi/ table cell is one paragraph naming gpu.py, setup.sh, health.sh, run-task,\n"
+     "  usage-report, item_loop.py, its tests, scrub.py, runner.py and watchdog.py in running prose, so adding or\n"
+     "  renaming a module means editing the middle of a sentence.\n"
+     "- The paragraph already reads as a list (each module name followed by a short role), so it converts one-for-one\n"
+     "  into sub-bullets inside the same table row: name, role, the issue reference it carries.\n"
+     "- The other rows (operating-instructions.md, bootstrap.md) already fit one line each and stay as they are; the\n"
+     "  table keeps its two columns, so nothing about how the docs cross-reference the README changes.\n"
+     "- Only factory/README.md is touched.\n"),
+    ("cmdemo1-system", "One API helper for the Octopus calls in keep-queued-tasks.ps1", ["scripts/keep-queued-tasks.ps1"],
+     "scripts/keep-queued-tasks.ps1 turns Octopus's superseded-task cancellation off after every apply, and every\n"
+     "Invoke-RestMethod in it re-passes the same auth headers. This item wraps the signed-in call in one small helper.\n\n"
+     "## Refactoring research\n\n"
+     "Read the script end to end and counted every Octopus API call it makes.\n\n"
+     "- scripts/keep-queued-tasks.ps1 builds one $headers table (the Bearer token from the OCTOPUS_ACCESS_TOKEN\n"
+     "  environment variable) at the top and passes -Headers $headers on every Invoke-RestMethod -- the project\n"
+     "  lookup, the deployment settings GET/PUT, the runbook list and the runbook PUT -- so a header change would have\n"
+     "  to touch each call site.\n"
+     "- The calls differ only in verb and body (a GET returns a resource, the PUT sends ConvertTo-Json with\n"
+     "  application/json), so one function taking uri, method and an optional body can own the headers, the content\n"
+     "  type and the call, and each site shrinks to one line.\n"
+     "- The token itself stays exactly where it is (read once into $headers at the top); the helper only carries it, so\n"
+     "  nothing about how the script authenticates changes.\n"
+     "- Only scripts/keep-queued-tasks.ps1 is touched.\n"),
+]
+
+def bot_enhancement_count(repos, gh, states=None):
+    """Check 6's count, one REST call per repo: the open issues that carry both ENH_LABELS and the bot assignee\n"
+    "(non-PR only), read as {number,title} lines. Only an item whose driver is not alive and progressing counts (an\n"
+    "in-flight enhancement is not in the Todo queue and is left to its driver); the open titles from the same lookup\n"
+    "are returned for the title dedupe. Returns (count, open titles lower-cased); raises RuntimeError on a failed\n"
+    "lookup (the caller then files nothing, as file_fix_forward does on a failed lookup)."""
+    states = states if states is not None else L.all_states()
+    total, titles = 0, set()
+    for repo in repos:
+        r = gh(["api", f"repos/{L.ORG}/{repo}/issues?state=open&labels={','.join(ENH_LABELS)}&assignee={L.BOT}&per_page=100",
+                "--jq", ".[] | select(.pull_request)==null | {number,title}"])
+        if r.returncode != 0: raise RuntimeError(r.stdout or "open enhancement issue lookup failed")
+        for it in _json_lines(r.stdout):
+            t = str(it.get("title") or "").strip()
+            if t: titles.add(t.lower())
+            if alive_progressing(state_for(states, repo, it.get("number"))):
+                continue
+            total += 1
+    return total, titles
+
+def file_enhancement(repo, title, body, gh, log):
+    """Check 6's file: one open enhancement issue (labels ENH_LABELS, the bot assignee, the scrubbed body from a\n"
+    "temp file, as file_fix_forward does), then its board item on organization project 679 in Todo: one project\n"
+    "item-add for the new repo/issue and one project item-edit on the Status field, the same field args\n"
+    "Driver.move_board_item uses. Returns the created issue number, or None when the create failed (nothing is filed\n"
+    "twice)."""
+    full = f"{L.ORG}/{repo}"
+    with gh_body_file(scrub(body), "wd-enh-") as p:
+        x = gh(["issue", "create", "-R", full, "--title", title, "--body-file", p]
+               + [a for lbl in ENH_LABELS for a in ("--label", lbl)] + ["--assignee", L.BOT])
+    if x.returncode != 0:
+        log("watchdog bot-enhancements: %s: issue create failed: %s" % (repo, scrub(x.stdout or "")))
+        return None
+    url = (x.stdout or "").strip()
+    m = re.search(r"/issues/(\d+)", url)
+    if not m:
+        log("watchdog bot-enhancements: %s: no issue number in the created URL: %s" % (repo, scrub(url)))
+        return None
+    number = int(m.group(1))
+    a = gh(["project", "item-add", str(PROJECT_NUMBER), "--owner", L.ORG, "--url", url])
+    if a.returncode != 0:
+        log("watchdog bot-enhancements: %s#%s: project item-add failed: %s" % (repo, number, scrub(a.stdout or "")))
+    e = gh(["project", "item-edit", "--project-id", L.PROJECT, "--url", url,
+            "--field-id", L.STATUS_FIELD, "--single-select-option-id", L.STATUS["Todo"]])
+    if e.returncode != 0:
+        log("watchdog bot-enhancements: %s#%s: project item-edit failed: %s" % (repo, number, scrub(e.stdout or "")))
+    return number
+
+@register
+def bot_enhancements_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
+    """Check 6: keep at least ENH_FLOOR open enhancement issues (labels ENH_LABELS, assigned to the bot) across the\n"
+    "repos. bot_enhancement_count takes one REST lookup per repo and counts only items whose driver is not alive and\n    "progressing (an in-flight enhancement is left to its driver); the same lookup's titles feed the dedupe. Below the\n    "floor the check files up to min(ENH_MAX_PER_RUN, ENH_FLOOR - count) ENHANCEMENTS pool entries in order, skipping\n    "entries whose title is already open (case-insensitive, idempotent) and repos outside `repos`. Each file is\n    "wrapped: a failure is logged (scrubbed) and the next entry is tried. The check never posts comments (it logs, as\n    "file_fix_forward does), never writes state.json, never touches the EXCLUDED items, and never raises."""
+    log = log or print; gh = gh or gh_subprocess
+    try:
+        count, titles = bot_enhancement_count(repos, gh)
+    except Exception as e:
+        log("watchdog bot-enhancements: open enhancement count failed, nothing filed: %s" % scrub(str(e)))
+        return "ok"
+    need = min(ENH_MAX_PER_RUN, ENH_FLOOR - count)
+    if need <= 0:
+        return "ok"
+    filed = 0
+    for repo, title, files, body in ENHANCEMENTS:
+        if filed >= need:
+            break
+        if repo not in repos or title.lower() in titles:
+            continue
+        try:
+            n = file_enhancement(repo, title, body, gh, log)
+        except Exception as e:
+            log("watchdog bot-enhancements: %s: file failed for %s: %s" % (repo, title, scrub(str(e))))
+            continue
+        if n is not None:
+            filed += 1
+            log("watchdog bot-enhancements: filed %s#%s: %s" % (repo, n, title))
+    return "filed: %d" % filed
+
 # ---------------------------------------------------------------- check 3: own green, mergeable, unmerged PRs
 OWN_PR_LIST_FIELDS = "number,author,headRefOid,mergeable,closingIssuesReferences"
 RED_MARK = "<!-- watchdog-own-pr-red:%s -->"   # one flag per PR head SHA: a later head can be flagged again
@@ -418,7 +598,18 @@ JEFFREY_HOLD = "Not merging until Jeffrey confirms"   # a human hold: the watchd
 HOLD_FAIL = "Review: FAIL"
 HOLD_BLOCKER = "Blocker:"
 PASS_MARK = "Review: PASS"
-REVIEW_DIFF_LIMIT = 24000   # the diff copy in the review prompt (any GPU may take it: size for the smallest)
+REVIEW_DIFF_LIMIT = 24000
+
+def fail_body(label, findings):
+    """The review-FAIL comment body check 3 posts on the closing issue and the PR after an independent FAIL."""
+    return (f"Review \u2192 In Progress\n\nReview: FAIL (watchdog independent review on the {label}).\n\n"
+            f"{scrub(findings)[:3000]}\n\nThe watchdog will not merge this PR until the findings are "
+            "addressed with a new commit.")
+
+def pass_body(label, pr_number, head_ref_oid):
+    """The review-PASS comment body check 3 posts after squash-merging a passed independent review."""
+    return (f"Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the {label}). Squash-merged PR "
+            f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")   # the diff copy in the review prompt (any GPU may take it: size for the smallest)
 
 def green_pr_hold(comments, head_at):
     """Check 3's pure rule: the hold on a green, mergeable, unmerged bot PR. `comments` is the PR's journal
@@ -429,8 +620,7 @@ def green_pr_hold(comments, head_at):
       comment clears it);
     - a `Review: FAIL` or `Blocker:` holds while unaddressed: no commit has reached the PR head after it and no
       `Review: PASS` comment came after it."""
-    cs = sorted(({"body": c.get("body") or "", "at": _ts(c["created_at"])} for c in comments or [] if c.get("created_at")),
-                key=lambda c: c["at"])
+    cs = _sorted_comments(comments)
     for c in cs:
         if JEFFREY_HOLD in c["body"]: return ("jeffrey", c)
     hold = None
@@ -489,62 +679,116 @@ def pi_review(repo, pr, issue, gpu, gh=None, runner=None):
         findings = scrub(open(out).read()) if os.path.exists(out) else None
         return rec.get("result"), findings   # the bare pair: the caller maps it through L.review_verdict
 
-def _own_pr(repo, pr, states, gh, up, busy, review, clock, log):
-    """Check 3 for one open PR. Returns 'merged', 'review-fail', 'wait' or None (not an own bot PR / not green /
-    held / left to the driver): a comment lands only on 'merged' and 'review-fail', through post_comment's guards
-    (excluded items and live, progressing drivers are never commented on)."""
+def comment_issue_and_pr(repo, issue, pr_number, body, states, gh, clock, log):
+    """The repeated post-on-issue-then-PR sequence of check 3's comment paths: post `body` on the closing issue
+    (when there is one) and then on the PR, each through post_comment's guards (a failed or withheld issue post
+    is not retried on the PR, exactly as the inline sequence behaved). Returns True only when the issue post
+    landed (the PR post is best-effort in that case)."""
+    if issue is not None:
+        if not post_comment(repo, issue, body, states, gh=gh, clock=clock, log=log):
+            return False
+        post_comment(repo, pr_number, body, states, gh=gh, clock=clock, log=log)   # the PR post rides on the issue post's guards
+        return True
+    return post_comment(repo, pr_number, body, states, gh=gh, clock=clock, log=log) is not None
+
+def _own_pr_guards(repo, pr, states):
+    """Check 3's gh-free guards for one open PR, in order: the author must be the bot, the PR must be mergeable,
+    the PR and its closing issue must not be excluded, and the closing issue must not have a live driver (a live
+    driver owns the PR -- check 2's rule). Returns the same-repo closing issue number (or None when the PR closes
+    no same-repo issue) when every guard passes, else None (the caller skips the PR: it is not an own bot PR, not
+    mergeable, excluded, or owned by a live driver)."""
     if (pr.get("author") or {}).get("login") != L.BOT: return None
     if pr.get("mergeable") != "MERGEABLE": return None
     issues = _same_repo_issues(repo, pr)
     issue = issues[0] if issues else None
     if excluded(repo, pr["number"]) or (issue is not None and excluded(repo, issue)): return None
     if issue is not None and driver_alive(states, repo, issue): return None   # a live driver owns the PR (check 2's rule)
-    r = gh(["pr", "checks", str(pr["number"]), "-R", f"{L.ORG}/{repo}", "--json", "name,bucket"])
-    if r.returncode != 0: raise RuntimeError(r.stdout or "gh pr checks failed")
-    try: cs = json.loads(r.stdout or "[]")
-    except ValueError: raise RuntimeError("gh pr checks returned no json")
-    if not L.MergeGate(cs, L.REQUIRED.get(repo)).green(): return None
+    return issue
+
+def checks_green(repo, pr, gh):
+    """Check 3's green guard, the one gh call _own_pr_guards leaves out: the PR's required checks must be green
+    (item_loop's MergeGate)."""
+    cs = gh_json(gh, ["pr", "checks", str(pr["number"]), "-R", f"{L.ORG}/{repo}", "--json", "name,bucket"], "gh pr checks failed")
+    return L.MergeGate(cs, L.REQUIRED.get(repo)).green()
+
+def _own_pr_hold(repo, pr, issue, gh):
+    """Check 3's two-pass green_pr_hold resolution for one open PR: the PR's journal (its own comments plus the
+    closing issue's, when there is one) is judged with no commit time first, and only a non-jeffrey hold
+    (a `Review: FAIL` or `Blocker:` that a commit can address) re-runs the rule with the head commit's committer
+    time (head_commit_at, one REST call -- jeffrey holds are unconditional and never re-judged). Returns the
+    hold (green_pr_hold's (kind, comment) pair) or None when the PR may be reviewed and merged."""
     comments = issue_comments(repo, pr["number"], gh)
     if issue is not None: comments += issue_comments(repo, issue, gh)
     hold = green_pr_hold(comments, None)
     if hold is not None and hold[0] != "jeffrey":   # only FAIL / Blocker holds can be addressed by a commit
         hold = green_pr_hold(comments, head_commit_at(repo, pr, gh))
-    if hold is not None:
-        log("watchdog own-prs: %s PR #%s held (%s): %s" % (repo, pr["number"], hold[0], scrub(hold[1]["body"][:200])))
-        return None
-    authors = author_gpus(states, repo, issue) if issue is not None else []
+    return hold
+
+def _reviewer_gpu_pick(authors, up, busy):
+    """Check 3's reviewer-GPU pick: the first healthy, non-busy non-author reviewer GPU (G.reviewer_gpus' order)
+    or None when no such GPU is free (the caller logs the wait)."""
     rv = [g for g in G.reviewer_gpus(authors, up) if g not in busy]
-    if not rv:
-        log("watchdog own-prs: %s PR #%s waits: no healthy non-author GPU free (authors %s)"
-            % (repo, pr["number"], ", ".join(authors) or "unknown"))
-        return "wait"
-    v = review(repo, pr["number"], issue, rv[0])
-    verdict = v if isinstance(v, L.ReviewVerdict) else L.review_verdict(*v)   # a bare (result, findings) pair takes the INFRA rule
-    label = G.GPUS[rv[0]]["label"]
+    return rv[0] if rv else None
+
+def _own_pr_verdict_action(repo, pr, issue, gpu, verdict, gh, states, clock, log):
+    """Check 3's verdict-action branches for one reviewed PR: an INFRA verdict waits (nothing about the code:
+    no action, no comment, the next pass retries); a FAIL verdict posts the review-FAIL comment on the closing
+    issue and the PR (comment_issue_and_pr) and returns 'review-fail'; a PASS verdict squash-merges with
+    --match-head-commit (item_loop.merge_args: never --delete-branch) and, when the merge succeeds, posts the
+    review-PASS comment on the issue and the PR (comment_issue_and_pr) and returns 'merged' -- a failed merge
+    waits (the next pass retries; a failed merge is not an action that gets a comment)."""
+    label = G.GPUS[gpu]["label"]
     if verdict.is_infra:
         log("watchdog own-prs: %s PR #%s review infra failure on %s: %s"
-            % (repo, pr["number"], rv[0], scrub(verdict.findings)[:300]))
+            % (repo, pr["number"], gpu, scrub(verdict.findings)[:300]))
         return "wait"   # nothing about the code: no action, no comment, the next pass retries
     if verdict.is_fail:
-        body = (f"Review \u2192 In Progress\n\nReview: FAIL (watchdog independent review on the {label}).\n\n"
-                f"{scrub(verdict.findings)[:3000]}\n\nThe watchdog will not merge this PR until the findings are "
-                "addressed with a new commit.")
-        if post_comment(repo, issue if issue is not None else pr["number"], body, states, gh=gh, clock=clock, log=log):
-            if issue is not None:   # the FAIL goes on the PR too, so the PR never looks clean (the driver's rule)
-                post_comment(repo, pr["number"], body, states, gh=gh, clock=clock, log=log)
-            log("watchdog own-prs: %s PR #%s review FAIL on %s" % (repo, pr["number"], rv[0]))
+        body = fail_body(label, verdict.findings)
+        if comment_issue_and_pr(repo, issue, pr["number"], body, states, gh, clock, log):
+            log("watchdog own-prs: %s PR #%s review FAIL on %s" % (repo, pr["number"], gpu))
         return "review-fail"
     m = gh(L.merge_args(f"{L.ORG}/{repo}", pr["number"], pr["headRefOid"]))   # squash, --match-head-commit, never --delete-branch
     if m.returncode != 0:
         log("watchdog own-prs: merge of %s PR #%s failed: %s" % (repo, pr["number"], scrub(m.stdout or "")))
         return "wait"   # the next pass retries; a failed merge is not an action that gets a comment
-    body = (f"Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the {label}). Squash-merged PR "
-            f"#{pr['number']} with --match-head-commit {str(pr['headRefOid'])[:8]} (the branch stays for the record).")
-    if issue is not None:
-        post_comment(repo, issue, body, states, gh=gh, clock=clock, log=log)
-    post_comment(repo, pr["number"], body, states, gh=gh, clock=clock, log=log)
-    log("watchdog own-prs: merged %s PR #%s after an independent review on %s" % (repo, pr["number"], rv[0]))
+    body = pass_body(label, pr["number"], pr["headRefOid"])
+    comment_issue_and_pr(repo, issue, pr["number"], body, states, gh, clock, log)
+    log("watchdog own-prs: merged %s PR #%s after an independent review on %s" % (repo, pr["number"], gpu))
     return "merged"
+
+def _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clock, log):
+    """Check 3's review-through-merge tail for one guard-passed, checks-green, unheld PR: pick the reviewer GPU
+    (author_gpus + G.reviewer_gpus, avoiding the busy GPUs -- a no-free-GPU case logs the wait and waits), run the
+    review (pi_review's bare (result, findings) pair or a ReviewVerdict, mapped through L.review_verdict), then act
+    on the verdict via _own_pr_verdict_action. Returns 'merged', 'review-fail' or 'wait'."""
+    authors = author_gpus(states, repo, issue) if issue is not None else []
+    rv = _reviewer_gpu_pick(authors, up, busy)
+    if rv is None:
+        log("watchdog own-prs: %s PR #%s waits: no healthy non-author GPU free (authors %s)"
+            % (repo, pr["number"], ", ".join(authors) or "unknown"))
+        return "wait"
+    v = review(repo, pr["number"], issue, rv)
+    verdict = v if isinstance(v, L.ReviewVerdict) else L.review_verdict(*v)   # a bare (result, findings) pair takes the INFRA rule
+    return _own_pr_verdict_action(repo, pr, issue, rv, verdict, gh, states, clock, log)
+
+def _own_pr(repo, pr, states, gh, up, busy, review, clock, log):
+    """Check 3 for one open PR. Returns 'merged', 'review-fail', 'wait' or None (not an own bot PR / not green /
+    held / left to the driver): a comment lands only on 'merged' and 'review-fail', through post_comment's guards
+    (excluded items and live, progressing drivers are never commented on)."""
+    issue = _own_pr_guards(repo, pr, states)
+    if issue is None and ((pr.get("author") or {}).get("login") != L.BOT
+                          or pr.get("mergeable") != "MERGEABLE"
+                          or excluded(repo, pr["number"])
+                          or _same_repo_issues(repo, pr)):
+        # _own_pr_guards also returns None when every guard passed but the PR closes no same-repo issue (that
+        # case has none of these true and continues); every other None is a failed guard and the PR is skipped
+        return None
+    if not checks_green(repo, pr, gh): return None
+    hold = _own_pr_hold(repo, pr, issue, gh)
+    if hold is not None:
+        log("watchdog own-prs: %s PR #%s held (%s): %s" % (repo, pr["number"], hold[0], scrub(hold[1]["body"][:200])))
+        return None
+    return _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clock, log)
 
 def own_green_prs_check(repos=REPOS, gh=None, health=None, clock=None, log=None, review=None):
     """Check 3: an own (cm-ai-ops-bot) PR that is green, mergeable and unmerged gets the independent Pi review on
@@ -597,9 +841,7 @@ def _own_pr_red(repo, pr, states, gh, clock, log):
     if excluded(repo, pr["number"]) or (issue is not None and excluded(repo, issue)): return None
     if issue is not None and driver_alive(states, repo, issue): return None
     if issue is not None and wip_full(states, repo): return None
-    r = gh(["pr", "checks", str(pr["number"]), "-R", f"{L.ORG}/{repo}", "--json", "name,bucket,link"])
-    if r.returncode != 0: raise RuntimeError(r.stdout or "gh pr checks failed")
-    cs = json.loads(r.stdout or "[]")
+    cs = gh_json(gh, ["pr", "checks", str(pr["number"]), "-R", f"{L.ORG}/{repo}", "--json", "name,bucket,link"], "gh pr checks failed")
     if L.MergeGate(cs, L.REQUIRED.get(repo)).required_state() != L.CheckState.RED: return None
     mark = RED_MARK % pr["headRefOid"]
     comments = issue_comments(repo, pr["number"], gh)

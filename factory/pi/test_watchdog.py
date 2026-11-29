@@ -3,7 +3,7 @@ shared entry (no network, no Pi).
 
 Run: python3 -m unittest factory/pi/test_watchdog.py
 """
-import contextlib, datetime as dt, io, json, os, subprocess, sys, tempfile, unittest
+import contextlib, datetime as dt, io, json, os, re, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -121,9 +121,14 @@ class Comments(unittest.TestCase):
 
 HEAD_SHA = "a" * 40
 
-def no_prs(args):   # gh stub for run_checks: no open PRs anywhere (check 2 is a no-op) and no runs on main's head (check 4: unknown)
+def no_prs(args):   # gh stub for run_checks: no open PRs anywhere (check 2 is a no-op), no runs on main's head
+    # (check 4: unknown) and the enhancement floor already met (check 6: a no-op)
     if args[:1] == ["api"] and args[1].endswith("/commits/main"):
         return subprocess.CompletedProcess(args, 0, HEAD_SHA + "\n", "")
+    if args[:1] == ["api"] and "/issues?" in args[1]:
+        # ENH_FLOOR open non-PR issues per repo query: check 6 counts at least the floor and files nothing
+        return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps({"number": i, "title": "open"})
+                                                             for i in range(W.ENH_FLOOR)), "")
     return subprocess.CompletedProcess(args, 0, "[]", "")
 
 class GpuHealthCheck(unittest.TestCase):
@@ -139,7 +144,8 @@ class GpuHealthCheck(unittest.TestCase):
         h["ts3"] = ("UNREACHABLE", "no answer (unknown host or timeout)")
         logs = []
         r = self._run(lambda: dict(h), logs.append)
-        self.assertEqual(r, [("gpu_health_check", "down: ts3"), ("fix_handoff_check", "ok"), ("red_main_check", "ok")])   # the down GPU is in the result; the healthy ones carry on
+        self.assertEqual(r, [("gpu_health_check", "down: ts3"), ("fix_handoff_check", "ok"), ("red_main_check", "ok"),
+                             ("bot_enhancements_check", "ok")])   # the down GPU is in the result; the healthy ones carry on
         self.assertTrue(any("watchdog GPU ts3 (RTX 5060 Ti): UNREACHABLE - no answer (unknown host or timeout)" in s
                             for s in logs))
         up = G.available(h)
@@ -155,7 +161,8 @@ class GpuHealthCheck(unittest.TestCase):
         with fake_modules({(W, "post_comment"): no_comment}):
             r = self._run(lambda: {g: ("HEALTHY", "serves a loaded model (Pi asks for `auto`)") for g in G.GPUS},
                           lambda s: None)
-        self.assertEqual(r, [("gpu_health_check", "ok"), ("fix_handoff_check", "ok"), ("red_main_check", "ok")])
+        self.assertEqual(r, [("gpu_health_check", "ok"), ("fix_handoff_check", "ok"), ("red_main_check", "ok"),
+                             ("bot_enhancements_check", "ok")])
 
     def test_check_failure_is_caught_logged_and_in_the_result(self):
         logs = []
@@ -189,7 +196,8 @@ class GpuHealthDefault(unittest.TestCase):
                     L.HOME = old_home
         finally:
             L._HEALTH.now, L._HEALTH.health, L._HEALTH.at, L._HEALTH.h = old
-        self.assertEqual(r, [("gpu_health_check", "ok"), ("fix_handoff_check", "ok"), ("red_main_check", "ok")])
+        self.assertEqual(r, [("gpu_health_check", "ok"), ("fix_handoff_check", "ok"), ("red_main_check", "ok"),
+                             ("bot_enhancements_check", "ok")])
 
     def test_run_checks_uses_an_injected_health_cache(self):
         calls = []
@@ -203,7 +211,8 @@ class GpuHealthDefault(unittest.TestCase):
                 r = W.run_checks(health=cache, gh=no_prs, log=lambda s: None)
             finally:
                 L.HOME = old_home
-        self.assertEqual(r, [("gpu_health_check", "no healthy GPU"), ("fix_handoff_check", "ok"), ("red_main_check", "ok")])
+        self.assertEqual(r, [("gpu_health_check", "no healthy GPU"), ("fix_handoff_check", "ok"), ("red_main_check", "ok"),
+                             ("bot_enhancements_check", "ok")])
         self.assertEqual(calls, [1], "the injected cache probed exactly once")
 
 FAIL = "Review → In Progress\n\nReview: FAIL (independent review on the RTX 5070 Ti).\n\n- a finding\n\nSending the findings to Pi."
@@ -344,8 +353,9 @@ class SharedEntry(unittest.TestCase):
         self.assertEqual(e.exception.code, 0)
         self.assertIn("usage:", out.getvalue())
 
-    def test_registry_lists_checks_1_and_2(self):
-        self.assertEqual([c.__name__ for c in W.CHECKS], ["gpu_health_check", "fix_handoff_check", "red_main_check"])
+    def test_registry_lists_the_registered_checks(self):
+        self.assertEqual([c.__name__ for c in W.CHECKS],
+                         ["gpu_health_check", "fix_handoff_check", "red_main_check", "bot_enhancements_check"])   # check 3 runs via own_prs=True only
 
 class ExitHook(unittest.TestCase):
     """The driver's exit hook (item_loop.watchdog_exit): run_checks runs exactly once when a driver run
@@ -684,16 +694,18 @@ class OwnGreenPrsEntry(unittest.TestCase):
         def fake(**kw): seen.append("own"); return "ok"
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home, (W, "own_green_prs_check"): fake}):
             r = W.run_checks(gh=no_prs, own_prs=True, log=lambda s: None)
-        self.assertEqual([n for n, _ in r], ["gpu_health_check", "fix_handoff_check", "red_main_check", "fake", "own_pr_red_check"])
+        self.assertEqual([n for n, _ in r], ["gpu_health_check", "fix_handoff_check", "red_main_check",
+                                             "bot_enhancements_check", "fake", "own_pr_red_check"])
         self.assertEqual(seen, ["own"])
         self.assertEqual(r[2], ("red_main_check", "ok"))
-        self.assertEqual(r[3], ("fake", "ok"))
+        self.assertEqual(r[4], ("fake", "ok"))
 
     def test_default_run_checks_keeps_the_registered_checks_only(self):
         def no_check3(**kw): raise AssertionError("check 3 must not run without own_prs=True")
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home, (W, "own_green_prs_check"): no_check3}):
             r = W.run_checks(gh=no_prs, log=lambda s: None)
-        self.assertEqual([n for n, _ in r], ["gpu_health_check", "fix_handoff_check", "red_main_check"])
+        self.assertEqual([n for n, _ in r], ["gpu_health_check", "fix_handoff_check", "red_main_check",
+                                             "bot_enhancements_check"])
 
     def test_cli_run_own_prs_passes_the_flag(self):
         calls = []
@@ -706,6 +718,84 @@ class OwnGreenPrsEntry(unittest.TestCase):
         """item_loop.watchdog_exit passes own_prs=True: the driver-exit hook gets check 3 with the rest."""
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "item_loop.py")).read()
         self.assertIn("watchdog.run_checks(log=drv.log, own_prs=True)", src)
+
+class OwnPrGuardsDecomposition(unittest.TestCase):
+    """Pins the decomposition of watchdog._own_pr into the _own_pr_guards helper, the checks_green helper,
+    and the module-level FAIL / PASS comment-body formatters. These tests may fail until the code task lands."""
+
+    REPO = "cmdemo1-workorders"
+    PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
+          "mergeable": "MERGEABLE", "closingIssuesReferences": [{"number": 99}]}
+    LIVE_STATES = [("run", {"repo": REPO, "issue": 99, "pid": os.getpid(), "stage": "implement",
+                             "progress_at": L.now().isoformat()})]
+
+    def test_own_pr_guards_returns_none_for_each_guard_and_issue_when_all_pass(self):
+        # human-authored PR
+        self.assertIsNone(W._own_pr_guards(self.REPO, dict(self.PR, author={"login": "some-human"}), []))
+        # CONFLICTING mergeable PR
+        self.assertIsNone(W._own_pr_guards(self.REPO, dict(self.PR, mergeable="CONFLICTING"), []))
+        # excluded PR number
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 100)}):
+            self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, []))
+        # excluded closing issue
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 99)}):
+            self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, []))
+        # closing issue with a live driver
+        self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, self.LIVE_STATES))
+        # all guards pass: returns the same-repo closing issue number
+        self.assertEqual(W._own_pr_guards(self.REPO, self.PR, []), 99)
+        # all guards pass, but the PR closes no same-repo issue: returns None
+        pr_no_issue = dict(self.PR, closingIssuesReferences=[])
+        self.assertIsNone(W._own_pr_guards(self.REPO, pr_no_issue, []))
+
+    def test_checks_green_makes_one_gh_json_call_and_returns_mergegate_green(self):
+        calls = []
+        def fake_gh_json(gh, args, what):
+            calls.append((list(args), what))
+            return GREEN_CHECKS
+        with mock.patch.object(W, "gh_json", fake_gh_json):
+            self.assertTrue(W.checks_green(self.REPO, self.PR, gh=lambda a: None))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("pr", calls[0][0])
+        self.assertIn("checks", calls[0][0])
+        # not green: a red required check
+        def fake_gh_json_red(gh, args, what):
+            calls.clear()
+            calls.append((list(args), what))
+            return [{"name": "Build result", "bucket": "fail"}]
+        with mock.patch.object(W, "gh_json", fake_gh_json_red):
+            self.assertFalse(W.checks_green(self.REPO, self.PR, gh=lambda a: None))
+        self.assertEqual(len(calls), 1)
+
+    def test_fail_body_formatter_matches_inline_body(self):
+        label = "RTX 5070 Ti"
+        findings = "- a finding\n- another finding"
+        body = W.fail_body(label, findings)
+        self.assertTrue(body.startswith("Review \u2192 In Progress\n\nReview: FAIL (watchdog independent review on the "
+                                        + label + ")."))
+        self.assertIn(W.scrub(findings)[:3000], body)
+        self.assertTrue(body.endswith("The watchdog will not merge this PR until the findings are addressed with a new commit."))
+        # byte-identical to what _own_pr_verdict_action builds inline
+        expected = (f"Review \u2192 In Progress\n\nReview: FAIL (watchdog independent review on the {label}).\n\n"
+                    f"{W.scrub(findings)[:3000]}\n\nThe watchdog will not merge this PR until the findings are "
+                    "addressed with a new commit.")
+        self.assertEqual(body, expected)
+
+    def test_pass_body_formatter_matches_inline_body(self):
+        label = "RTX 5070 Ti"
+        pr_number = 100
+        head_ref_oid = "abc123def456"
+        body = W.pass_body(label, pr_number, head_ref_oid)
+        self.assertTrue(body.startswith("Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the "
+                                        + label + ")."))
+        self.assertIn("PR #100", body)
+        self.assertIn("--match-head-commit", body)
+        self.assertIn(head_ref_oid[:8], body)
+        self.assertTrue(body.endswith("(the branch stays for the record)."))
+        # byte-identical to what _own_pr_verdict_action builds inline
+        expected = (f"Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the {label}). Squash-merged PR "
+                    f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")
+        self.assertEqual(body, expected)
 
 class PiReviewDefault(unittest.TestCase):
     """Check 3's default review runner: one run-task on the given (non-author) GPU with the diff in the prompt;
@@ -1080,6 +1170,202 @@ class OwnPrRedCheck(unittest.TestCase):
                                    gh=self._gh([self.PR], [], RED_CHECKS, []),
                                    clock=lambda: T0, log=lambda s: None)
         self.assertEqual(r, "ok")
+
+
+# ---------------------------------------------------------------- check 6: bot-enhancements floor
+class FakeEnhCli:
+    """Scripted fake GitHub CLI runner for bot_enhancements_check: records every argv, answers the open
+    enhancement REST lookup (`gh api repos/{ORG}/{repo}/issues?...`) with {number,title} lines per repo, and
+    answers `issue create` with a fake number/URL. Project item add/edit calls are recorded and answered ok
+    (the check must not use them in the no-op case)."""
+
+    def __init__(self, open_counts):
+        # open_counts maps repo -> number of open issues already labelled enhancement+cursor-pi-lane
+        self.open_counts = dict(open_counts)
+        self.calls = []          # every argv handed to the runner
+        self.creates = []        # argv of each `issue create`
+        self.bodies = []         # the --body-file content of each `issue create`, in creates order (read at call
+        # time: the check unlinks the temp body file before the run ends)
+        self.urls = []           # the created issue URL each `issue create` was answered with, in creates order
+        self.project = []        # argv of each project item add/edit
+        self._next = 9000
+
+    def _repo(self, args):
+        # the repo the call is about: a `--repo` flag or the `-R` short flag
+        for i, a in enumerate(args):
+            if a in ("--repo", "-R"):
+                return args[i + 1].split("/")[-1]
+        return None
+
+    def __call__(self, args):
+        self.calls.append(list(args))
+        ok = lambda out="": subprocess.CompletedProcess(args, 0, out, "")
+        if args[:1] == ["api"]:
+            # the open enhancement count lookup: repos/{ORG}/{repo}/issues?state=open&labels=...&assignee=...
+            m = re.search(r"repos/[^/]+/(cmdemo1-[a-z]+)/issues", args[1])
+            n = self.open_counts.get(m.group(1), 0) if m else 0
+            return ok("\n".join(json.dumps({"number": i, "title": "open"}) for i in range(n)))
+        if args[:2] == ["issue", "create"]:
+            self._next += 1
+            repo = self._repo(args)
+            self.creates.append(args)
+            body = ""
+            if "--body-file" in args:
+                with open(args[args.index("--body-file") + 1]) as f: body = f.read()
+            self.bodies.append(body)
+            u = f"https://github.com/{L.ORG}/{repo}/issues/{self._next}"
+            self.urls.append(u)
+            return ok(u + "\n")
+        if args[:2] == ["project-item", "add"] or args[:2] == ["project", "item-add"]:
+            self.project.append(args); return ok()
+        if args[:2] == ["project-item", "edit"] or args[:2] == ["project", "item-edit"]:
+            self.project.append(args); return ok()
+        return ok()
+
+class BotEnhancementsCheck(unittest.TestCase):
+    """The bot-enhancements floor: the bot keeps at least FLOOR (3) open enhancement issues (labelled
+    enhancement+cursor-pi-lane, assigned to the bot) across the repos; a run tops the open count up to the
+    floor, capped at SIX issue creates across the whole run, and does nothing (no create, no project item)
+    when the floor is already met."""
+
+    def _run(self, cli, now=None):
+        logs = []
+        swaps = {}
+        if now is not None:
+            swaps[(L, "now")] = lambda: now
+        with fake_modules(swaps):
+            r = W.bot_enhancements_check(repos=W.REPOS, gh=cli, health=lambda: dict(HEALTHY),
+                                         clock=lambda: now or T0, log=logs.append)
+        return r, logs
+
+    def test_files_to_reach_floor(self):
+        # one open enhancement issue (cmdemo1-system), none elsewhere: floor 3 minus the 1 already open
+        # files exactly two more.
+        cli = FakeEnhCli({"cmdemo1-system": 1, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
+        self._run(cli)
+        self.assertEqual(len(cli.creates), 2)   # floor 3 minus the 1 already open
+
+    def test_capped_at_six_per_run(self):
+        # zero open everywhere: the run may top up, but never creates more than six issues in one run.
+        cli = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
+        self._run(cli)
+        self.assertLessEqual(len(cli.creates), 6)
+
+    def test_no_op_at_floor(self):
+        # at or above the floor: nothing is created and no project item is added or edited.
+        cli = FakeEnhCli({"cmdemo1-system": 3, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
+        self._run(cli)
+        self.assertEqual(cli.creates, [])
+        self.assertEqual(cli.project, [])
+
+    def test_filed_issue_shape_and_board_item(self):
+        # zero open everywhere: every filed issue carries both labels and the bot assignee, is filed from the pool
+        # (its body keeps the matching entry's substantive refactoring research), and each lands on project 679 in
+        # Todo: one item-add for that repo/issue, then an item-edit on the Status field.
+        cli = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
+        self._run(cli)
+        self.assertTrue(cli.creates)   # nothing is open and the pool is not empty
+        pool = {(repo, title): files for repo, title, files, body in W.ENHANCEMENTS}
+        add_kinds = (("project-item", "add"), ("project", "item-add"))
+        edit_kinds = (("project-item", "edit"), ("project", "item-edit"))
+        adds = [a for a in cli.project if tuple(a[:2]) in add_kinds]
+        for args, body, url in zip(cli.creates, cli.bodies, cli.urls):
+            self.assertIn("--label", args)
+            self.assertIn("enhancement", args)
+            self.assertIn("cursor-pi-lane", args)
+            self.assertIn("--assignee", args)
+            self.assertIn(L.BOT, args)
+            self.assertIn("--title", args)
+            repo = cli._repo(args)
+            files = pool.get((repo, args[args.index("--title") + 1]))
+            self.assertIsNotNone(files)   # filed from the pool: (repo, title) matches a pool entry
+            self.assertGreaterEqual(L.research_head(body), 0)
+            self.assertTrue(L.research_ok(body, files))   # the same validator the driver's research stage uses
+            own = [a for a in adds if url in a]           # the board item-add for this repo/issue
+            self.assertEqual(len(own), 1)                 # exactly one per filed issue
+            self.assertIn("679", own[0])                  # organization project 679
+            self.assertIn(L.ORG, own[0])
+            i = cli.project.index(own[0])
+            edits_after = [a for a in cli.project[i + 1:] if tuple(a[:2]) in edit_kinds]
+            self.assertTrue(edits_after)                  # followed by an item-edit
+            self.assertTrue(any("--field-id" in e and L.STATUS_FIELD in e
+                                and ("Todo" in e or L.STATUS["Todo"] in e) for e in edits_after))
+
+    def test_pool_research_is_substantive(self):
+        # the pool is curated: every (repo, title, files, body) entry names files that exist in the repo (all in
+        # cmdemo1-system, where factory/, docs/ and scripts/ live) and already carries a substantive refactoring
+        # research section, so the pool can never regress to placeholder research.
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")   # the repository root
+        for repo, title, files, body in W.ENHANCEMENTS:
+            self.assertEqual(repo, "cmdemo1-system")   # the pool's files must be verifiable in this repository
+            for f in files:
+                self.assertTrue(os.path.exists(os.path.join(root, f)), "pool entry %s names a missing file: %s" % (title, f))
+            self.assertTrue(L.research_ok(body, files),
+                            "pool entry %s#%s has no substantive refactoring research" % (repo, title))
+
+    def test_idempotent_no_duplicate_titles(self):
+        # an open enhancement whose title equals a pool entry's title (in a different case) is not re-filed:
+        # the dedupe is case-insensitive, like item_loop.ensure_issue
+        repo, title, files, body = W.ENHANCEMENTS[0]
+        open_title = title.swapcase()   # the same title, a different case
+        counts = {"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0}
+        counts[repo] = 1
+        inner = FakeEnhCli(counts)
+        def cli(args):
+            if args[:1] == ["api"] and f"/{repo}/issues" in args[1]:
+                inner.calls.append(list(args))
+                return subprocess.CompletedProcess(args, 0, json.dumps(
+                    {"number": 1, "title": open_title}), "")
+            return inner(args)
+        self._run(cli)
+        dups = [a for a in inner.creates if a[a.index("--title") + 1].lower() == title.lower()]
+        self.assertEqual(dups, [])                     # the pool entry is not re-filed
+        self.assertLessEqual(len(inner.creates), 2)    # the open one counts: at most floor-1 new issues
+
+    def test_alive_progressing_excluded_from_count(self):
+        # three open enhancements, one owned by a live, progressing driver (the Guards.test_skips_alive_progressing_items
+        # fixture: a live pid with progress within HEARTBEAT_MIN, injected on L.all_states): the check counts two,
+        # files one more, and never touches the in-flight item
+        at = T0
+        in_flight = 1
+        states = [("run1", {"repo": "cmdemo1-workorders", "issue": in_flight, "stage": "implement",
+                            "pid": os.getpid(),
+                            "progress_at": (at - dt.timedelta(seconds=60)).isoformat()})]
+        self.assertTrue(W.alive_progressing(states[0][1], at))   # the fixture really is live and progressing
+        cli = FakeEnhCli({"cmdemo1-workorders": 3, "cmdemo1-system": 0, "cmdemo1-dashboard": 0})
+        with fake_modules({(L, "all_states"): lambda: states, (L, "now"): lambda: at}):
+            r = W.bot_enhancements_check(repos=W.REPOS, gh=cli, health=lambda: dict(HEALTHY),
+                                         clock=lambda: at, log=lambda s: None)
+        self.assertEqual(len(cli.creates), 1)   # 3 open minus the in-flight one: counts 2, files one to the floor
+        touched = [a for a in cli.calls if f"issues/{in_flight}" in " ".join(a)]
+        self.assertEqual(touched, [])           # no comment on, create for or board item of the in-flight issue
+
+    def test_gh_failure_is_logged_not_raised(self):
+        # an `issue create` that comes back as a non-zero CompletedProcess never raises out of the check: an
+        # error line is logged (scrubbed) and the result string notes the failure
+        secret = "https://fake-pro5000.trycloudflare.com/v1"
+        cli = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
+        def gh(args):
+            if args[:2] == ["issue", "create"]:
+                return subprocess.CompletedProcess(args, 1, "gh: HTTP 500 at " + secret, "")
+            return cli(args)
+        r, logs = self._run(gh)   # the check did not raise
+        self.assertTrue(any("fail" in s.lower() for s in logs))
+        self.assertIn("[redacted]", "".join(logs))       # the logged error line is scrubbed
+        self.assertNotIn(secret, "".join(logs))
+        self.assertNotIn("trycloudflare", "".join(logs))
+        self.assertEqual(r, "filed: 0")                  # every create failed: nothing filed, the check did not raise
+
+    def test_no_comment_without_action(self):
+        # at or above the floor (the no-op run) the runner never sees an `issue comment` call - and the check
+        # never comments at all, not even in the run where it does file issues
+        cli = FakeEnhCli({"cmdemo1-system": 3, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
+        self._run(cli)
+        self.assertEqual([a for a in cli.calls if a[:2] == ["issue", "comment"]], [])
+        cli2 = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
+        self._run(cli2)
+        self.assertTrue(cli2.creates)   # it did act
+        self.assertEqual([a for a in cli2.calls if a[:2] == ["issue", "comment"]], [])
 
 
 class OwnPrRedEntry(unittest.TestCase):
