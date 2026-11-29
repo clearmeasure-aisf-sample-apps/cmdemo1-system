@@ -915,13 +915,14 @@ class TaskRetry(unittest.TestCase):   # bug (b): a failed Pi task must not be ma
 
 class Concurrency(unittest.TestCase):
     def shared_states(self):
-        """The 5-item box state shared by the WIP/GPU-holding tests (ObjectMother via fakes.item/fakes.box)."""
-        return fakes.box(
-            fakes.item("a", repo="cmdemo1-workorders", gpu="pro5000", stage="ci", pid=1),
-            fakes.item("b", repo="cmdemo1-workorders", gpu="obs", stage="deploy", pid=2),        # past merge: frees GPU
-            fakes.item("c", repo="cmdemo1-workorders", gpu="ts3", stage="implement", pid=9),     # dead driver
-            fakes.item("d", repo="cmdemo1-workorders", gpu="obs", stage="blocked", resume_stage="ci", pid=4),
-            fakes.item("e", repo="cmdemo1-dashboard", gpu="ts3", stage="review", pid=5))
+        """The 5-item box state shared by the WIP/GPU-holding tests (ObjectMother via item_state builder)."""
+        return [
+            ("a", item_state(repo="cmdemo1-workorders", gpu="pro5000", stage="ci", pid=1)),
+            ("b", item_state(repo="cmdemo1-workorders", gpu="obs", stage="deploy", pid=2)),        # past merge: frees GPU
+            ("c", item_state(repo="cmdemo1-workorders", gpu="ts3", stage="implement", pid=9)),     # dead driver
+            ("d", item_state(repo="cmdemo1-workorders", gpu="obs", stage="blocked", resume_stage="ci", pid=4)),
+            ("e", item_state(repo="cmdemo1-dashboard", gpu="ts3", stage="review", pid=5))
+        ]
 
     def test_one_active_item_per_gpu_and_wip_three_per_repo(self):
         alive = lambda pid: pid != 9
@@ -952,21 +953,22 @@ class Concurrency(unittest.TestCase):
 
     def test_review_and_merge_items_do_not_hold_their_author_gpu(self):   # cmdemo1-system#877
         alive = lambda pid: True
-        st = fakes.box(
-            fakes.item("rev", gpu="ts3", stage="review", pid=1),
-            fakes.item("mrg", gpu="obs", stage="merge", pid=2),
-            fakes.item("imp", gpu="pro5000", stage="implement", pid=3))
+        st = [
+            ("rev", item_state(gpu="ts3", stage="review", pid=1)),
+            ("mrg", item_state(gpu="obs", stage="merge", pid=2)),
+            ("imp", item_state(gpu="pro5000", stage="implement", pid=3))
+        ]
         self.assertEqual(L.busy_gpus(st, None, alive), set(),
                          "review and merge items must not count toward their recorded (author) GPU")
         # a GPU-holding stage item still holds its GPU
         self.assertEqual(L.busy_gpus(st, None, alive), set(),
                          "pro5000 has 2 slots, only 1 held by implement")
         # fill pro5000's second slot: now busy
-        st2 = st + [fakes.item("imp2", gpu="pro5000", stage="ci", pid=4)]
+        st2 = st + [("imp2", item_state(gpu="pro5000", stage="ci", pid=4))]
         self.assertEqual(L.busy_gpus(st2, None, alive), {"pro5000"},
                          "two GPU-holding items on pro5000 (2 slots) make it busy")
         # ts3 becomes busy only when a GPU-holding item is on it, not a review item
-        st3 = st + [fakes.item("imp3", gpu="ts3", stage="pickup", pid=5)]
+        st3 = st + [("imp3", item_state(gpu="ts3", stage="pickup", pid=5))]
         self.assertEqual(L.busy_gpus(st3, None, alive), {"ts3"},
                          "a GPU-holding item on ts3 (1 slot) makes it busy even though a review item is also recorded there")
 
@@ -986,15 +988,16 @@ class Concurrency(unittest.TestCase):
         self.assertEqual(L.busy_gpus(st, None, alive), set())
         # the review/merge author-GPU list from the other test
         alive2 = lambda pid: True
-        st2 = fakes.box(
-            fakes.item("rev", gpu="ts3", stage="review", pid=1),
-            fakes.item("mrg", gpu="obs", stage="merge", pid=2),
-            fakes.item("imp", gpu="pro5000", stage="implement", pid=3))
+        st2 = [
+            ("rev", item_state(gpu="ts3", stage="review", pid=1)),
+            ("mrg", item_state(gpu="obs", stage="merge", pid=2)),
+            ("imp", item_state(gpu="pro5000", stage="implement", pid=3))
+        ]
         holding2 = {k: (s.get("gpu") and s.get("stage") in L.GPU_HOLDING_STAGES and alive2(s.get("pid"))) for k, s in st2}
         self.assertEqual(holding2, {"rev": False, "mrg": False, "imp": True})   # only imp holds its GPU
         self.assertEqual(L.busy_gpus(st2, None, alive2), set())   # imp holds pro5000 1<2 -> not busy
         # fill pro5000's second slot: now busy, matching the other test
-        st2b = st2 + [fakes.item("imp2", gpu="pro5000", stage="ci", pid=4)]
+        st2b = st2 + [("imp2", item_state(gpu="pro5000", stage="ci", pid=4))]
         self.assertEqual(L.busy_gpus(st2b, None, alive2), {"pro5000"})
 
     def test_intake_stops_while_red_except_fix_forward(self):
