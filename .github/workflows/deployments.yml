@@ -61,7 +61,10 @@ jobs:
       # Published as one commit without a parent, made from the file alone (no checkout of the branch), as
       # github-actions[bot] with the token the checkout step kept. Nothing is pushed when the file says what the
       # published one says, the time of generation aside: "generated" is then the time of the last change.
+      # The step ends after 22 minutes (the twenty-minute stay and one more read; issue #1282): every Octopus read gives
+      # up after 30 seconds and two retries, so a read that stops answering cannot hold the step to the job's timeout.
       - name: Write and publish deployments.json
+        timeout-minutes: 22
         env:
           WRITTEN: ${{ runner.temp }}/deployments.json
           PUBLISHED: ${{ runner.temp }}/deployments.published.json

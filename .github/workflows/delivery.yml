@@ -39,7 +39,9 @@ jobs:
   delivery:
     runs-on: ubuntu-24.04
     environment: capabilities
-    timeout-minutes: 60
+    # A run that holds group "delivery" this long is stuck (a normal one takes 2-6 minutes, 20 with the wait): end it
+    # so the runs queued behind it go (issue #1282).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6.0.1
 
@@ -49,11 +51,15 @@ jobs:
           server: ${{ vars.OCTOPUS_URL }}
           service_account_id: ${{ vars.OCTOPUS_SERVICE_ACCOUNT_ID }}
 
+      # The wait for running deployments is 15 minutes at most (it was 30, and while the factory deployed all the time a
+      # run waited all of it and the pushes behind it were cancelled: issue #1282). Every Octopus read gives up after 30
+      # seconds and two retries, and the step after 20 minutes.
       - name: Write delivery.json
         shell: pwsh
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/write-delivery.ps1 -Path "${{ runner.temp }}/delivery.json" -WaitMinutes 30
+        run: ./scripts/write-delivery.ps1 -Path "${{ runner.temp }}/delivery.json" -WaitMinutes 15
 
       # Cost comes after the wait for the deployments (an OIDC sign-in to Azure lasts an hour) and never holds the
       # delivery facts back: when the sign-in or the read fails, delivery.json is published all the same, the published
