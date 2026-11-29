@@ -724,17 +724,48 @@ def pi_review(repo, pr, issue, gpu, gh=None, runner=None):
     runner = runner or (lambda cmd, **kw: subprocess.run(cmd, text=True, stdout=subprocess.PIPE,
                                                          stderr=subprocess.STDOUT, **kw))
     full = f"{L.ORG}/{repo}"
-    pr_body = scrub((gh(["pr", "view", str(pr), "-R", full, "-q", ".body"]).stdout or "")[:8000])
-    issue_body = scrub((gh(["issue", "view", str(issue), "-R", full, "-q", ".body"]).stdout or "")[:8000]) \
+    def _body(r):
+        """The `--json body` payload of one pr/issue view: the "body" field (a list-of-one-object or dict
+        shape are both tolerated), or "" on a non-zero exit or any bad/absent body (ValueError, KeyError, a
+        non-dict parse)."""
+        if r.returncode != 0: return ""
+        try:
+            d = json.loads(r.stdout or "{}")
+            if isinstance(d, list): d = d[0] if len(d) == 1 else {}
+            if not isinstance(d, dict): return ""
+            return str(d.get("body") or "")
+        except (ValueError, KeyError):
+            return ""
+    pr_body = scrub(_body(gh(["pr", "view", str(pr), "-R", full, "--json", "body"]))[:8000])
+    issue_body = scrub(_body(gh(["issue", "view", str(issue), "-R", full, "--json", "body"]))[:8000]) \
         if issue is not None else ""
-    diff = scrub((gh(["pr", "diff", str(pr), "-R", full]).stdout or ""))[:REVIEW_DIFF_LIMIT]
+    full_diff = scrub((gh(["pr", "diff", str(pr), "-R", full]).stdout or ""))
+    diff = full_diff[:REVIEW_DIFF_LIMIT]
+    # When the diff is truncated, name the file(s) the cut leaves out: every file whose `diff --git` header
+    # starts at or after the limit (entirely past) plus the file whose region the cut falls in (the last header
+    # before the cut whose next header is after it). The note is one line right after the closing ```diff fence.
+    trunc_note = ""
+    if len(full_diff) > REVIEW_DIFF_LIMIT:
+        hdrs = [(m.start(), m.group(1)) for m in re.finditer(r"^diff --git a/\S+ b/(\S+)$", full_diff, re.MULTILINE)]
+        left_out = []
+        for i, (pos, fname) in enumerate(hdrs):
+            next_pos = hdrs[i + 1][0] if i + 1 < len(hdrs) else len(full_diff)
+            if pos >= REVIEW_DIFF_LIMIT or next_pos > REVIEW_DIFF_LIMIT:
+                left_out.append(fname)
+        if left_out:
+            trunc_note = (f"\nNOTE: the diff above is truncated at REVIEW_DIFF_LIMIT ({REVIEW_DIFF_LIMIT} chars); "
+                          f"the cut leaves out: {', '.join(left_out)}. The truncation itself is not a finding.")
+        else:
+            trunc_note = (f"\nNOTE: the diff above is truncated at REVIEW_DIFF_LIMIT ({REVIEW_DIFF_LIMIT} chars); "
+                          "the cut leaves out no named file. The truncation itself is not a finding.")
     with tempfile.TemporaryDirectory(prefix="wd-review-") as d:
         out = os.path.join(d, "independent-review.md")
         prompt = (f"Independent code review of {full} PR #{pr} (watchdog check 3). You did not write this code. "
                   "Change NO files.\n\n"
                   + (f"The issue:\n{issue_body}\n\n" if issue_body else "")
                   + f"The PR body:\n{pr_body}\n\n"
-                  + f"Diff against the default branch:\n```diff\n{diff}\n```\n\n"
+                  + f"Diff against the default branch:\n```diff\n{diff}\n```"
+                  + trunc_note + "\n\n"
                   "Check: every criterion is met by the code and its tests; tests are real (none skipped, deleted or "
                   "weakened); the repository's AGENTS.md / CLAUDE.md rules hold; the code is easy to read (names, small "
                   "methods, no duplication); no secret, credential or production-setup change. Write one bullet per "
