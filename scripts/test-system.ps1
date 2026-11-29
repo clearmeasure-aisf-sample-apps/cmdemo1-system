@@ -531,3 +531,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # Get-SuccessfulVersion (CAP-037) skips pull-request prerelease versions (#774): same reason as above.
 & (Join-Path $PSScriptRoot 'test-capability-rollback-window.ps1')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Every Octopus read of the status workflows has a timeout and bounded retries (#1282): same reason as above.
+& (Join-Path $PSScriptRoot 'test-octopus-reads.ps1')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -176,4 +176,10 @@ jobs:
       id-token: write
       issues: write
     uses: ./.github/workflows/capabilities.yml
+    # Short waits (issue #1282): this run holds the concurrency group "system" while it waits, and while the factory
+    # deploys all the time Octopus is never quiet: a 50 + 40 minute wait held every system build to the end of it.
+    # Still busy after 15 + 5 minutes, the checks say NOT CHECKED and end; the nightly run checks with the long waits.
+    with:
+      wait-minutes: 15
+      checks-wait-minutes: 5
     secrets: inherit

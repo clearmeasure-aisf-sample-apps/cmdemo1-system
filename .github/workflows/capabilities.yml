@@ -16,6 +16,17 @@ on:
     - cron: "47 6 * * *"
   workflow_dispatch:
   workflow_call:
+    # How long a run waits for Octopus to be quiet: first before the checks, then in them (scripts/test-capabilities.ps1
+    # -WaitMinutes). A system build (system.yml) waits less than the nightly run: the whole wait holds the concurrency
+    # group "system", and a push queued behind it was cancelled when another came (issue #1282). A run that waited in
+    # vain says NOT CHECKED and ends; the nightly run checks.
+    inputs:
+      wait-minutes:
+        type: number
+        default: 50
+      checks-wait-minutes:
+        type: number
+        default: 40
 
 permissions:
   contents: read
@@ -33,6 +44,9 @@ jobs:
       outcome: ${{ steps.checks.outcome }}
       failed: ${{ steps.result.outputs.failed }}
       checked: ${{ steps.result.outputs.checked }}
+    # Both waits, the checks (up to half an hour) and their second try (-AgainMinutes): past this the run is stuck
+    # (the default is six hours; issue #1282).
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6.0.1
 
@@ -44,9 +58,12 @@ jobs:
           server: ${{ vars.OCTOPUS_URL }}
           service_account_id: ${{ vars.OCTOPUS_SERVICE_ACCOUNT_ID }}
 
+      # Bounded: the script stops waiting after -WaitMinutes (a read a minute, each of which gives up after 30 seconds
+      # and two retries), and the step after an hour whatever happens.
       - name: Wait until Octopus is quiet
         shell: pwsh
-        run: ./scripts/test-capabilities.ps1 -WaitOnly -WaitMinutes 50
+        timeout-minutes: 60
+        run: ./scripts/test-capabilities.ps1 -WaitOnly -WaitMinutes ${{ inputs.wait-minutes || 50 }}
 
       - uses: azure/login@v3
         with:
@@ -111,7 +128,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || secrets.OCTOPUS_GITHUB_TOKEN }}
         run: |
-          ./scripts/test-capabilities.ps1 -WaitMinutes 40 *>&1 | Tee-Object -FilePath "${{ runner.temp }}/capabilities.txt"
+          ./scripts/test-capabilities.ps1 -WaitMinutes ${{ inputs.checks-wait-minutes || 40 }} *>&1 | Tee-Object -FilePath "${{ runner.temp }}/capabilities.txt"
           exit $LASTEXITCODE
 
       # The whole report is this job's summary; job report takes what failed into the issue.
