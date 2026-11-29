@@ -1453,7 +1453,7 @@ class ResumeAfterError(unittest.TestCase):   # resuming an error state: keeps th
             d = L.Driver("cmdemo1-workorders", 29)   # dry_run=False
             d.s["plan"] = dict(PLAN, size="large"); d.s["gpu"] = "obs"
             d.s["stage"] = "gpu"; d.s["status"] = "error"; d.s["error"] = "boom"; d.save()
-            d.s = L.apply_resume(d.s); d.save()     # the resume rule: saved stage, error dropped, gpu cleared
+            d.s = d.store.apply(L.apply_resume(d.s)); d.save()   # the resume rule (through the store): saved stage, error dropped, gpu cleared
             self.assertNotIn("gpu", d.s)
             d.comment = lambda *a, **k: None; d.wake_bot = lambda reason: None
             d.st_gpu()
