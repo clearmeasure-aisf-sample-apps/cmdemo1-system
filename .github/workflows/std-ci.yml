@@ -55,8 +55,8 @@ jobs:
       global_json: ${{ steps.flags.outputs.global_json }}
       dotnet_version: ${{ steps.flags.outputs.dotnet_version }}
     steps:
-      - uses: actions/checkout@v6.0.1
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7.0.1
         with: { repository: "${{ env.STD_REPO }}", ref: "${{ inputs.std-ref }}", path: .std, sparse-checkout: ".github/actions\nstd" }
       - id: cfg
         uses: ./.std/.github/actions/std-config
@@ -94,9 +94,9 @@ jobs:
       CFG: ${{ needs.config.outputs.json }}
       VERSION: ${{ needs.config.outputs.version }}
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
         with: { fetch-depth: 0 }
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
         with: { repository: "${{ env.STD_REPO }}", ref: "${{ inputs.std-ref }}", path: .std, sparse-checkout: ".github/actions\nstd" }
 
       - name: Read settings
@@ -200,7 +200,7 @@ jobs:
       matrix:
         language: ${{ fromJSON(needs.config.outputs.codeql) }}
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
       - uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
@@ -230,7 +230,7 @@ jobs:
     env:
       CFG: ${{ needs.config.outputs.json }}
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
       - name: Set up .NET (global.json)
         if: needs.config.outputs.dotnet_version == ''
         uses: actions/setup-dotnet@v6
@@ -263,7 +263,7 @@ jobs:
       CFG: ${{ needs.config.outputs.json }}
       STD: ${{ needs.config.outputs.std }}
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
         with: { fetch-depth: 0 }
       - name: Settings (linter and fail threshold from the standard; baseline from the repository)
         id: q
@@ -304,9 +304,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
         with: { fetch-depth: 0 }
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
         with: { repository: "${{ env.STD_REPO }}", ref: "${{ inputs.std-ref }}", path: .std, sparse-checkout: ".github/actions\nstd" }
       - uses: ./.std/.github/actions/std-secret-scan
 
@@ -319,7 +319,7 @@ jobs:
     env:
       CFG: ${{ needs.config.outputs.json }}
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
       - name: Set up .NET (global.json)
         if: needs.config.outputs.dotnet_version == ''
         uses: actions/setup-dotnet@v6

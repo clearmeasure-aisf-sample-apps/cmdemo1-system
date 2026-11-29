@@ -49,9 +49,9 @@ jobs:
     outputs:
       released: ${{ steps.order.outputs.release }}
     steps:
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
         with: { fetch-depth: 0 }
-      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v7.0.1
         with: { repository: "${{ env.STD_REPO }}", ref: "${{ inputs.std-ref }}", path: .std, sparse-checkout: .github/actions }
       - id: cfg
         uses: ./.std/.github/actions/std-config
