@@ -198,3 +198,5 @@ Alternative: a new repo `cmdemo1-pipeline`. It gives a cleaner blast radius and 
 - **the standard itself**: `std/<std-vN>.json` keeps `integrationBuild.timeoutMinutes` at 10 or less, the `std-vN` tag exists, and std-ci at that tag sets `timeout-minutes` of 10 or less on the integration build
 
 Findings go to one issue labelled `std-drift` (opened or commented while anything drifts, closed on the next clean run). Until every repository has finished its rollout step, the issue lists the repositories not yet on the standard; that list is the rollout's to-do list. Repair a finding by moving the repository forward, never by loosening the standard.
+
+**Report-only switch.** `system.json` `pipelineStandardDrift.reportOnly` is `true` during the rollout: the nightly run still updates the `std-drift` issue but does not fail main. Setting it to `false` (enforcing) is the final rollout step, after step 14 (org ruleset); from then on any drift fails the run.

@@ -6,6 +6,8 @@
 # 10 minutes or less. Read-only against the repositories (all public, so the workflow token reads them).
 # The result is an issue with label "std-drift": opened or commented while anything drifts, closed on the next clean
 # run. Repair: move the repository onto the standard (rollout plan) or fix the pin/ruleset the issue names.
+# Report-only switch: system.json pipelineStandardDrift.reportOnly. While true (during the rollout, until step 14) the
+# issue is still updated but the run stays green; false makes drift fail the run (the rollout's final step).
 name: std-drift
 
 on:
@@ -58,4 +60,8 @@ jobs:
           repair="Repair: finish that repository's rollout step (docs/pipeline-standard.md) or fix the pin, pipeline.json or ruleset named below. Never loosen the standard to match a repository."
           body=$(printf '%s\n\n%s\n\n%s\n' "$intro" "$repair" "$(cat "$REPORT")")
           if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"; else gh issue create --title "Pipeline standard drift" --label std-drift --body "$body"; fi
+          if [ "$(jq -r '.pipelineStandardDrift.reportOnly // false' system.json)" = "true" ]; then
+            echo "::notice title=Pipeline standard drift (report only)::Drift reported on the std-drift issue; system.json pipelineStandardDrift.reportOnly is true, so the run does not fail."
+            exit 0
+          fi
           exit 1
