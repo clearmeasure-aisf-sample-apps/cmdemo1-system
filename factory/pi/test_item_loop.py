@@ -53,6 +53,11 @@ class Clock:  # fake time module: one sleep() jumps past GPU_WAIT_H so st_gpu's 
     def time(self): return self.t
     def sleep(self, s): self.t += L.GPU_WAIT_H * 3600 + 1
 
+class FakeTime:  # raw-advancing fake time module: sleep(s) just adds s to the clock
+    def __init__(self, t=1e9): self.t = t
+    def time(self): return self.t
+    def sleep(self, s): self.t += s
+
 def pi_stub(result, calls=None):
     """Driver.pi replacement: returns a callable with the Driver.pi signature (name, prompt, timeout=L.PI_TASK_TIMEOUT_S, gpu=None)
     that appends each call's name to calls (when given) and returns a PiRun whose .ok is result: a bool, or a callable
@@ -698,11 +703,7 @@ class HandoffStartWatchdog(unittest.TestCase):   # t85u: a Pi hand-off that has 
             L.watchdog_exit = old_watchdog
 
     def test_hold_stops_a_blocked_driver_inside_hold_blocked(self):   # review major 3
-        class T:
-            def __init__(self): self.t = 1e9
-            def time(self): return self.t
-            def sleep(self, s): self.t += s
-        with fake_modules({(L, "time"): T()}):
+        with fake_modules({(L, "time"): FakeTime()}):
             with fake_home() as h:
                 d = make_driver(issue=1945); d.dry = False
                 d.s.update(pr=5, resume_stage="review", blocker="required checks still red after 3 Pi fix passes.")
@@ -2784,15 +2785,21 @@ class ItemTest(unittest.TestCase):   # cmdemo1-system#869: the Item NamedTuple v
 
 
 class ConflictingPrMerge(unittest.TestCase):   # cmdemo1-system#921: a CONFLICTING PR is unblocked by merging the default branch, not a 4 h wait
-    def driver(self):
+    def setUp(self):
+        self._home = fake_home(); self._home.__enter__(); self.addCleanup(self._home.__exit__, None, None, None)
+
+    def quiet(self, d):
+        d.comment = lambda *a, **k: None; d.wake_bot = lambda *a, **k: None
+
+    def driver(self, h):
         d = make_driver(issue=921, repo="cmdemo1-system")
-        d.s.update(plan=dict(PLAN, branch="cm-ai-ops-bot/921-x"), default="main", pr=920, wt=tempfile.mkdtemp(),
+        d.s.update(plan=dict(PLAN, branch="cm-ai-ops-bot/921-x"), default="main", pr=920, wt=tempfile.mkdtemp(dir=h),
                    stage="ci", counts=L.fresh_counts())
         return d
 
     def test_pr_mergeable_reads_the_mergeable_field_not_mergeable_state(self):
-        with fake_home():
-            d = self.driver(); argv = []
+        with fake_home() as h:
+            d = self.driver(h); argv = []
             d.gh = lambda *a, **k: (argv.append(list(a)), L.subprocess.CompletedProcess(a, 0, "CONFLICTING\n", ""))[-1]
             self.assertEqual(d.pr_mergeable(), "CONFLICTING")
             for token in ("--json", "mergeable", "-q", ".mergeable"): self.assertIn(token, argv[0])
@@ -2801,8 +2808,8 @@ class ConflictingPrMerge(unittest.TestCase):   # cmdemo1-system#921: a CONFLICTI
             self.assertEqual(d.pr_mergeable(), "UNKNOWN")
 
     def test_clean_merge_fetches_merges_and_pushes_in_order_as_bot(self):
-        with fake_home():
-            d = self.driver(); d.pr_mergeable = lambda: "CONFLICTING"
+        with fake_home() as h:
+            d = self.driver(h); d.pr_mergeable = lambda: "CONFLICTING"
             d.sh = scripted_sh({"fetch": "", "merge --no-edit": "", "push": "", "rev-parse": "deadbeef"})
             self.assertEqual(d.merge_default_if_conflicting(), "pushed")
             calls = d.sh.calls
@@ -2814,10 +2821,10 @@ class ConflictingPrMerge(unittest.TestCase):   # cmdemo1-system#921: a CONFLICTI
             self.assertIn(L.BOT_GIT[1], calls[i_merge])   # -c user.name=cm-ai-ops-bot
 
     def test_failed_merge_is_aborted_not_pushed_and_blocks(self):
-        with fake_home():
-            d = self.driver(); d.pr_mergeable = lambda: "CONFLICTING"
+        with fake_home() as h:
+            d = self.driver(h); d.pr_mergeable = lambda: "CONFLICTING"
             d.sh = scripted_sh({"fetch": "", "merge --no-edit": (1, "CONFLICT (content): Merge conflict in a.py")})
-            d.comment = lambda *a, **k: None; d.wake_bot = lambda *a, **k: None
+            self.quiet(d)
             self.assertEqual(d.merge_default_if_conflicting(), "blocked")
             self.assertTrue(any(c[:2] == ["git", "merge"] and "--abort" in c for c in d.sh.calls))
             self.assertFalse(any(c[:2] == ["git", "push"] for c in d.sh.calls))
@@ -2825,41 +2832,37 @@ class ConflictingPrMerge(unittest.TestCase):   # cmdemo1-system#921: a CONFLICTI
             self.assertIn("resolve", d.s["blocker"])
 
     def test_limit_exhausted_blocks_without_merging_or_pushing(self):
-        with fake_home():
-            d = self.driver(); d.pr_mergeable = lambda: "CONFLICTING"
+        with fake_home() as h:
+            d = self.driver(h); d.pr_mergeable = lambda: "CONFLICTING"
             d.s["counts"]["conflict_merge"] = L.LIMITS["conflict_merge"]
             d.sh = scripted_sh({})
-            d.comment = lambda *a, **k: None; d.wake_bot = lambda *a, **k: None
+            self.quiet(d)
             self.assertEqual(d.merge_default_if_conflicting(), "blocked")
             self.assertFalse(any("merge" in c for c in d.sh.calls))
-        self.assertFalse(any(c[:2] == ["git", "push"] for c in d.sh.calls))
-        self.assertEqual(d.s["stage"], "blocked")
+            self.assertFalse(any(c[:2] == ["git", "push"] for c in d.sh.calls))
+            self.assertEqual(d.s["stage"], "blocked")
 
     def test_mergeable_and_unknown_make_no_git_calls(self):
-        with fake_home():
-            for m in ("MERGEABLE", "UNKNOWN"):
-                d = self.driver(); d.pr_mergeable = lambda m=m: m
+        for m in ("MERGEABLE", "UNKNOWN"):
+            with fake_home() as h:
+                d = self.driver(h); d.pr_mergeable = lambda m=m: m
                 d.sh = scripted_sh({})
                 self.assertEqual(d.merge_default_if_conflicting(), "none")
                 self.assertEqual(d.sh.calls, [])
 
     def test_wait_ci_stops_on_conflict_blocker_and_st_ci_posts_one_blocker(self):
-        with fake_home():
-            class T:
-                t = 1e9
-                def time(self): return self.t
-                def sleep(self, s): self.t += s
+        with fake_home() as h:
             # wait_ci alone: budget spent, so the conflict detection blocks and the loop leaves after one iteration
-            d = self.driver(); d.s["counts"]["conflict_merge"] = L.LIMITS["conflict_merge"]
+            d = self.driver(h); d.s["counts"]["conflict_merge"] = L.LIMITS["conflict_merge"]
             d.pr_mergeable = lambda: "CONFLICTING"; d.pr_checks = lambda: (L.CheckState.PENDING, [])
-            d.comment = lambda *a, **k: None; d.wake_bot = lambda *a, **k: None
-            with fake_modules({(L, "time"): T()}):
+            self.quiet(d)
+            with fake_modules({(L, "time"): FakeTime()}):
                 self.assertEqual(d.wait_ci(), (L.CheckState.PENDING, []))
             # st_ci: its own wait_ci posts the conflict Blocker, then st_ci bails on the blocked stage -- one blocker, never the 4 h one
-            d2 = self.driver(); d2.s["counts"]["conflict_merge"] = L.LIMITS["conflict_merge"]
+            d2 = self.driver(h); d2.s["counts"]["conflict_merge"] = L.LIMITS["conflict_merge"]
             d2.pr_mergeable = lambda: "CONFLICTING"; d2.pr_checks = lambda: (L.CheckState.PENDING, [])
             posted = []; d2.comment = lambda body, **k: posted.append(body); d2.wake_bot = lambda *a, **k: None
-            with fake_modules({(L, "time"): T()}):
+            with fake_modules({(L, "time"): FakeTime()}):
                 d2.st_ci()
             self.assertEqual(d2.s["stage"], "blocked")
             self.assertEqual(len([b for b in posted if b.startswith("Blocker:")]), 1, "exactly one Blocker, not the 4 h one on top")
