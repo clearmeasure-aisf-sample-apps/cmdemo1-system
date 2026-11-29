@@ -431,6 +431,12 @@ class MergeGate:
         if self.pending(): return CheckState.PENDING
         return CheckState.GREEN
 
+    def met(self, info, head):
+        """The one merge decision st_merge asks: the gate green, the PR author the bot, and the PR head the
+        driver's stored head -- the checks the stage used to re-derive inline. (NEVER_MERGE items are still the
+        caller's own check, not this predicate's.)"""
+        return self.green() and info["author"]["login"] == BOT and info["headRefOid"] == head
+
 def checks_state(checks, required):
     """checks: [{name, bucket}] from `gh pr checks --json`. required: names, or None = every check.
     Thin wrapper over MergeGate.required_state (the latest-attempt rule lives in latest_attempt)."""
@@ -1263,25 +1269,39 @@ class Driver:
 
     _WRITE_SENTINEL = object()   # distinguishes "write= not passed" from "write=False passed"
 
+    def _write_flag(self, cmd, write):
+        """Resolve the write flag before the run: a `Command` owns its own flag (a conflicting `write=` keyword
+        raises ValueError); a bare list / shell string takes the `write=` keyword, defaulting to False.
+        Kept as its own helper so the dry-run skip and the runner seam never re-derive it inside sh()."""
+        if isinstance(cmd, Command):
+            if write is not self._WRITE_SENTINEL and write != cmd.write:
+                raise ValueError(f"sh(): write={write!r} kwarg conflicts with Command.write={cmd.write!r}; "
+                                 "a Command owns its write flag -- drop the kwarg or build the Command with the right value")
+            return cmd.write
+        return write if write is not self._WRITE_SENTINEL else False
+
+    def _dry_skip(self, argv, write):
+        """The dry-run write-skip, its own helper: when this driver is dry and the call is a write, log it and
+        return a neutral CompletedProcess instead of running. Returns None when the call should run."""
+        if write and self.dry:
+            self.log(f"DRY-RUN skip: {self._shown(argv)[:300]}")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return None
+
     def sh(self, cmd, cwd=None, check=True, timeout=None, write=_WRITE_SENTINEL):
         """Run `cmd` and return its CompletedProcess. `cmd` is a `Command` value object (built by `Driver.gh()`,
         which decides `is_gh`, `app_ok` and `write`), or a bare list / shell string (a non-gh command: no App
         token, no rate-limit retry; its `write` flag comes from the `write=` keyword, defaulting to False).
         A `Command` fully owns its `write` flag: passing a conflicting `write=` keyword raises ValueError.
-        Between the dry-run skip and check, sh does exactly two things: one subprocess of the command
+        Between the dry-run skip (_dry_skip) and check, sh does exactly two things: one subprocess of the command
         (_run_logged, a gh call first on the App token) and the gh rate-limit backoff on a rate-limited reply
         (_retry_rate_limit)."""
-        if isinstance(cmd, Command):
-            argv, is_gh, use_app = cmd.argv, cmd.is_gh, cmd.app_ok
-            if write is not self._WRITE_SENTINEL and write != cmd.write:
-                raise ValueError(f"sh(): write={write!r} kwarg conflicts with Command.write={cmd.write!r}; "
-                                 "a Command owns its write flag -- drop the kwarg or build the Command with the right value")
-            write = cmd.write
-        else:
-            argv, is_gh, use_app = cmd, False, False
-            if write is self._WRITE_SENTINEL: write = False
-        if write and self.dry:
-            self.log(f"DRY-RUN skip: {self._shown(argv)[:300]}"); return subprocess.CompletedProcess(argv, 0, "", "")
+        argv = cmd.argv if isinstance(cmd, Command) else cmd
+        is_gh = cmd.is_gh if isinstance(cmd, Command) else False
+        use_app = cmd.app_ok if isinstance(cmd, Command) else False
+        write = self._write_flag(cmd, write)
+        if (skip := self._dry_skip(argv, write)) is not None:
+            return skip
         shown = self._shown(argv)
         r = self._run_logged(argv, use_app=use_app, cwd=cwd, timeout=timeout)
         r = self._retry_rate_limit(r, argv, is_gh=is_gh, use_app=use_app, cwd=cwd, timeout=timeout)
@@ -1755,6 +1775,13 @@ class Driver:
         g, why = gpu_for_item(self.s.get("gpu"), size, up, busy_gpus(states, me, pid_alive))
         return (g, None) if g else (None, why)
 
+    def _gpu_dry_take(self, p, size, why):
+        """The dry-run grant, consulted in st_gpu when no GPU is free: take the recorded GPU (or the LARGE_GPU
+        default), log the exact `DRY-RUN` line and save the pickup."""
+        g = self.s.get("gpu") or G.LARGE_GPU
+        self.log(f"DRY-RUN: {why}; taking {g}")
+        return self.save(gpu=g, size=size, stage="pickup")
+
     def st_gpu(self):
         """Wait (no Grok turn, no comment; the item stays in Todo) until intake is open, the repo has WIP room on this
         box and a GPU of the right size is free; then take it. One active item per GPU slot (pro5000 has 2), so up to 5 items at once."""
@@ -1773,8 +1800,7 @@ class Driver:
                             return
                         why = free_why
             if self.dry:
-                g = self.s.get("gpu") or G.LARGE_GPU
-                self.log(f"DRY-RUN: {why}; taking {g}"); return self.save(gpu=g, size=size, stage="pickup")
+                return self._gpu_dry_take(p, size, why)
             if self.s.get("wait_why") != why: self.save(wait_why=why); self.log(f"waiting: {why}")
             time.sleep(self.budgets.gpu_wait_s)
         self.blocker(f"waited {self.budgets.gpu_wait_h} hours to start ({self.s.get('wait_why')}).")
@@ -2172,7 +2198,7 @@ class Driver:
         self.check_held()
         pr = int(self.s["pr"]); _, cs = self.pr_checks(); gate = self.merge_gate(cs); state = gate.state()
         info = json.loads(self.gh("pr", "view", str(pr), "-R", self.full, "--json", "author,headRefOid,state", timeout=TIMEOUTS["api"]).stdout)
-        if (self.repo, pr) in NEVER_MERGE or info["author"]["login"] != BOT or not gate.green() or info["headRefOid"] != self.s["head"]:
+        if (self.repo, pr) in NEVER_MERGE or not gate.met(info, self.s["head"]):
             self.log(f"merge gate not met (checks {state}, head {info['headRefOid'][:8]})")
             exhausted = (f"merge gate not met after {LIMITS['merge_gate']} tries (checks {state}, PR head "
                          f"`{info['headRefOid'][:8]}` vs driver head `{str(self.s.get('head'))[:8]}`, author {info['author']['login']}).")
