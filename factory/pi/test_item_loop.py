@@ -12,6 +12,7 @@ from test_item_loop_process_group import RunTaskTimeout, SharedTaskTimeout, RunC
 from test_scrub import ScrubEnvValues, Scrubbing, SharedScrubModule, ScrubRuleGaps   # #1022: the scrub rule tests moved out; re-exported the same way
 from test_refactoring_research import RefactoringResearch, ResearchInnerH2, ResearchBodyInnerH2, ResearchHeadingLine   # #1027: the refactoring-research tests moved out; re-exported the same way
 from test_ensure import EnsureIssueTests, EnsurePrTests, EnsurePrNumberParse
+from test_claim_gate import BoardRead, ClaimWip, DriverGate   # #1295: the claim gate tests; re-exported so the CI command that names this file runs them
 
 @contextlib.contextmanager
 def patched_driver_env(run=None, sleep=None, gpu_health=None, time=None, gpu_for_item=None, research_ok=None):

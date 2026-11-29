@@ -875,6 +875,73 @@ def repo_wip(states, repo, me=None, alive=lambda pid: False):
     b = BoxState(states, me, alive)
     return sum(1 for k, s in b.items() if s.get("repo") == repo and b.wip(k, s))
 
+# ---------------------------------------------------------------- claim gate (cmdemo1-system#1295)
+WIP_COLUMNS = ("In Progress", "Review")   # board columns that count against a repo's WIP cap (wip_limit)
+BOARD_WIP_MAX_PAGES = 20                  # open-issue pages (100 each) one board read may walk: bounded, never a loop
+BOARD_WIP_QUERY = ('query($o:String!,$r:String!,$c:String){repository(owner:$o,name:$r){issues(states:OPEN,first:100,after:$c){'
+                   'pageInfo{hasNextPage endCursor}nodes{number projectItems(first:10){nodes{project{id} '
+                   'fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}}')
+
+def board_wip_page(stdout, project=None):
+    """(issue numbers whose board `project` Status is In Progress or Review, has_next, end_cursor) parsed from one
+    BOARD_WIP_QUERY page, or None when the page is not the expected JSON (an error, a rate limit, an empty reply)."""
+    project = project or PROJECT
+    try:
+        issues = json.loads(stdout)["data"]["repository"]["issues"]
+        out = set()
+        for n in issues["nodes"]:
+            cols = [(i.get("fieldValueByName") or {}).get("name") for i in (n.get("projectItems") or {}).get("nodes") or []
+                    if (i.get("project") or {}).get("id") == project]
+            if any(c in WIP_COLUMNS for c in cols): out.add(int(n["number"]))
+        return out, bool(issues["pageInfo"]["hasNextPage"]), issues["pageInfo"].get("endCursor")
+    except (ValueError, KeyError, TypeError):
+        return None
+
+def board_wip_issues(repo, gh):
+    """The open issue numbers of `repo` whose board 679 Status is In Progress or Review, read live, or None when the
+    read fails (any page unparseable, a gh error, or more than BOARD_WIP_MAX_PAGES pages). `gh(*args)` runs one gh
+    call and returns a CompletedProcess. Pagination is explicit and stops on a repeated cursor, so it always ends."""
+    out, cursor = set(), None
+    for _ in range(BOARD_WIP_MAX_PAGES):
+        args = ["api", "graphql", "-f", f"query={BOARD_WIP_QUERY}", "-f", f"o={ORG}", "-f", f"r={repo}"]
+        if cursor: args += ["-f", f"c={cursor}"]
+        try: r = gh(*args)
+        except Exception: return None
+        page = board_wip_page(getattr(r, "stdout", None)) if getattr(r, "returncode", 1) == 0 else None
+        if page is None: return None
+        found, more, nxt = page; out |= found
+        if not more: return out
+        if not nxt or nxt == cursor: return None
+        cursor = nxt
+    return None
+
+def claim_wip(states, repo, issue=None, me=None, alive=lambda pid: False, board=None):
+    """The issue numbers that count against `repo`'s WIP cap when an item asks to claim a slot (cmdemo1-system#1295):
+    the union of
+    - `board`: the repo's cards in In Progress or Review on board 679 (board_wip_issues). Held items, items handed off,
+      cards moved by hand and items with no run dir on this box all count, because the card is what the cap means;
+    - this box's live WIP drivers (repo_wip's rule, BoxState.wip), so a board that has not caught up still counts them;
+    - this box's live drivers in stage `pickup`: st_gpu saves the pickup and releases gpu.lock before st_pickup moves
+      the card, so without this a second waiter could take the same slot in that gap.
+    The claiming item itself (`issue`, and the run dir `me`) is excluded. `board=None` (the read failed) leaves the
+    local part only. wip_counting / repo_wip are unchanged on purpose (#1280 extends them for a waiting driver)."""
+    b = BoxState(states, me, alive); out = set()
+    for k, s in b.items():
+        if s.get("repo") != repo: continue
+        if b.wip(k, s) or (s.get("stage") == "pickup" and alive(s.get("pid"))):
+            try: out.add(int(s.get("issue")))
+            except (TypeError, ValueError): pass
+    out |= set(board or ())
+    if issue is not None: out.discard(int(issue))
+    return out
+
+def wip_refusal(repo, counted):
+    """None when `repo` has WIP room for one more claim given the `counted` issue numbers (claim_wip), else the exact
+    `why` string the gate logs: the cap and the items holding it."""
+    if len(counted) < wip_limit(repo): return None
+    return (f"WIP is full for {repo} ({wip_limit(repo)}): In Progress + Review holds "
+            + ", ".join(f"#{n}" for n in sorted(counted)))
+
 def hold_resumes(blocker):
     """Whether a Blocker may clear itself when the PR's checks turn green. A Review FAIL blocker never does: its checks
     were already green, so resuming only re-ran the same failing review (a loop that held a GPU and a WIP slot for hours)."""
@@ -1763,10 +1830,33 @@ class Driver:
         if intake_open(red, plan): return None
         return "intake stopped while red: " + "; ".join(f"{k}: {v['what']}" for k, v in red.items())
 
+    def board_wip(self):
+        """This repo's In Progress + Review cards on board 679 (board_wip_issues through self.gh), or None when the read
+        fails; a failure is logged once per reason change and the gate falls back to the box's own states."""
+        got = board_wip_issues(self.repo, lambda *a: self.gh(*a, check=False, timeout=TIMEOUTS["api"]))
+        if got is None and not self.s.get("board_wip_failed"): self.log("board WIP read failed; counting this box's drivers only")
+        if bool(self.s.get("board_wip_failed")) != (got is None): self.save(board_wip_failed=got is None)
+        return got
+
     def _gpu_wip_check(self, states, me):
-        """WIP-full check (Specification): None when the repo has WIP room, else the exact `why` string."""
-        if repo_wip(states, self.repo, me, pid_alive) < wip_limit(self.repo): return None
-        return f"WIP is full for {self.repo} ({wip_limit(self.repo)})"
+        """WIP-full check (Specification, cmdemo1-system#1295): None when the repo has WIP room, else the exact `why`
+        string. Counts In Progress + Review (claim_wip): the board's cards plus this box's live and pickup drivers,
+        so a held card, an off-box card or a racing pickup can no longer push the repo over wip_limit. The board is
+        read only when the box's own count leaves room."""
+        local = claim_wip(states, self.repo, self.issue, me, pid_alive)
+        if wip_refusal(self.repo, local): return wip_refusal(self.repo, local)
+        return wip_refusal(self.repo, claim_wip(states, self.repo, self.issue, me, pid_alive, board=self.board_wip()))
+
+    def resume_wip_refusal(self):
+        """None when (re)starting this driver adds no WIP over the cap, else the `why` (cmdemo1-system#1295). A start
+        whose saved stage is gpu (or none) is gated later by st_gpu; a stage past it (pickup .. merge, e.g. a held or
+        blocked item resumed at its review) claims a slot without st_gpu, so it is refused while the repo is at its
+        cap, unless the item's own card is already In Progress or Review (it is already counted)."""
+        if self.s.get("stage") not in ACTIVE_STAGES: return None
+        board = self.board_wip()
+        own = (self.issue in board) if board is not None else (self.s.get("column") in WIP_COLUMNS)
+        if own: return None
+        return wip_refusal(self.repo, claim_wip(all_states(), self.repo, self.issue, os.path.basename(self.run_dir), pid_alive, board=board))
 
     def _gpu_free_check(self, size, up, states, me):
         """No-free-GPU check (Specification): (gpu, None) when a GPU of the right size is free, else (None, why).
@@ -2388,8 +2478,11 @@ def cmd_start(a):
     red = red_load()
     if not intake_open(red, p):
         print("NOTE: intake is stopped while red (" + "; ".join(red) + "); the driver waits in Todo until it is green.")
+    d.s.setdefault("top_sessions", [])
     if a.top_session: d.store.append_top_session(a.top_session)
     if a.resume: d.s = d.store.apply(apply_resume(d.s))   # Jeffrey answered the Blocker: the one resume rule picks the stage, clears the pause and zeroes the limits (no-op unless the item is paused)
+    why = d.resume_wip_refusal()   # cmdemo1-system#1295: a restart past the GPU wait claims a slot, so it is gated too
+    if why: print(f"{a.repo}#{a.issue} not started: {why}. It stays queued; start it again when a slot frees."); sys.exit(0)
     d.save()
     # The driver.out handle is passed as stdout to the nohup launch and must stay open for the child's
     # lifetime; the `with` block closes the parent's copy after the child has inherited it (cmdemo1-system#898).

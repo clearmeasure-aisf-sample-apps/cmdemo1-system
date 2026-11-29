@@ -506,6 +506,19 @@ foreach ($stepScript in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1'
     Test-Rule "step script $($stepScript.Name) has the standard header" ($missing.Count -eq 0) "$($stepScript.Name) is missing $($missing -join ', ')"
 }
 
+# Pipeline standard (docs/pipeline-standard.md): every active deployable and every listed pipeline repository names a
+# standard version that exists as std/<version>.json.
+$standards = @(Get-ChildItem -LiteralPath (Join-Path $Root 'std') -Filter 'std-v*.json' -ErrorAction SilentlyContinue | ForEach-Object { $_.BaseName })
+foreach ($deployable in @($system['deployables'] | Where-Object { -not ($_.ContainsKey('retired') -and $_['retired']) })) {
+    $declared = if ($deployable.ContainsKey('pipelineStandard')) { $deployable['pipelineStandard'] } else { '' }
+    Test-Rule "deployable $($deployable['name']) names a pipeline standard" ($standards -contains $declared) "set pipelineStandard to one of: $($standards -join ', ')"
+}
+$pipelineRepositories = if ($system.ContainsKey('pipelineRepositories')) { @($system['pipelineRepositories']) } else { @() }
+foreach ($repo in $pipelineRepositories) {
+    $declared = if ($repo.ContainsKey('pipelineStandard')) { $repo['pipelineStandard'] } else { '' }
+    Test-Rule "pipeline repository $($repo['repository']) names a pipeline standard" ($standards -contains $declared) "set pipelineStandard to one of: $($standards -join ', ')"
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "$($failures.Count) check(s) failed."
     exit 1
@@ -530,4 +543,8 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Get-SuccessfulVersion (CAP-037) skips pull-request prerelease versions (#774): same reason as above.
 & (Join-Path $PSScriptRoot 'test-capability-rollback-window.ps1')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Every Octopus read of the status workflows has a timeout and bounded retries (#1282): same reason as above.
+& (Join-Path $PSScriptRoot 'test-octopus-reads.ps1')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
