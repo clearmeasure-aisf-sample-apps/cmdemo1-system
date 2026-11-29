@@ -311,13 +311,29 @@ def head_commit_at(repo, pr, gh):
     if r.returncode != 0 or not (r.stdout or "").strip(): raise RuntimeError(r.stdout or "head commit lookup failed")
     return r.stdout.strip()
 
-def driver_alive(states, item, alive=None):
+def driver_alive(states, item, alive=None, index=None):
     """True when any driver run for the item has a live pid: a running driver (mid-fix, waiting on CI or a review
-    GPU) is never reported as a hand-off that did not run, however stale its progress stamp is."""
+    GPU) is never reported as a hand-off that did not run, however stale its progress stamp is. Routes through the
+    same (repo, int(issue)) index the rest of the watchdog shares: pass the check's prebuilt `index` (a
+    (repo, int(issue)) -> [state, ...] mapping built by state_alive_index) for an O(1) lookup, otherwise one is
+    built from `states`. Unlike state_for it keeps EVERY run for the key (first-wins would hide a live duplicate),
+    so "any live pid wins" across duplicate runs."""
     alive = alive or L.pid_alive
-    repo, issue = item
-    issue = int(issue)
-    return any(s.get("repo") == repo and s.get("issue") == issue and alive(s.get("pid")) for _, s in states or [])
+    if index is None:
+        index = state_alive_index(states)
+    return any(alive(s.get("pid")) for s in index.get((item[0], int(item[1])), ()))
+
+def state_alive_index(states):
+    """The one-pass (repo, int(issue)) -> [state, ...] index driver_alive shares: every run for the key is kept
+    (first-wins, like state_index, would hide a live duplicate), and the (repo, int(issue)) key is canonicalized
+    in the same place (str issue numbers normalize to int here)."""
+    m = {}
+    for _, s in states or []:
+        repo, issue = s.get("repo"), s.get("issue")
+        if repo is None or issue is None:
+            continue
+        m.setdefault((repo, int(issue)), []).append(s)
+    return m
 
 def _stalled_pr(repo, pr, states, gh, clock):
     """(issue, fail_at) when this open PR is a driver PR whose fix-up hand-off stalled, else None."""
@@ -325,7 +341,7 @@ def _stalled_pr(repo, pr, states, gh, clock):
     issues = _same_repo_issues(repo, pr)   # same-repo issues only
     if not issues or excluded(L.Item(repo, issues[0])) or excluded(L.Item(repo, pr["number"])): return None
     issue = issues[0]
-    if driver_alive(states, L.Item(repo, issue)): return None   # driver_alive scans states directly (any live pid wins)
+    if driver_alive(states, L.Item(repo, issue)): return None   # any live pid wins across duplicate runs
     comments = issue_comments(repo, issue, gh)
     if fix_handoff_stalled(comments, None, clock()) is None: return None   # cheap: no stale FAIL, no commit lookup
     fail_at = fix_handoff_stalled(comments, head_commit_at(repo, pr, gh), clock())
@@ -760,7 +776,7 @@ def _own_pr_guards(repo, pr, states):
     issues = _same_repo_issues(repo, pr)
     issue = issues[0] if issues else None
     if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))): return None
-    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None   # a live driver owns the PR (check 2's rule); scans states directly
+    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None   # a live driver owns the PR (check 2's rule); any live pid wins
     return issue
 
 def checks_green(repo, pr, gh):
@@ -892,7 +908,7 @@ def _own_pr_red(repo, pr, states, gh, clock, log, index=None):
     Returns 'flagged' when a comment was posted, None otherwise. Guards (in order):
     - the PR author must be the bot;
     - the PR or its closing issue must not be excluded (NEVER_MERGE, HANDS_OFF, #652, #1672);
-    - the closing issue must not have a live driver (driver_alive scans `states` directly); the repo must not be
+    - the closing issue must not have a live driver (any live pid wins across duplicate runs); the repo must not be
       WIP-full; the required checks must be RED (MergeGate.required_state); the head SHA must not already carry a
       RED_MARK comment. Forwards the check's prebuilt `index` to post_comment for an O(1) lookup."""
     if (pr.get("author") or {}).get("login") != L.BOT: return None
