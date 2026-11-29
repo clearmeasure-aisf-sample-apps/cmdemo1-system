@@ -13,6 +13,11 @@ import os, signal, subprocess
 
 # ---- The one place the factory runs a command with a deadline. Local commands move onto it from their own
 #      subprocess.run / Popen pairs; it owns #817's process-group rules so every timeout is a real one.
+def _kill_group(p, sig=signal.SIGKILL):
+    """Signal the whole group; a group that's already gone is a no-op."""
+    try: os.killpg(p.pid, sig)
+    except ProcessLookupError: pass                    # already gone: nothing in the group left to signal
+
 def _kill_group_and_collect(p, e):
     """On timeout: SIGTERM then SIGKILL the whole group, re-communicate with a short re-read, and return the
     collected output (the earliest non-empty output wins); the caller raises TimeoutExpired with it."""
@@ -51,9 +56,6 @@ def run_cmd(cmd, cwd=None, timeout=None, env=None, stdin=None, shell=None, stdou
     p = subprocess.Popen(cmd, cwd=cwd, shell=isinstance(cmd, str) if shell is None else shell, text=text, env=env,
                          stdin=stdin, stdout=stdout, stderr=stderr if stderr is not None else subprocess.STDOUT,
                          pass_fds=pass_fds, start_new_session=True)
-    def kill(sig):
-        try: os.killpg(p.pid, sig)
-        except ProcessLookupError: pass                        # already gone: nothing in the group left to signal
     try:
         if on_spawn is not None: on_spawn(p)
         try:
@@ -63,7 +65,7 @@ def run_cmd(cmd, cwd=None, timeout=None, env=None, stdin=None, shell=None, stdou
             collected = _kill_group_and_collect(p, e)
             raise subprocess.TimeoutExpired(cmd, timeout, output=collected) from None
     except BaseException as e:
-        if not isinstance(e, subprocess.TimeoutExpired): kill(signal.SIGKILL)   # interrupted (Ctrl-C, ...): subprocess.run
+        if not isinstance(e, subprocess.TimeoutExpired): _kill_group(p)          # interrupted (Ctrl-C, ...): subprocess.run
         raise                                                  # killed its child on any exception; the group goes too
     finally:
         try:
