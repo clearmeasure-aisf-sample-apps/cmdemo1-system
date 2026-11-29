@@ -745,17 +745,13 @@ def comment_issue_and_pr(repo, issue, pr_number, body, states, gh, clock, log):
         return True
     return post_comment(L.Item(repo, pr_number), body, states, gh=gh, clock=clock, log=log) is not None
 
-# Distinct "every guard passed but the PR closes no same-repo issue" result: lets _own_pr_guards separate that
-# from a failed guard (None), so _own_pr does not have to re-derive the guard outcome to disambiguate None.
-NO_SAME_REPO_ISSUE = object()
-
 def _own_pr_guards(repo, pr, states, require_wip=False):
-    """The gh-free own-PR guards shared by check 3 (_own_pr) and the red check (_own_pr_red), in order: the author
-    must be the bot, the PR must be mergeable, the PR and its closing issue must not be excluded, the closing
-    issue must not have a live driver (a live driver owns the PR -- check 2's rule), and -- when require_wip --
-    the repo must not be WIP-full. Returns the same-repo closing issue number, or NO_SAME_REPO_ISSUE when every
-    guard passes but the PR closes no same-repo issue, else None (the caller skips the PR: it is not an own bot
-    PR, not mergeable, excluded, owned by a live driver, or the repo is WIP-full)."""
+    """Check 3's gh-free guards for one open PR (shared with the red check's WIP-full guard via require_wip), in
+    order: the author must be the bot, the PR must be mergeable, the PR and its closing issue must not be
+    excluded, and the closing issue must not have a live driver (a live driver owns the PR -- check 2's rule);
+    when require_wip, the repo must not be WIP-full. Returns the same-repo closing issue number (or None when
+    the PR closes no same-repo issue) when every guard passes, else None (the caller skips the PR: it is not an
+    own bot PR, not mergeable, excluded, owned by a live driver, or the repo is WIP-full)."""
     if (pr.get("author") or {}).get("login") != L.BOT: return None
     if pr.get("mergeable") != "MERGEABLE": return None
     issues = _same_repo_issues(repo, pr)
@@ -763,7 +759,7 @@ def _own_pr_guards(repo, pr, states, require_wip=False):
     if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))): return None
     if issue is not None and driver_alive(states, L.Item(repo, issue)): return None   # a live driver owns the PR (check 2's rule)
     if require_wip and issue is not None and wip_full(states, repo): return None
-    return issue if issue is not None else NO_SAME_REPO_ISSUE
+    return issue
 
 def checks_green(repo, pr, gh):
     """Check 3's green guard, the one gh call _own_pr_guards leaves out: the PR's required checks must be green
@@ -836,7 +832,13 @@ def _own_pr(repo, pr, states, gh, up, busy, review, clock, log):
     held / left to the driver): a comment lands only on 'merged' and 'review-fail', through post_comment's guards
     (excluded items and live, progressing drivers are never commented on)."""
     issue = _own_pr_guards(repo, pr, states)
-    if issue is None: return None   # a failed guard: not an own bot PR, not mergeable, excluded, or owned by a live driver
+    if issue is None and ((pr.get("author") or {}).get("login") != L.BOT
+                          or pr.get("mergeable") != "MERGEABLE"
+                          or excluded(L.Item(repo, pr["number"]))
+                          or _same_repo_issues(repo, pr)):
+        # _own_pr_guards also returns None when every guard passed but the PR closes no same-repo issue (that
+        # case has none of these true and continues); every other None is a failed guard and the PR is skipped
+        return None
     if not checks_green(repo, pr, gh): return None
     hold = _own_pr_hold(repo, pr, issue, gh)
     if hold is not None:
@@ -885,8 +887,12 @@ def _own_pr_red(repo, pr, states, gh, clock, log):
     - the repo must not be WIP-full;
     - the required checks must be RED (MergeGate.required_state);
     - the head SHA must not already carry a RED_MARK comment."""
-    issue = _own_pr_guards(repo, pr, states, require_wip=True)
-    if issue is None: return None   # a failed guard (author, excluded, live driver, or WIP-full)
+    if (pr.get("author") or {}).get("login") != L.BOT: return None
+    issues = _same_repo_issues(repo, pr)
+    issue = issues[0] if issues else None
+    if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))): return None
+    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None
+    if issue is not None and wip_full(states, repo): return None
     cs = gh_json(gh, ["pr", "checks", str(pr["number"]), "-R", f"{L.ORG}/{repo}", "--json", "name,bucket,link"], "gh pr checks failed")
     if L.MergeGate(cs, L.REQUIRED.get(repo)).required_state() != L.CheckState.RED: return None
     mark = RED_MARK % pr["headRefOid"]

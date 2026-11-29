@@ -730,10 +730,9 @@ class OwnPrGuardsDecomposition(unittest.TestCase):
         self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, self.LIVE_STATES))
         # all guards pass: returns the same-repo closing issue number
         self.assertEqual(W._own_pr_guards(self.REPO, self.PR, []), 99)
-        # all guards pass, but the PR closes no same-repo issue: returns the distinct NO_SAME_REPO_ISSUE sentinel
-        # (never None, so _own_pr does not have to re-derive the guard outcome to disambiguate None)
+        # all guards pass, but the PR closes no same-repo issue: returns None
         pr_no_issue = dict(self.PR, closingIssuesReferences=[])
-        self.assertIs(W._own_pr_guards(self.REPO, pr_no_issue, []), W.NO_SAME_REPO_ISSUE)
+        self.assertIsNone(W._own_pr_guards(self.REPO, pr_no_issue, []))
         # require_wip: a WIP-full repo with a closing issue fails the guard (returns None)
         wip_states = [(f"r{i}", {"repo": self.REPO, "issue": i, "stage": "implement",
                                  "pid": os.getpid(), "progress_at": L.now().isoformat()}) for i in range(3)]
