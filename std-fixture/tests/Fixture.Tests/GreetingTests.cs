@@ -1,4 +1,3 @@
-using Fixture;
 using Xunit;
 
 namespace Fixture.Tests;
