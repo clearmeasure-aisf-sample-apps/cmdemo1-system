@@ -12,11 +12,51 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import item_loop as L
 from item_loop_test_fakes import PLAN, PromptMentions, fake_home, make_driver
 
+RESEARCH_SUMMARY = "In scope: extract the specification. Follow-up: status value object."
+RESEARCH_SUMMARY_OBJ = "In scope: extract the specification object. Follow-up: the status value object."
+TOTAL_FINDING = ("- `src/A.cs` `Total()`: long conditional chain; one strategy per pricing rule keeps it "
+                 "readable (in scope).")
+
+def research_findings(mention, *, first_symbol="Save()", objectmother=True, extra_findings=()):
+    """The shared findings bullets of a research doc: specification object / primitive obsession / ObjectMother."""
+    bullets = [f"- `{mention}` `{first_symbol}`: 80-line method with duplicated validation; extract a "
+               "specification object (in scope).",
+               f"- `{mention}` `status` strings: primitive obsession; a value object would make the rules "
+               "explicit (follow-up: filed)."]
+    if objectmother:
+        bullets.append("- Tests build data by hand; an ObjectMother would keep them short.")
+    bullets.extend(extra_findings)
+    return "\n".join(bullets)
+
+def research_doc(mention, *, first_symbol="Save()", intro=None, subheadings=(), extra_findings=(),
+                 objectmother=True, summary=RESEARCH_SUMMARY):
+    """A full `## Refactoring research` fixture doc: the RESEARCH_HEAD line, the shared findings bullets
+    (optionally under `## subheading` blocks) and the In scope:/Follow-up: summary line."""
+    bullets = research_findings(mention, first_symbol=first_symbol, objectmother=objectmother,
+                                extra_findings=extra_findings)
+    parts = [L.RESEARCH_HEAD, ""]
+    if intro:
+        parts.extend([intro, ""])
+    if subheadings:
+        for i, heading in enumerate(subheadings):
+            parts.extend(["## " + heading, ""])
+            if i == 0:
+                parts.append(bullets)
+        parts.append("")
+    else:
+        parts.extend([bullets, ""])
+    parts.append(summary)
+    return "\n".join(parts)
+
+GOOD_FLAT = research_doc("src/A.cs")
+FINDINGS = research_findings("src/A.cs", objectmother=False, extra_findings=(TOTAL_FINDING,))
+GOOD_INNER = research_doc("src/A.cs",
+                          intro="Read `src/A.cs` and its close collaborators before touching anything.",
+                          subheadings=("Findings",), objectmother=False, extra_findings=(TOTAL_FINDING,),
+                          summary=RESEARCH_SUMMARY_OBJ)
+
 class RefactoringResearch(PromptMentions, unittest.TestCase):
-    GOOD = ("## Refactoring research\n\n- `src/A.cs` `Save()`: 80-line method with duplicated validation; extract a "
-            "specification object (in scope).\n- `src/A.cs` `status` strings: primitive obsession; a value object would "
-            "make the rules explicit (follow-up: filed).\n- Tests build data by hand; an ObjectMother would keep them short.\n\n"
-            "In scope: extract the specification. Follow-up: status value object.")
+    GOOD = GOOD_FLAT
 
     def test_research_must_be_present_and_substantive(self):
         self.assertTrue(L.research_ok(self.GOOD, ["src/A.cs"]))
@@ -26,20 +66,12 @@ class RefactoringResearch(PromptMentions, unittest.TestCase):
 
     def test_research_ok_accepts_stem_only(self):   # cmdemo1-system#913: stem on a word boundary passes
         # names only the stem `ChurchTimeZone`, never the file `ChurchTimeZone.cs`
-        stem_only = ("## Refactoring research\n\n- `ChurchTimeZone` `CompletionWindow`: 80-line method with duplicated "
-                     "validation; extract a specification object (in scope).\n- `ChurchTimeZone` `status` strings: "
-                     "primitive obsession; a value object would make the rules explicit (follow-up: filed).\n- Tests "
-                     "build data by hand; an ObjectMother would keep them short.\n\nIn scope: extract the "
-                     "specification. Follow-up: status value object.")
+        stem_only = research_doc("ChurchTimeZone", first_symbol="CompletionWindow")
         self.assertTrue(L.research_ok(stem_only, ["src/ChurchTimeZone.cs"]))
 
     def test_research_ok_still_fails_when_no_touched_file_named(self):   # cmdemo1-system#913: no touched file → still fails
         # names `OtherType` which is NOT the stem of `ChurchTimeZone.cs`
-        no_match = ("## Refactoring research\n\n- `OtherType` `CompletionWindow`: 80-line method with duplicated "
-                    "validation; extract a specification object (in scope).\n- `OtherType` `status` strings: "
-                    "primitive obsession; a value object would make the rules explicit (follow-up: filed).\n- Tests "
-                    "build data by hand; an ObjectMother would keep them short.\n\nIn scope: extract the "
-                    "specification. Follow-up: status value object.")
+        no_match = research_doc("OtherType", first_symbol="CompletionWindow")
         self.assertFalse(L.research_ok(no_match, ["src/ChurchTimeZone.cs"]))
 
     def test_pr_body_gets_exactly_one_section(self):
@@ -66,13 +98,8 @@ class RefactoringResearch(PromptMentions, unittest.TestCase):
             self.assertTrue(out.startswith(d.run_dir) and fu.startswith(d.run_dir))   # outside the worktree
 
 class ResearchInnerH2(unittest.TestCase):   # the research section ends at the driver's next H2, never at an inner H2
-    FINDINGS = ("- `src/A.cs` `Save()`: 80-line method with duplicated validation; extract a specification object "
-                "(in scope).\n- `src/A.cs` `status` strings: primitive obsession; a value object would make the rules "
-                "explicit (follow-up: filed).\n- `src/A.cs` `Total()`: long conditional chain; one strategy per pricing "
-                "rule keeps it readable (in scope).")
-    GOOD = ("## Refactoring research\n\nRead `src/A.cs` and its close collaborators before touching anything.\n\n"
-            "## Findings\n\n" + FINDINGS + "\n\n"
-            "In scope: extract the specification object. Follow-up: the status value object.")
+    FINDINGS = FINDINGS
+    GOOD = GOOD_INNER
 
     def test_inner_h2_heading_passes_research_ok(self):
         self.assertTrue(L.research_ok(self.GOOD, ["src/A.cs"]))
@@ -95,8 +122,8 @@ class ResearchInnerH2(unittest.TestCase):   # the research section ends at the d
         self.assertFalse(L.research_ok("## Refactoring research\n\nintro about src/A.cs.\n\n## Refactoring plan\n\n" + plan, ["src/A.cs"]))
 
 class ResearchBodyInnerH2(PromptMentions, unittest.TestCase):   # the inner-H2 research lands in the PR body as ONE top-level section
-    RESEARCH = ResearchInnerH2.GOOD                                  # research text that carries an inner `## Findings`
-    BULLETS = [l for l in ResearchInnerH2.FINDINGS.splitlines() if l.strip()]
+    RESEARCH = GOOD_INNER                                             # research text that carries an inner `## Findings`
+    BULLETS = [l for l in FINDINGS.splitlines() if l.strip()]
     PLAN = "\n## Refactoring plan\n\nshrink\n"                       # the driver's own section after the research
 
     @staticmethod
@@ -143,7 +170,7 @@ class ResearchBodyInnerH2(PromptMentions, unittest.TestCase):   # the inner-H2 r
             self.assert_mentions(prompt, L.RESEARCH_HEAD, "###", "never `## `")   # starts at the heading, uses H3 subheadings, never an H2 inside
 
 class ResearchHeadingLine(unittest.TestCase):   # the section starts at the heading LINE, never at an inline mention
-    RESEARCH = ResearchInnerH2.GOOD
+    RESEARCH = GOOD_INNER
     BODY = ("Closes #9\n\nThe driver now reads the `## Refactoring research` section to its own next H2.\n\n"
             "Code by Pi (run `r1`).\n\n<!-- factory-pi-driver -->\n")
 
