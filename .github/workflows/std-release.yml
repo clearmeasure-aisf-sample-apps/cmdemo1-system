@@ -79,7 +79,7 @@ jobs:
           api() { curl -fsS --retry 4 --retry-all-errors -H "Authorization: Bearer ${OCTOPUS_ACCESS_TOKEN}" "${OCTOPUS_URL}/api/${SPACE_ID}/$1"; }
           PID=$(api "projects/all" | jq -r --arg p "$PROJECT" '.[] | select(.Name == $p) | .Id')
           test -n "$PID" || { echo "::error::Octopus project $PROJECT not found"; exit 1; }
-          LAST_SHA=$(api "projects/${PID}/releases?take=20" | jq -r '[.Items[] | select((.ChannelId // "") != "" ) | .ReleaseNotes // "" | capture(" of (?<sha>[0-9a-f]{40})")?.sha][0] // empty')
+          LAST_SHA=$(api "projects/${PID}/releases?take=20" | jq -r '[.Items[] | select((.Version | test("-pr\\.")) | not) | .ReleaseNotes // "" | capture(" of (?<sha>[0-9a-f]{40})")?.sha][0] // empty')
           if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" != "$GITHUB_SHA" ] && git merge-base --is-ancestor "$GITHUB_SHA" "$LAST_SHA" 2>/dev/null; then
             echo "release=false" >> "$GITHUB_OUTPUT"
             echo "- Not released: ${GITHUB_SHA} is older than the newest release's commit ${LAST_SHA}" >> "$GITHUB_STEP_SUMMARY"

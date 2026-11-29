@@ -215,6 +215,7 @@ jobs:
         run: |
           set -euo pipefail
           REF="${GITHUB_REF}"
+          # Fail closed: an alert listing that cannot be read fails the gate (set -o pipefail).
           N=$(gh api "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?ref=${REF}&state=open&per_page=100" --paginate \
             --jq "[.[] | select(.most_recent_instance.category == env.LANG_CAT) | select((.rule.security_severity_level // \"\") | test(\"high|critical\"))] | length" 2>/dev/null \
             | awk '{s+=$1} END {print s+0}')
