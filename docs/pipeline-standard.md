@@ -7,7 +7,8 @@ same gates. A repository supplies parameters only (`pipeline.json`); the gates l
 |---|---|
 | CI gates G1-G9, one required check `<job> / Pipeline result` | `.github/workflows/std-ci.yml` |
 | Release gates R1-R5 (OIDC, built once, release-order guard, notes) | `.github/workflows/std-release.yml` |
-| Shared steps | `.github/actions/std-config`, `std-coverage-gate`, `std-secret-scan` |
+| Gates and thresholds (GitOps: the versioned standard) | `std/std-vN.json` (read by std-ci at the pinned std-ref) |
+| Shared steps | `.github/actions/std-config`, `std-coverage-gate`, `std-crap-gate`, `std-secret-scan` |
 | Proof of the standard itself | `.github/workflows/std-selftest.yml` on the fixture in `std-fixture` |
 | Deploy steps D1-D11 | `octopus/` (step templates, rolled out per project) |
 | Promotion P1-P7 | `scripts/auto-promote/` |
@@ -38,6 +39,11 @@ here reaches it only when it moves its pin. Changes here do not create a system 
 `artifact.kind` is `zip` (Octopus built-in feed), `image` (`artifact.repository`, pushed to ACR over OIDC, tag
 write-locked) or `n/a`. A gate that does not apply is declared `n/a`, never left out. `test.command` receives the
 standard's `--logger trx --collect:"XPlat Code Coverage" --results-directory TestResults` arguments.
+
+Also per repository: `crap.baselineFile` (default `crap-baseline.json`: `{"threshold": N, "allowed": {"Type::Method(sig)": score}}`,
+threshold at most the standard's `gates.crap.maxThreshold`, may only go down, no method may be added) and
+`qodana.baseline` (default `qodana.sarif.json`, required; `qodana: "n/a: <reason>"` only where the standard names no free
+linter for the language). The integration build (build, tests, coverage, CRAP) has a hard 10-minute cap (G12).
 
 ## The standard
 
