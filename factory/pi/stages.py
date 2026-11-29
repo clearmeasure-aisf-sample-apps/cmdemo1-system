@@ -138,19 +138,27 @@ class Stages:
             self.comment(f"Refactoring research (journal)\n\n{text.strip()}"); self.save(research_posted=True)
         if not self.s.get("followups_filed"):
             self.file_followups(extra.get("followups") or []); self.save(followups_filed=True)
-        refs = [t for t in (extra.get("in_scope") or []) if t.get("name") and t.get("prompt")][:3]
-        if refs and not self.s.get("refactors_done"):
-            for t in refs:
-                self.pi(L.task_slug(t["name"])[:60], t["prompt"] + "\n\nBehavior must not change. Keep every "
-                        "test green; never skip, delete or weaken a test. If this refactoring turns out larger than a small, "
-                        "safe change inside the item's files, change nothing and end with FAIL.")
-            if not self.local_green("refactor"):
-                self.git.reset_hard(); self.git.clean()
-                L.append_text(out, "\n- In-scope refactors were reverted: verification stayed red after the fix passes; "
-                                   "they are left to a follow-up.\n")
-                self.log("in-scope refactors reverted (red)")
-            self.save(refactors_done=True)
+        self._research_in_scope_refactors(out, extra)
         self.save(stage="implement")
+
+    def _research_in_scope_refactors(self, out, extra):
+        """Run the in-scope refactors the research named (at most 3), each a small Pi pass that must keep every test green;
+        on red, revert the worktree (reset_hard + clean) and note in the research journal that they were left to a follow-up.
+        Runs once per item (gated on refactors_done)."""
+        import item_loop as L
+        refs = [t for t in (extra.get("in_scope") or []) if t.get("name") and t.get("prompt")][:3]
+        if not refs or self.s.get("refactors_done"):
+            return
+        for t in refs:
+            self.pi(L.task_slug(t["name"])[:60], t["prompt"] + "\n\nBehavior must not change. Keep every "
+                    "test green; never skip, delete or weaken a test. If this refactoring turns out larger than a small, "
+                    "safe change inside the item's files, change nothing and end with FAIL.")
+        if not self.local_green("refactor"):
+            self.git.reset_hard(); self.git.clean()
+            L.append_text(out, "\n- In-scope refactors were reverted: verification stayed red after the fix passes; "
+                               "they are left to a follow-up.\n")
+            self.log("in-scope refactors reverted (red)")
+        self.save(refactors_done=True)
 
     def st_implement(self):
         done = set(self.s.get("tasks_done", []))
@@ -166,8 +174,13 @@ class Stages:
             return self.blocker(f"local verification `{self.s['plan']['verify_cmd']}` is still red after "
                                 f"{L.LIMITS['local_fix']} Pi fix passes.")
         if self.dry:
-            self.git.add_all()
-            self.log("DRY-RUN: local verification green; stopping before commit/push/PR.\n"
-                     + self.git.staged_stat())
-            return self.save(stage="dry-run-done")
+            return self._local_verify_dry_done()
         self.save(stage="pr")
+
+    def _local_verify_dry_done(self):
+        """Dry-run end of local-verify: stage everything, log the staged stat, and stop at the dry-run-done terminal stage
+        (no commit/push/PR)."""
+        self.git.add_all()
+        self.log("DRY-RUN: local verification green; stopping before commit/push/PR.\n"
+                 + self.git.staged_stat())
+        return self.save(stage="dry-run-done")
