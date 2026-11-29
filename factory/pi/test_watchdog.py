@@ -1202,11 +1202,13 @@ class FakeEnhCli:
         # open_counts maps repo -> number of open issues already labelled enhancement+cursor-pi-lane
         self.open_counts = dict(open_counts)
         self.calls = []          # every argv handed to the runner
+        self.jq = []             # the --jq value of every `api` call, in call order (the fake never runs jq)
         self.creates = []        # argv of each `issue create`
         self.bodies = []         # the --body-file content of each `issue create`, in creates order (read at call
         # time: the check unlinks the temp body file before the run ends)
         self.urls = []           # the created issue URL each `issue create` was answered with, in creates order
         self.project = []        # argv of each project item add/edit
+        self.paginated = []      # the open-enhancement `api` URLs that carried `--paginate`
         self._next = 9000
 
     def _repo(self, args):
@@ -1221,7 +1223,15 @@ class FakeEnhCli:
         ok = lambda out="": subprocess.CompletedProcess(args, 0, out, "")
         if args[:1] == ["api"]:
             # the open enhancement count lookup: repos/{ORG}/{repo}/issues?state=open&labels=...&assignee=...
-            m = re.search(r"repos/[^/]+/(cmdemo1-[a-z]+)/issues", args[1])
+            if "--jq" in args:
+                self.jq.append(args[args.index("--jq") + 1])
+            url = next((a for a in args[1:] if a.startswith("repos/")), args[1] if len(args) > 1 else "")
+            m = re.search(r"repos/[^/]+/(cmdemo1-[a-z]+)/issues", url)
+            if m:
+                # the lookup must not rely on a single page: a repo with more than 100 open issues would
+                # otherwise be silently truncated (undercounting the floor and the title dedupe set).
+                assert "--paginate" in args, args
+                self.paginated.append(url)
             n = self.open_counts.get(m.group(1), 0) if m else 0
             return ok("\n".join(json.dumps({"number": i, "title": "open"}) for i in range(n)))
         if args[:2] == ["issue", "create"]:
@@ -1331,7 +1341,8 @@ class BotEnhancementsCheck(unittest.TestCase):
         counts[repo] = 1
         inner = FakeEnhCli(counts)
         def cli(args):
-            if args[:1] == ["api"] and f"/{repo}/issues" in args[1]:
+            url = next((a for a in args[1:] if a.startswith("repos/")), "")
+            if args[:1] == ["api"] and f"/{repo}/issues" in url:
                 inner.calls.append(list(args))
                 return subprocess.CompletedProcess(args, 0, json.dumps(
                     {"number": 1, "title": open_title}), "")
@@ -1375,6 +1386,19 @@ class BotEnhancementsCheck(unittest.TestCase):
         self.assertNotIn("trycloudflare", "".join(logs))
         self.assertEqual(r, "filed: 0")                  # every create failed: nothing filed, the check did not raise
 
+    def test_open_enhancement_query_uses_parenthesised_select(self):
+        # the open-enhancement lookup's --jq must filter non-PR issues with `select(.pull_request == null)`:
+        # the unparenthesised `select(.pull_request)==null` parses as `(select(.pull_request)) == null`, emits
+        # nothing for every input (the count is always 0 and the title set always empty in production), so the
+        # query must carry the parenthesised comparison.
+        cli = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
+        self._run(cli)
+        # the open-enhancement REST lookups are `api` calls on the issues endpoint
+        api_calls = [a for a in cli.calls if a[:1] == ["api"]]
+        self.assertTrue(api_calls)
+        for j in cli.jq:
+            self.assertIn("select(.pull_request == null)", j)
+
     def test_no_comment_without_action(self):
         # at or above the floor (the no-op run) the runner never sees an `issue comment` call - and the check
         # never comments at all, not even in the run where it does file issues
@@ -1385,6 +1409,76 @@ class BotEnhancementsCheck(unittest.TestCase):
         self._run(cli2)
         self.assertTrue(cli2.creates)   # it did act
         self.assertEqual([a for a in cli2.calls if a[:2] == ["issue", "comment"]], [])
+
+
+class BotEnhancementsDedupe(unittest.TestCase):
+    """Title dedupe in bot_enhancements_check: the open issues' titles (from the same lookup the count uses)
+    prevent re-filing a pool entry whose title is already open, and the floor count uses non-PR issues only.
+    The fake CLI runner records every argv and answers the open-enhancement `api` lookup by running the call's
+    --jq filter against a JSON list of issues with the system `jq` binary, so a precedence bug in the filter
+    (e.g. the unparenthesised `select(.pull_request)==null`) is caught. For any other call it returns
+    returncode 0 and an issue URL. `L.all_states` is patched to return [] so no driver counts as alive."""
+
+    def _cli(self, issues):
+        """A fake CLI runner that records every argv. For the open-enhancement `api` lookup it applies the
+        call's --jq filter to `issues` (a list of dicts) with the system jq binary and returns that stdout;
+        for any other call it returns returncode 0 and an issue URL."""
+        calls = []
+        def cli(args):
+            calls.append(list(args))
+            if args[:1] == ["api"] and "--jq" in args:
+                filt = args[args.index("--jq") + 1]
+                p = subprocess.run(["jq", "-c", filt], input=json.dumps(issues),
+                                   capture_output=True, text=True)
+                return subprocess.CompletedProcess(args, p.returncode, p.stdout, p.stderr)
+            return subprocess.CompletedProcess(args, 0,
+                                               "https://github.com/%s/x/issues/9001\n" % L.ORG, "")
+        return cli, calls
+
+    def _run(self, issues):
+        cli, calls = self._cli(issues)
+        logs = []
+        with fake_modules({(L, "all_states"): lambda: []}):
+            r = W.bot_enhancements_check(repos=W.REPOS, gh=cli, health=lambda: dict(HEALTHY),
+                                         clock=lambda: T0, log=logs.append)
+        return r, calls, logs
+
+    def test_pool_title_already_open_is_not_refiled(self):
+        # one open non-PR issue whose title matches the first ENHANCEMENTS pool entry, plus two other non-PR
+        # issues: the dedupe skips the pool entry, and no `issue create` is issued for it.
+        first_title = W.ENHANCEMENTS[0][1]
+        issues = [{"number": 1, "title": first_title},
+                  {"number": 2, "title": "another unrelated open issue"},
+                  {"number": 3, "title": "yet another unrelated open issue"}]
+        r, calls, _ = self._run(issues)
+        for argv in calls:
+            self.assertNotEqual(list(argv[:2]), ["issue", "create"],
+                                "pool title %r is already open; no issue create expected" % first_title)
+
+    def test_three_unrelated_open_issues_meet_floor_no_create(self):
+        # three open non-PR issues with unrelated titles: count 3 >= ENH_FLOOR, so no create.
+        issues = [{"number": 1, "title": "unrelated open issue A"},
+                  {"number": 2, "title": "unrelated open issue B"},
+                  {"number": 3, "title": "unrelated open issue C"}]
+        self.assertLessEqual(W.ENH_FLOOR, 3, "precondition: ENH_FLOOR is at most 3")
+        r, calls, _ = self._run(issues)
+        self.assertEqual(r, "ok")
+        for argv in calls:
+            self.assertNotEqual(list(argv[:2]), ["issue", "create"],
+                                "floor is met; no issue create expected")
+
+    def test_pr_in_open_list_does_not_break_parse(self):
+        # an open list containing one PR (has a pull_request key) and one non-PR issue still parses:
+        # returncode handling is unchanged — the check does not raise and the PR is excluded by the jq filter.
+        first_title = W.ENHANCEMENTS[0][1]
+        issues = [{"number": 1, "title": first_title, "pull_request": {"url": "https://github.com/x/pull/1"}},
+                  {"number": 2, "title": "a regular non-PR issue"}]
+        r, calls, logs = self._run(issues)
+        # the check ran without raising; the PR was filtered out by the --jq (select(.pull_request == null))
+        # so only one non-PR issue is counted; no exception path was taken
+        self.assertNotEqual(r, None)
+        self.assertFalse(any("count failed" in s for s in logs),
+                         "the lookup should not have failed: %s" % logs)
 
 
 class OwnPrRedEntry(unittest.TestCase):
