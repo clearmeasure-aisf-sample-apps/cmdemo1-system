@@ -2181,6 +2181,13 @@ class MoveBoardItem(unittest.TestCase):
             self.assertIn("--single-select-option-id", args)
             self.assertEqual(args[args.index("--single-select-option-id") + 1], L.STATUS["In Progress"])
 
+class BoardColumnOrder(unittest.TestCase):
+    """Driver._col_before board-column ordering (BOARD_ORDER predecessor)."""
+
+    def test_col_before_uses_board_order(self):
+        self.assertEqual(L.Driver._col_before(None, ["TDD", "UAT"]), "Merged")
+        self.assertEqual(L.Driver._col_before(None, ["Done"]), "UAT")
+
 class SharedFixPass(unittest.TestCase):   # cmdemo1-system#858: the bump-or-block + fix loop is one helper, four call sites
     """Driver.fix_pass / Driver.pi_round / FixRound. The ci, quality, review and merge passes used to each
     re-type the same sequence -- bump a LIMITS counter, Blocker when it is exhausted, move to In Progress,

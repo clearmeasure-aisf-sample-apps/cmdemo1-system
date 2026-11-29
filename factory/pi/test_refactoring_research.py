@@ -219,7 +219,3 @@ class ResearchHeadingLine(unittest.TestCase):   # the section starts at the head
         b = L.with_research("Closes #1\n", "Note: see `## Refactoring research`.\n\n" + self.RESEARCH)
         self.assertEqual([l for l in b.splitlines() if l.startswith("## ")], ["## Refactoring research"])
         self.assertNotIn("Note: see", b)
-
-    def test_col_before_uses_board_order(self):
-        self.assertEqual(L.Driver._col_before(None, ["TDD", "UAT"]), "Merged")
-        self.assertEqual(L.Driver._col_before(None, ["Done"]), "UAT")
