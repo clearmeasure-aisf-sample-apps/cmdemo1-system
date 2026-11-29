@@ -787,6 +787,66 @@ class OwnPrGuardsDecomposition(unittest.TestCase):
                     f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")
         self.assertEqual(body, expected)
 
+class OwnPrContextHelpers(unittest.TestCase):
+    """Pins the _own_pr_context(repo, pr, states) helper: it returns the (issue, skip_reason) pair the guards
+    produce for one open PR -- (issue_number, None) when every guard passes and the PR closes a same-repo issue,
+    (None, 'not-bot') / (None, 'excluded-pr') / (None, 'excluded-issue') / (None, 'driver-alive') for the failed
+    guard, and (None, None) when every guard passes but the PR closes no same-repo issue (the pass-with-no-issue
+    case _own_pr_guards continues with). These tests may fail until the code task lands."""
+
+    REPO = "cmdemo1-workorders"
+    PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
+          "mergeable": "MERGEABLE", "closingIssuesReferences": [{"number": 99}]}
+
+    def test_bot_pr_with_same_repo_issue_all_guards_pass(self):
+        states = [("run", {"repo": self.REPO, "issue": 7, "pid": 2 ** 22, "stage": "implement",
+                           "progress_at": L.now().isoformat()})]
+        self.assertEqual(W._own_pr_context(self.REPO, self.PR, states), (99, None))
+
+    def test_non_bot_author_returns_skip(self):
+        self.assertEqual(W._own_pr_context(self.REPO, dict(self.PR, author={"login": "some-human"}), []),
+                         (None, "not-bot"))
+
+    def test_excluded_pr_returns_skip(self):
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 100)}):
+            self.assertEqual(W._own_pr_context(self.REPO, self.PR, []), (None, "excluded-pr"))
+
+    def test_excluded_issue_returns_skip(self):
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 99)}):
+            self.assertEqual(W._own_pr_context(self.REPO, self.PR, []), (None, "excluded-issue"))
+
+    def test_driver_alive_returns_skip(self):
+        states = [("run", {"repo": self.REPO, "issue": 99, "pid": os.getpid(), "stage": "implement",
+                           "progress_at": L.now().isoformat()})]
+        self.assertEqual(W._own_pr_context(self.REPO, self.PR, states), (None, "driver-alive"))
+
+    def test_bot_pr_no_same_repo_issue_returns_none_issue(self):
+        pr_no_issue = dict(self.PR, closingIssuesReferences=[])
+        self.assertEqual(W._own_pr_context(self.REPO, pr_no_issue, []), (None, None))
+
+class ResultLineHelpers(unittest.TestCase):
+    """Pins the _result_line(primary, failed) helper: it builds the result string a check returns, joining a
+    non-empty primary (e.g. 'stalled: repo#1' / 'flagged: repo PR #1') with the failed repo lists. An empty or
+    None primary yields 'ok'; a non-empty failed list appends '; list failed: <repos>'. These tests may fail
+    until the code task lands."""
+
+    def test_result_line_no_primary_no_failed(self):
+        self.assertEqual(W._result_line(None, []), 'ok')
+
+    def test_result_line_primary_no_failed(self):
+        self.assertEqual(W._result_line('stalled: repo#1', []), 'stalled: repo#1')
+
+    def test_result_line_no_primary_failed(self):
+        self.assertEqual(W._result_line(None, ['repo1']), 'ok; list failed: repo1')
+
+    def test_result_line_primary_failed(self):
+        self.assertEqual(W._result_line('flagged: repo PR #1', ['repo1', 'repo2']),
+                         'flagged: repo PR #1; list failed: repo1, repo2')
+
+    def test_result_line_empty_string_primary(self):
+        # empty string is falsy, so 'ok' is used
+        self.assertEqual(W._result_line('', ['repo1']), 'ok; list failed: repo1')
+
 class ListOwnPrsHelpers(unittest.TestCase):
     """Tests for the _list_own_prs(repos, gh, log, log_prefix) helper: one `gh pr list` per repo using
     OWN_PR_LIST_FIELDS, returning (prs_by_repo, failed). prs_by_repo maps a repo to its open PRs only for repos

@@ -346,6 +346,12 @@ def driver_alive(states, item, alive=None):
     issue = int(issue)
     return any(s.get("repo") == repo and s.get("issue") == issue and alive(s.get("pid")) for _, s in states or [])
 
+def _result_line(primary, failed):
+    """The result string a check returns: a non-empty primary (e.g. 'stalled: repo#1' / 'flagged: repo PR #1'),
+    else 'ok', with '; list failed: <repos>' appended when the PR list failed for some repos."""
+    out = primary if primary else "ok"
+    return out + ("; list failed: " + ", ".join(failed) if failed else "")
+
 def _stalled_pr(repo, pr, states, gh, clock):
     """(issue, fail_at) when this open PR is a driver PR whose fix-up hand-off stalled, else None."""
     if L.DRIVER_MARK not in (pr.get("body") or ""): return None
@@ -390,8 +396,7 @@ def fix_handoff_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
                 post_comment(L.Item(repo, pr["number"]), body, states, gh=gh, clock=clock, log=log)
                 log("watchdog fix-handoff: flagged %s#%s (PR #%s)" % (repo, issue, pr["number"]))
                 flagged.append(f"{repo}#{issue}")
-    out = "ok" if not flagged else "stalled: " + ", ".join(flagged)
-    return out + ("; list failed: " + ", ".join(failed) if failed else "")
+    return _result_line("stalled: " + ", ".join(flagged) if flagged else None, failed)
 
 # ---------------------------------------------------------------- check 4: red default branch -> fix-forward issue + intake flag
 GREEN_CONCLUSIONS = ("success", "skipped", "neutral")   # item_loop.st_main's green set
@@ -745,19 +750,32 @@ def comment_issue_and_pr(repo, issue, pr_number, body, states, gh, clock, log):
         return True
     return post_comment(L.Item(repo, pr_number), body, states, gh=gh, clock=clock, log=log) is not None
 
-def _own_pr_guards(repo, pr, states, require_wip=False):
-    """Check 3's gh-free guards for one open PR (shared with the red check's WIP-full guard via require_wip), in
-    order: the author must be the bot, the PR must be mergeable, the PR and its closing issue must not be
-    excluded, and the closing issue must not have a live driver (a live driver owns the PR -- check 2's rule);
-    when require_wip, the repo must not be WIP-full. Returns the same-repo closing issue number (or None when
-    the PR closes no same-repo issue) when every guard passes, else None (the caller skips the PR: it is not an
-    own bot PR, not mergeable, excluded, owned by a live driver, or the repo is WIP-full)."""
-    if (pr.get("author") or {}).get("login") != L.BOT: return None
-    if pr.get("mergeable") != "MERGEABLE": return None
+def _own_pr_context(repo, pr, states):
+    """The shared guard chain for checks 3 and red: the gh-free guards applied to one open PR, in order -- the
+    author must be the bot, then the PR's same-repo closing issue is resolved, then the PR must not be excluded,
+    then (when there is a closing issue) the issue must not be excluded, then (when there is a closing issue) the
+    issue must not have a live driver. Returns (issue, None) when the chain passes -- issue is the same-repo
+    closing issue number, or None when the PR closes no same-repo issue -- else (None, reason) for the failed
+    guard ('not-bot' / 'excluded-pr' / 'excluded-issue' / 'driver-alive'). No gh calls (no network)."""
+    if (pr.get("author") or {}).get("login") != L.BOT: return (None, "not-bot")
     issues = _same_repo_issues(repo, pr)
     issue = issues[0] if issues else None
-    if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))): return None
-    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None   # a live driver owns the PR (check 2's rule)
+    if excluded(L.Item(repo, pr["number"])): return (None, "excluded-pr")
+    if issue is not None and excluded(L.Item(repo, issue)): return (None, "excluded-issue")
+    if issue is not None and driver_alive(states, L.Item(repo, issue)): return (None, "driver-alive")
+    return (issue, None)
+
+def _own_pr_guards(repo, pr, states, require_wip=False):
+    """Check 3's gh-free guards for one open PR (shared with the red check's WIP-full guard via require_wip):
+    the shared guards via _own_pr_context (the author is the bot, the PR and its closing issue are not
+    excluded, and the closing issue has no live driver -- a live driver owns the PR, check 2's rule), then the
+    PR must be mergeable (check 3's own guard, not in _own_pr_context), and when require_wip the repo must not
+    be WIP-full. Returns the same-repo closing issue number (or None when the PR closes no same-repo issue)
+    when every guard passes, else None (the caller skips the PR: it is not an own bot PR, not mergeable,
+    excluded, owned by a live driver, or the repo is WIP-full)."""
+    issue, skip = _own_pr_context(repo, pr, states)
+    if skip is not None: return None
+    if pr.get("mergeable") != "MERGEABLE": return None
     if require_wip and issue is not None and wip_full(states, repo): return None
     return issue
 
@@ -870,8 +888,7 @@ def own_green_prs_check(repos=REPOS, gh=None, health=None, clock=None, log=None,
             if a in ("merged", "review-fail"): acted.append(f"{repo} PR #{pr['number']} ({a})")
             elif a == "wait": waited.append(f"{repo} PR #{pr['number']}")
     parts = (["acted: " + ", ".join(acted)] if acted else []) + (["waiting: " + ", ".join(waited)] if waited else [])
-    out = "ok" if not parts else "; ".join(parts)
-    return out + ("; list failed: " + ", ".join(failed) if failed else "")
+    return _result_line("; ".join(parts) if parts else None, failed)
 
 # ---------------------------------------------------------------- check: flag own PRs whose required check is red
 # Not registered (no @register): it runs only via run_checks(own_prs=True) / the `run-own-prs` CLI / the
@@ -887,11 +904,8 @@ def _own_pr_red(repo, pr, states, gh, clock, log):
     - the repo must not be WIP-full;
     - the required checks must be RED (MergeGate.required_state);
     - the head SHA must not already carry a RED_MARK comment."""
-    if (pr.get("author") or {}).get("login") != L.BOT: return None
-    issues = _same_repo_issues(repo, pr)
-    issue = issues[0] if issues else None
-    if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))): return None
-    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None
+    issue, skip = _own_pr_context(repo, pr, states)
+    if skip is not None: return None
     if issue is not None and wip_full(states, repo): return None
     cs = gh_json(gh, ["pr", "checks", str(pr["number"]), "-R", f"{L.ORG}/{repo}", "--json", "name,bucket,link"], "gh pr checks failed")
     if L.MergeGate(cs, L.REQUIRED.get(repo)).required_state() != L.CheckState.RED: return None
@@ -924,8 +938,7 @@ def own_pr_red_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
             except Exception as e:
                 log("watchdog own-pr-red: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
             if a == "flagged": flagged.append(f"{repo} PR #{pr['number']}")
-    out = "ok" if not flagged else "flagged: " + ", ".join(flagged)
-    return out + ("; list failed: " + ", ".join(failed) if failed else "")
+    return _result_line("flagged: " + ", ".join(flagged) if flagged else None, failed)
 
 # ---------------------------------------------------------------- CLI: run every check once (the same entry the driver-exit hook uses)
 def main(argv=None):
