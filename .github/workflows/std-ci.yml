@@ -1,0 +1,272 @@
+# cmdemo1 pipeline standard: CI (gates G1-G9). A reusable workflow: every deployable repository calls it with only its
+# pipeline.json; the gates are the same for every repository. docs/pipeline-standard.md has the gate list.
+#   G1 build, warnings as errors          G2 format, style, analyzers        G3+G4 tests (the repo's test command)
+#   G5 coverage ratchet                   G6 CodeQL                          G7 vulnerable dependencies
+#   G8 secrets (gitleaks)                 G9 acceptance tests (or declared n/a)
+# The one check a ruleset requires is "<caller job> / Pipeline result" (e.g. "ci / Pipeline result"): it fails unless
+# every gate succeeded; a gate may be skipped only when pipeline.json declares it "n/a".
+# Callers pin a tag (@std-v1) and pass the same tag as std-ref, so a change here reaches a repository only on purpose.
+# Caller permissions: contents read, security-events write (CodeQL), actions read.
+name: std-ci
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Path of pipeline.json in the calling repository
+        type: string
+        default: pipeline.json
+      std-ref:
+        description: Ref of cmdemo1-system whose standard actions to use (the same tag as the uses line)
+        type: string
+        default: std-v1
+    outputs:
+      version:
+        description: MAJOR.MINOR.<run number>
+        value: ${{ jobs.config.outputs.version }}
+      artifact:
+        description: Name of the uploaded release artifact (empty when artifact.kind is n/a)
+        value: ${{ jobs.build-test.outputs.artifact }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  STD_REPO: clearmeasure-aisf-sample-apps/cmdemo1-system
+
+jobs:
+  config:
+    name: Config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      json: ${{ steps.cfg.outputs.json }}
+      version: ${{ steps.cfg.outputs.version }}
+      acceptance: ${{ steps.flags.outputs.acceptance }}
+      codeql: ${{ steps.flags.outputs.codeql }}
+      global_json: ${{ steps.flags.outputs.global_json }}
+      dotnet_version: ${{ steps.flags.outputs.dotnet_version }}
+    steps:
+      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v6.0.1
+        with: { repository: "${{ env.STD_REPO }}", ref: "${{ inputs.std-ref }}", path: .std, sparse-checkout: .github/actions }
+      - id: cfg
+        uses: ./.std/.github/actions/std-config
+        with: { config: "${{ inputs.config }}" }
+      - id: flags
+        env:
+          CFG: ${{ steps.cfg.outputs.json }}
+        run: |
+          set -euo pipefail
+          ACC=$(jq -r '.test.acceptance // "n/a"' <<<"$CFG")
+          echo "acceptance=$([ "$ACC" = "n/a" ] && echo false || echo true)" >> "$GITHUB_OUTPUT"
+          echo "codeql=$(jq -c '.codeql.languages // ["csharp","actions"]' <<<"$CFG")" >> "$GITHUB_OUTPUT"
+          echo "global_json=$(jq -r '.dotnet.globalJson // "global.json"' <<<"$CFG")" >> "$GITHUB_OUTPUT"
+          echo "dotnet_version=$(jq -r '.dotnet.version // ""' <<<"$CFG")" >> "$GITHUB_OUTPUT"
+
+  build-test:
+    name: Build and test
+    needs: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      artifact: ${{ steps.artifact.outputs.name }}
+    env:
+      CFG: ${{ needs.config.outputs.json }}
+      VERSION: ${{ needs.config.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6.0.1
+      - uses: actions/checkout@v6.0.1
+        with: { repository: "${{ env.STD_REPO }}", ref: "${{ inputs.std-ref }}", path: .std, sparse-checkout: .github/actions }
+
+      - name: Read settings
+        id: s
+        run: |
+          set -euo pipefail
+          {
+            echo "solution=$(jq -r .solution <<<"$CFG")"
+            echo "global_json=$(jq -r '.dotnet.globalJson // "global.json"' <<<"$CFG")"
+            echo "dotnet_version=$(jq -r '.dotnet.version // ""' <<<"$CFG")"
+            echo "format=$(jq -r 'if .format == false then "false" else "true" end' <<<"$CFG")"
+            echo "baseline=$(jq -r '.coverage.baselineFile // ""' <<<"$CFG")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up .NET (global.json)
+        if: steps.s.outputs.dotnet_version == ''
+        uses: actions/setup-dotnet@v6
+        with: { global-json-file: "${{ steps.s.outputs.global_json }}" }
+      - name: Set up .NET (version)
+        if: steps.s.outputs.dotnet_version != ''
+        uses: actions/setup-dotnet@v6
+        with: { dotnet-version: "${{ steps.s.outputs.dotnet_version }}" }
+
+      - name: Restore
+        run: dotnet restore "${{ steps.s.outputs.solution }}"
+
+      - name: G1 Build (warnings as errors)
+        run: dotnet build "${{ steps.s.outputs.solution }}" -c Release --no-restore -warnaserror "-p:Version=${VERSION}"
+
+      - name: G2 Format, style and analyzers
+        if: steps.s.outputs.format == 'true'
+        run: |
+          set -euo pipefail
+          dotnet format whitespace "${{ steps.s.outputs.solution }}" --verify-no-changes --verbosity minimal
+          dotnet format style "${{ steps.s.outputs.solution }}" --verify-no-changes --no-restore --verbosity minimal
+          dotnet format analyzers "${{ steps.s.outputs.solution }}" --verify-no-changes --no-restore --verbosity minimal
+
+      - name: G3+G4 Unit and integration tests
+        run: |
+          set -euo pipefail
+          CMD=$(jq -r .test.command <<<"$CFG")
+          echo "Test command: $CMD"
+          bash -c "$CMD --logger trx --collect:\"XPlat Code Coverage\" --results-directory TestResults"
+
+      - name: G5 Coverage ratchet
+        uses: ./.std/.github/actions/std-coverage-gate
+        with: { results: TestResults, baseline: "${{ steps.s.outputs.baseline }}" }
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: test-results, path: TestResults, if-no-files-found: ignore }
+
+      - name: Package (built once, promoted unchanged)
+        id: artifact
+        run: |
+          set -euo pipefail
+          KIND=$(jq -r .artifact.kind <<<"$CFG")
+          NAME=$(jq -r '.artifact.name // "release-artifact"' <<<"$CFG")
+          case "$KIND" in
+            n/a) echo "name=" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            zip)
+              CMD=$(jq -r '.artifact.buildCommand // ""' <<<"$CFG")
+              if [ -n "$CMD" ]; then bash -c "$CMD"; fi
+              DIR=$(jq -r .artifact.path <<<"$CFG")
+              test -d "$DIR" || { echo "::error::artifact.path $DIR not found after the package command"; exit 1; }
+              printf '{ "version": "%s" }\n' "$VERSION" > "$DIR/version.json"
+              mkdir -p "$RUNNER_TEMP/release" && cp -a "$DIR/." "$RUNNER_TEMP/release/" ;;
+            image)
+              DOCKERFILE=$(jq -r '.artifact.dockerfile // "Dockerfile"' <<<"$CFG")
+              docker build --build-arg "VERSION=${VERSION}" -f "$DOCKERFILE" -t "std-release:${VERSION}" .
+              mkdir -p "$RUNNER_TEMP/release" && docker save "std-release:${VERSION}" | gzip > "$RUNNER_TEMP/release/image.tar.gz" ;;
+            *) echo "::error::artifact.kind must be zip, image or n/a (got $KIND)"; exit 1 ;;
+          esac
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+      - name: Upload the release artifact
+        if: steps.artifact.outputs.name != ''
+        uses: actions/upload-artifact@v7
+        with: { name: "${{ steps.artifact.outputs.name }}", path: "${{ runner.temp }}/release", if-no-files-found: error }
+
+  codeql:
+    name: G6 CodeQL
+    needs: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(needs.config.outputs.codeql) }}
+    steps:
+      - uses: actions/checkout@v6.0.1
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v4
+        with: { category: "/language:${{ matrix.language }}" }
+      - name: No high or critical alerts on this ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANG_CAT: /language:${{ matrix.language }}
+        run: |
+          set -euo pipefail
+          REF="${GITHUB_REF}"
+          N=$(gh api "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?ref=${REF}&state=open&per_page=100" --paginate \
+            --jq "[.[] | select(.most_recent_instance.category == env.LANG_CAT) | select((.rule.security_severity_level // \"\") | test(\"high|critical\"))] | length" 2>/dev/null \
+            | awk '{s+=$1} END {print s+0}')
+          echo "Open high/critical CodeQL alerts (${LANG_CAT}) on ${REF}: ${N}"
+          test "$N" -eq 0
+
+  dependencies:
+    name: G7 Vulnerable dependencies
+    needs: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CFG: ${{ needs.config.outputs.json }}
+    steps:
+      - uses: actions/checkout@v6.0.1
+      - name: Set up .NET (global.json)
+        if: needs.config.outputs.dotnet_version == ''
+        uses: actions/setup-dotnet@v6
+        with: { global-json-file: "${{ needs.config.outputs.global_json }}" }
+      - name: Set up .NET (version)
+        if: needs.config.outputs.dotnet_version != ''
+        uses: actions/setup-dotnet@v6
+        with: { dotnet-version: "${{ needs.config.outputs.dotnet_version }}" }
+      - name: No high or critical vulnerable package (direct or transitive)
+        run: |
+          set -euo pipefail
+          SLN=$(jq -r .solution <<<"$CFG")
+          dotnet restore "$SLN" >/dev/null
+          dotnet list "$SLN" package --vulnerable --include-transitive --format json > vulnerable.json
+          jq -r '[.projects[]?.frameworks[]? | (.topLevelPackages // [])[], (.transitivePackages // [])[] | select(.vulnerabilities) | .id as $id | .resolvedVersion as $v | .vulnerabilities[] | "\(.severity)\t\($id) \($v)\t\(.advisoryurl)"] | unique[]' vulnerable.json | tee findings.tsv
+          BAD=$(grep -ciE '^(high|critical)' findings.tsv || true)
+          echo "- Vulnerable packages: $(wc -l < findings.tsv) finding(s), ${BAD} high/critical" >> "$GITHUB_STEP_SUMMARY"
+          test "$BAD" -eq 0
+
+  secret-scan:
+    name: G8 Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6.0.1
+        with: { fetch-depth: 0 }
+      - uses: actions/checkout@v6.0.1
+        with: { repository: "${{ env.STD_REPO }}", ref: "${{ inputs.std-ref }}", path: .std, sparse-checkout: .github/actions }
+      - uses: ./.std/.github/actions/std-secret-scan
+
+  acceptance:
+    name: G9 Acceptance tests
+    needs: [config, build-test]
+    if: needs.config.outputs.acceptance == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CFG: ${{ needs.config.outputs.json }}
+    steps:
+      - uses: actions/checkout@v6.0.1
+      - name: Set up .NET (global.json)
+        if: needs.config.outputs.dotnet_version == ''
+        uses: actions/setup-dotnet@v6
+        with: { global-json-file: "${{ needs.config.outputs.global_json }}" }
+      - name: Set up .NET (version)
+        if: needs.config.outputs.dotnet_version != ''
+        uses: actions/setup-dotnet@v6
+        with: { dotnet-version: "${{ needs.config.outputs.dotnet_version }}" }
+      - run: bash -c "$(jq -r .test.acceptance <<<"$CFG")"
+
+  result:
+    name: Pipeline result
+    needs: [config, build-test, codeql, dependencies, secret-scan, acceptance]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every gate passed (acceptance may be skipped only when declared n/a)
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          ACCEPTANCE_DECLARED: ${{ needs.config.outputs.acceptance }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"' | tee -a "$GITHUB_STEP_SUMMARY"
+          BAD=$(echo "$RESULTS" | jq -r --arg acc "$ACCEPTANCE_DECLARED" \
+            '[to_entries[] | select(.value.result != "success") | select(.key != "acceptance" or $acc == "true" or .value.result != "skipped")] | length')
+          test "$BAD" -eq 0

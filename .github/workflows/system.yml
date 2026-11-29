@@ -25,6 +25,11 @@ on:
       - "**/*.md"
       - "docs/**"
       - "factory/**"
+      # The pipeline standard (docs/pipeline-standard.md) is not part of the system's environments: a change to it is
+      # proven by std-selftest and reaches repositories by tag, not by a system release.
+      - ".github/workflows/std-*.yml"
+      - ".github/actions/**"
+      - ".github/std-fixture/**"
   workflow_dispatch:
 
 permissions:

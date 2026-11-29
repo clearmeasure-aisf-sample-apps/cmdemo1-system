@@ -1,0 +1,158 @@
+# cmdemo1 pipeline standard: release (gates R1-R5). A reusable workflow called after std-ci, on the default branch only.
+#   R1 one version (std-ci's MAJOR.MINOR.<run>)     R2 the artifact std-ci built, unchanged
+#   R3 GitHub OIDC only (environment "release")     R4 never release a commit older than the newest release
+#   R5 release notes: build URL, commit, commit time (delivery facts read the lead time there)
+# The Octopus project's lifecycle deploys the release to tdd; promotion to uat and prod is auto-promote's (same bar).
+# Caller permissions: contents read, actions read, id-token write. Caller repository variables: OCTOPUS_URL,
+# OCTOPUS_SERVICE_ACCOUNT_ID, OCTOPUS_SPACE_NAME, OCTOPUS_SPACE_ID; for artifact.kind image also AZURE_CLIENT_ID_ACR_PUSH,
+# AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID and ACR_NAME (the identity's federated credential names environment:release).
+name: std-release
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        type: string
+        default: pipeline.json
+      std-ref:
+        type: string
+        default: std-v1
+      version:
+        description: std-ci's version output
+        type: string
+        required: true
+      artifact:
+        description: std-ci's artifact output
+        type: string
+        required: true
+    outputs:
+      released:
+        value: ${{ jobs.release.outputs.released }}
+
+permissions:
+  contents: read
+
+env:
+  STD_REPO: clearmeasure-aisf-sample-apps/cmdemo1-system
+  OCTOPUS_SPACE: ${{ vars.OCTOPUS_SPACE_NAME }}
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      released: ${{ steps.order.outputs.release }}
+    steps:
+      - uses: actions/checkout@v6.0.1
+        with: { fetch-depth: 0 }
+      - uses: actions/checkout@v6.0.1
+        with: { repository: "${{ env.STD_REPO }}", ref: "${{ inputs.std-ref }}", path: .std, sparse-checkout: .github/actions }
+      - id: cfg
+        uses: ./.std/.github/actions/std-config
+        with: { config: "${{ inputs.config }}" }
+
+      - name: Only the default branch releases
+        run: |
+          test "${GITHUB_REF}" = "refs/heads/${{ github.event.repository.default_branch }}" \
+            || { echo "::error::std-release runs on the default branch only (got ${GITHUB_REF})"; exit 1; }
+
+      - name: Sign in to Octopus (OIDC)
+        uses: OctopusDeploy/login@v2
+        with:
+          server: ${{ vars.OCTOPUS_URL }}
+          service_account_id: ${{ vars.OCTOPUS_SERVICE_ACCOUNT_ID }}
+
+      - name: R4 Release-order guard
+        id: order
+        env:
+          OCTOPUS_URL: ${{ vars.OCTOPUS_URL }}
+          SPACE_ID: ${{ vars.OCTOPUS_SPACE_ID }}
+          PROJECT: ${{ fromJSON(steps.cfg.outputs.json).octopus.project }}
+        run: |
+          set -euo pipefail
+          api() { curl -fsS --retry 4 --retry-all-errors -H "Authorization: Bearer ${OCTOPUS_ACCESS_TOKEN}" "${OCTOPUS_URL}/api/${SPACE_ID}/$1"; }
+          PID=$(api "projects/all" | jq -r --arg p "$PROJECT" '.[] | select(.Name == $p) | .Id')
+          test -n "$PID" || { echo "::error::Octopus project $PROJECT not found"; exit 1; }
+          LAST_SHA=$(api "projects/${PID}/releases?take=20" | jq -r '[.Items[] | select((.ChannelId // "") != "" ) | .ReleaseNotes // "" | capture(" of (?<sha>[0-9a-f]{40})")?.sha][0] // empty')
+          if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" != "$GITHUB_SHA" ] && git merge-base --is-ancestor "$GITHUB_SHA" "$LAST_SHA" 2>/dev/null; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "- Not released: ${GITHUB_SHA} is older than the newest release's commit ${LAST_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download std-ci's artifact
+        if: steps.order.outputs.release == 'true'
+        uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.artifact }}", path: ./release-artifact }
+
+      - name: R2 Package for Octopus
+        id: pkg
+        if: steps.order.outputs.release == 'true'
+        env:
+          CFG: ${{ steps.cfg.outputs.json }}
+          VERSION: ${{ inputs.version }}
+          PACKAGE_ID: ${{ fromJSON(steps.cfg.outputs.json).octopus.packageId || fromJSON(steps.cfg.outputs.json).octopus.project }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kind = ($env:CFG | ConvertFrom-Json).artifact.kind
+          New-Item -ItemType Directory -Path ./octopus-packages -Force | Out-Null
+          if ($kind -eq 'zip') {
+            $target = "./octopus-packages/$env:PACKAGE_ID.$env:VERSION.zip"
+            Compress-Archive -Path (Get-ChildItem -LiteralPath ./release-artifact -Force).FullName -DestinationPath $target -CompressionLevel Optimal
+            "packages=$target" >> $env:GITHUB_OUTPUT
+          } else {
+            "packages=" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Sign in to Azure (OIDC, image only)
+        if: steps.order.outputs.release == 'true' && fromJSON(steps.cfg.outputs.json).artifact.kind == 'image'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_ACR_PUSH }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Push the image (OIDC, no registry admin user)
+        if: steps.order.outputs.release == 'true' && fromJSON(steps.cfg.outputs.json).artifact.kind == 'image'
+        env:
+          ACR_NAME: ${{ vars.ACR_NAME }}
+          IMAGE_REPO: ${{ fromJSON(steps.cfg.outputs.json).artifact.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          az acr login --name "$ACR_NAME"
+          gunzip -c ./release-artifact/image.tar.gz | docker load
+          IMAGE="${ACR_NAME}.azurecr.io/${IMAGE_REPO}:${VERSION}"
+          docker tag "std-release:${VERSION}" "$IMAGE"
+          docker push "$IMAGE"
+          az acr repository update --name "$ACR_NAME" --image "${IMAGE_REPO}:${VERSION}" --write-enabled false --output none
+          echo "- Image: ${IMAGE} (tag write-locked)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push the package
+        if: steps.order.outputs.release == 'true' && steps.pkg.outputs.packages != ''
+        uses: OctopusDeploy/push-package-action@v4
+        with:
+          packages: ${{ steps.pkg.outputs.packages }}
+          overwrite_mode: IgnoreIfExists
+
+      - name: R5 Read the commit's time
+        id: commit
+        if: steps.order.outputs.release == 'true'
+        run: echo "committed=$(git show -s --format=%cI "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+
+      - name: Create the release
+        if: steps.order.outputs.release == 'true'
+        uses: OctopusDeploy/create-release-action@v4
+        with:
+          project: ${{ fromJSON(steps.cfg.outputs.json).octopus.project }}
+          release_number: ${{ inputs.version }}
+          package_version: ${{ inputs.version }}
+          ignore_existing: true
+          release_notes: "Build ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} of ${{ github.sha }}, committed ${{ steps.commit.outputs.committed }}"

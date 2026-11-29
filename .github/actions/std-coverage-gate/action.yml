@@ -1,0 +1,52 @@
+name: std-coverage-gate
+description: >-
+  Gate G5 of the cmdemo1 pipeline standard: line coverage from the Cobertura files under a results folder must not fall
+  below the repository's ratchet baseline (it can only go up). Without a baseline file the coverage is reported and the
+  gate passes, so a repository can adopt the standard first and commit its baseline next.
+inputs:
+  results:
+    description: Folder searched for coverage.cobertura.xml
+    default: TestResults
+  baseline:
+    description: Path of the baseline JSON ({"lineRate": 0.0-1.0}); empty or "n/a" means report only
+    default: ""
+outputs:
+  line-rate:
+    value: ${{ steps.gate.outputs.line_rate }}
+runs:
+  using: composite
+  steps:
+    - id: gate
+      shell: python
+      env:
+        RESULTS: ${{ inputs.results }}
+        BASELINE: ${{ inputs.baseline }}
+      run: |
+        import glob, json, os, sys
+        import xml.etree.ElementTree as ET
+        files = glob.glob(os.path.join(os.environ["RESULTS"], "**", "coverage.cobertura.xml"), recursive=True)
+        covered = valid = 0
+        for f in files:
+            root = ET.parse(f).getroot()
+            covered += int(root.get("lines-covered", 0)); valid += int(root.get("lines-valid", 0))
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        def say(line):
+            print(line)
+            if summary:
+                with open(summary, "a") as s: s.write(line + "\n")
+        if not files or valid == 0:
+            print("::error::No Cobertura coverage found under " + os.environ["RESULTS"] + " (collect it with --collect:\"XPlat Code Coverage\")")
+            sys.exit(1)
+        rate = covered / valid
+        with open(os.environ["GITHUB_OUTPUT"], "a") as o: o.write(f"line_rate={rate:.4f}\n")
+        say(f"- Line coverage: {rate:.2%} ({covered}/{valid} lines, {len(files)} file(s))")
+        baseline = os.environ.get("BASELINE", "").strip()
+        if baseline in ("", "n/a"):
+            say("- Coverage baseline: none yet (report only). Commit one to make this a ratchet.")
+            sys.exit(0)
+        with open(baseline) as b: floor = float(json.load(b)["lineRate"])
+        if rate + 1e-9 < floor:
+            say(f"- Coverage gate FAILED: {rate:.2%} is below the baseline {floor:.2%} in {baseline}")
+            print(f"::error::Line coverage {rate:.2%} fell below the baseline {floor:.2%}")
+            sys.exit(1)
+        say(f"- Coverage gate passed: {rate:.2%} >= baseline {floor:.2%}" + (" (raise the baseline)" if rate - floor > 0.01 else ""))
