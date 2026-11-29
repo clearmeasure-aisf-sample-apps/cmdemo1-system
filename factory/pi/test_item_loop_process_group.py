@@ -418,18 +418,19 @@ class DriverShGroupKill(PidfileKill, unittest.TestCase):   # cmdemo1-system#839:
     def test_sh_hands_the_runner_the_command_cwd_timeout_and_streams_unchanged(self):
         with fake_home() as h:
             d = make_driver(repo="cmdemo1-system", issue=839, dry_run=False)
-            sh, calls = self.gh_recorder()
+            rec = self.gh_recorder()
             wt = os.path.join(h, "wt"); os.makedirs(wt)
-            with patch_run(sh):
+            with patch_run(rec):
                 d.sh(["gh", "run", "watch", "1"], cwd=wt, timeout=6 * 3600, check=False)   # the long watch
                 d.sh("sleep 1; echo verify", cwd=wt, timeout=42, check=False)              # a verify command, as a str
                 d.sh(["git", "-C", wt, "status"], check=False)                             # neither cwd= nor timeout=
-            self.assertEqual([c for c, _ in calls],
+            calls = rec.calls
+            self.assertEqual([c.cmd for c in calls],
                              [["gh", "run", "watch", "1"], "sleep 1; echo verify", ["git", "-C", wt, "status"]],
                              "the argv is handed over unchanged: a list stays a list, a str stays a str")
-            self.assertEqual([k.get("cwd") for _, k in calls], [wt, wt, None])
-            self.assertEqual([k.get("timeout") for _, k in calls], [6 * 3600, 42, None])
-            for cmd, k in calls:   # one captured stream, read as text; the shell only for a str command
+            self.assertEqual([c.kwargs.get("cwd") for c in calls], [wt, wt, None])
+            self.assertEqual([c.kwargs.get("timeout") for c in calls], [6 * 3600, 42, None])
+            for cmd, k in ((c.cmd, c.kwargs) for c in calls):   # one captured stream, read as text; the shell only for a str command
                 self.assertIs(k.get("text", True), True, str(cmd))
                 self.assertIs(k.get("stdout", subprocess.PIPE), subprocess.PIPE, str(cmd))
                 self.assertIs(k.get("stderr", subprocess.STDOUT), subprocess.STDOUT, str(cmd))

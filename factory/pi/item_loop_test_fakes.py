@@ -4,7 +4,8 @@ so `unittest discover -p "test_*.py"` does not collect this file (its name does 
 start with `test_`). Both test modules import the fakes they need from here; neither
 imports the other, which keeps the re-export of the moved classes in test_item_loop.py
 free of a circular import. Not a test module -- imported by the test_item_loop*.py files."""
-import contextlib, os, subprocess, sys, tempfile
+import contextlib, os, sys, tempfile
+from dataclasses import dataclass, field
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import item_loop as L
 
@@ -85,25 +86,65 @@ def patch_run(fake):
     finally:
         L.subprocess.run, L.run_cmd = old_run, old_run_cmd
 
+@dataclass
+class GhCall:
+    """A recorded gh (or sh) call: the positional args it was handed -- a list for fake_gh, or a single str/Command
+    for the gh_recorder case -- plus its kwargs. `arg_value(flag)` returns the value following `flag` in the args,
+    raising ValueError if the flag is absent."""
+    args: object
+    kwargs: dict = field(default_factory=dict)
+    @property
+    def cmd(self) -> object:
+        """The raw command the runner was handed, uncoerced: a `Command` value object stays a `Command`, a list
+        stays a list, a str stays a str. The `args` field exposed under the name the gh_recorder tests read."""
+        return self.args
+    def arg_value(self, flag) -> str:
+        argv = self.args
+        if isinstance(argv, L.Command):
+            argv = argv.argv
+        elif isinstance(argv, str):
+            argv = argv.split()
+        if not isinstance(argv, (list, tuple)):
+            raise ValueError(f"flag {flag!r} not present in args {self.args!r}")
+        argv = [str(x) for x in argv]
+        for i, w in enumerate(argv):
+            if w == flag and i + 1 < len(argv):
+                return argv[i + 1]
+        raise ValueError(f"flag {flag!r} not present in args {self.args!r}")
+
+class GhRecorder:
+    """A callable gh/sh stand-in whose `.calls` is a list of GhCall. Answers rc 0. A `Command` value object is
+    unwrapped to its argv for the CompletedProcess."""
+    def __init__(self):
+        self.calls = []
+    def __call__(self, cmd, **k):
+        self.calls.append(GhCall(args=cmd, kwargs=k))
+        return L.subprocess.CompletedProcess(getattr(cmd, "argv", cmd), 0, "", "")
+
 def fake_gh(dispatch):
-    """Gh mock: returns a callable `gh(*a, **k)` that records `(list(a), dict(k))` on its `.calls` list and answers
-    from `dispatch`, a dict mapping a tuple of leading positional args (e.g. `('api',)`, `('issue','create')`,
+    """Gh mock: returns a callable `gh(*a, **k)` whose `.calls` list holds a GhCall per call and answers from
+    `dispatch`, a dict mapping a tuple of leading positional args (e.g. `('api',)`, `('issue','create')`,
     `('pr','list')`, `('pr','create')`) to either a `(returncode, stdout)` pair or a string stdout (rc 0).
     The first dispatch key that is a prefix of the positional args wins; if no key matches, returns rc 0, stdout ''."""
     calls = []
     def gh(*a, **k):
-        calls.append((list(a), dict(k)))
+        calls.append(GhCall(args=list(a), kwargs=dict(k)))
         for key, reply in dispatch.items():
             if len(key) <= len(a) and tuple(a[:len(key)]) == key:
                 rc, stdout = reply if isinstance(reply, tuple) else (0, reply)
-                return subprocess.CompletedProcess(("gh",) + a, rc, stdout, "")
-        return subprocess.CompletedProcess(("gh",) + a, 0, "", "")
+                return L.subprocess.CompletedProcess(("gh",) + a, rc, stdout, "")
+        return L.subprocess.CompletedProcess(("gh",) + a, 0, "", "")
     gh.calls = calls
     return gh
 
 def gh_recorder():
-    """GhChokepoint's #828 recorder, shared with the process-group tests (#1021): records every (cmd, kwargs) the
-    runner is handed, answers rc 0. A `Command` value object is unwrapped to its argv for the CompletedProcess."""
-    calls = []
-    sh = lambda cmd, **k: (calls.append((cmd, k)), subprocess.CompletedProcess(getattr(cmd, "argv", cmd), 0, "", ""))[1]
-    return sh, calls
+    """GhChokepoint's #828 recorder, shared with the process-group tests (#1021): a GhRecorder whose `.calls` is a
+    list of GhCall for every (cmd, kwargs) the runner is handed, answering rc 0."""
+    return GhRecorder()
+
+def driver_with_gh(dispatch, **driver_kw):
+    """A make_driver with its d.gh set to fake_gh(dispatch); returns (driver, recorder) where recorder is the fake
+    whose `.calls` is a list of GhCall."""
+    d = make_driver(**driver_kw)
+    d.gh = fake_gh(dispatch)
+    return d, d.gh

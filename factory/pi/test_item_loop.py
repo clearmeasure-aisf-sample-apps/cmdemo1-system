@@ -7,7 +7,7 @@ import item_loop as L
 import gpu as G
 import contextlib
 import item_loop_test_fakes as fakes   # #1021: shared fakes (PLAN, fake_home, ...) in item_loop_test_fakes.py
-from item_loop_test_fakes import PLAN, PromptMentions, fake_home, fake_modules, make_driver, scripted_sh, patch_run, HDR, USER, ASSISTANT
+from item_loop_test_fakes import PLAN, PromptMentions, fake_home, fake_modules, make_driver, scripted_sh, patch_run, HDR, USER, ASSISTANT, GhCall
 from test_item_loop_process_group import RunTaskTimeout, SharedTaskTimeout, RunCmdGroupKill, DriverShGroupKill, VerifyEvidenceRunCmd, GpuGate, SharedRunCmd   # #1021: the process-group kill family moved out; re-exported so the CI command that names this file still runs them
 from test_scrub import ScrubEnvValues, Scrubbing, SharedScrubModule, ScrubRuleGaps   # #1022: the scrub rule tests moved out; re-exported the same way
 from test_refactoring_research import RefactoringResearch, ResearchInnerH2, ResearchBodyInnerH2, ResearchHeadingLine   # #1027: the refactoring-research tests moved out; re-exported the same way
@@ -1936,9 +1936,9 @@ class GhChokepoint(unittest.TestCase):   # cmdemo1-system#828: every gh call is 
     def test_gh_passes_timeout_and_check_to_sh(self):
         with fake_home() as h:
             d = make_driver(repo="cmdemo1-system", issue=828)
-            sh, calls = self.gh_recorder(); d.sh = sh
+            rec = self.gh_recorder(); d.sh = rec; calls = rec.calls
             d.gh("run", "watch", "1", check=False, timeout=21600)
-            cmd, k = calls[0]
+            cmd, k = calls[0].args, calls[0].kwargs
             self.assertIsInstance(cmd, L.Command)
             self.assertEqual(list(cmd.argv), ["gh", "run", "watch", "1"])
             self.assertEqual((k.get("check"), k.get("timeout")), (False, 21600))
@@ -1947,9 +1947,9 @@ class GhChokepoint(unittest.TestCase):   # cmdemo1-system#828: every gh call is 
     def test_gh_defaults_unchanged(self):
         with fake_home() as h:
             d = make_driver(repo="cmdemo1-system", issue=828)
-            sh, calls = self.gh_recorder(); d.sh = sh
+            rec = self.gh_recorder(); d.sh = rec; calls = rec.calls
             d.gh("pr", "list")
-            cmd, k = calls[0]
+            cmd, k = calls[0].args, calls[0].kwargs
             self.assertIsInstance(cmd, L.Command)
             self.assertEqual(list(cmd.argv), ["gh", "pr", "list"])
             self.assertEqual((k.get("check"), k.get("timeout")), (True, None))
@@ -1959,21 +1959,21 @@ class GhChokepoint(unittest.TestCase):   # cmdemo1-system#828: every gh call is 
         """cmdemo1-system#947: gh() builds the Command and decides is_gh, app_ok and write -- sh() never sniffs."""
         with fake_home():
             d = make_driver(repo="cmdemo1-system", issue=828)
-            sh, calls = self.gh_recorder(); d.sh = sh
+            rec = self.gh_recorder(); d.sh = rec; calls = rec.calls
             # a plain gh read: is_gh=True, app_ok=True, write=False
             d.gh("pr", "list")
-            cmd = calls[0][0]
+            cmd = calls[0].args
             self.assertTrue(cmd.is_gh); self.assertTrue(cmd.app_ok); self.assertFalse(cmd.write)
             # pr create / issue create stay on the user login: app_ok=False
             d.gh("pr", "create", "--title", "t")
-            cmd = calls[1][0]
+            cmd = calls[1].args
             self.assertTrue(cmd.is_gh); self.assertFalse(cmd.app_ok); self.assertFalse(cmd.write)
             d.gh("issue", "create", "--title", "t")
-            cmd = calls[2][0]
+            cmd = calls[2].args
             self.assertTrue(cmd.is_gh); self.assertFalse(cmd.app_ok); self.assertFalse(cmd.write)
             # a write: write=True
             d.gh("pr", "comment", "1", "--body", "hi", write=True)
-            cmd = calls[3][0]
+            cmd = calls[3].args
             self.assertTrue(cmd.is_gh); self.assertTrue(cmd.app_ok); self.assertTrue(cmd.write)
 
     def test_sh_rejects_conflicting_write_kwarg_on_command(self):
@@ -2126,7 +2126,7 @@ class MoveBoardItem(unittest.TestCase):
         d = make_driver(issue=issue)
         calls = []
         def fake_gh(*a, **k):
-            calls.append((a, k))
+            calls.append(GhCall(args=list(a), kwargs=dict(k)))
             return L.subprocess.CompletedProcess(a, 0, stdout, "")
         d.gh = fake_gh
         return d, calls
@@ -2138,7 +2138,7 @@ class MoveBoardItem(unittest.TestCase):
             d.move("In Progress")
             log = open(os.path.join(d.run_dir, "driver.log")).read()
             self.assertIn("board lookup failed; skipping move", log)
-            item_edits = [c for c in calls if "item-edit" in c[0]]
+            item_edits = [c for c in calls if "item-edit" in c.args]
             self.assertEqual(len(item_edits), 0)
             self.assertNotIn("item_id", d.s)
 
@@ -2148,13 +2148,13 @@ class MoveBoardItem(unittest.TestCase):
         with fake_home():
             d, calls = self.make_driver_and_calls()
             def fake_gh(*a, **k):
-                calls.append((a, k))
+                calls.append(GhCall(args=list(a), kwargs=dict(k)))
                 return L.subprocess.CompletedProcess(a, 0, payload, "")
             d.gh = fake_gh
             d.move("In Progress")
             log = open(os.path.join(d.run_dir, "driver.log")).read()
             self.assertIn("board item not found; skipping move", log)
-            item_edits = [c for c in calls if "item-edit" in c[0]]
+            item_edits = [c for c in calls if "item-edit" in c.args]
             self.assertEqual(len(item_edits), 0)
 
     def test_move_matching_project_id_calls_item_edit(self):
@@ -2163,24 +2163,24 @@ class MoveBoardItem(unittest.TestCase):
         with fake_home():
             d, calls = self.make_driver_and_calls()
             def fake_gh(*a, **k):
-                calls.append((a, k))
+                calls.append(GhCall(args=list(a), kwargs=dict(k)))
                 return L.subprocess.CompletedProcess(a, 0, payload, "")
             d.gh = fake_gh
             d.move("In Progress")
             self.assertEqual(d.s["item_id"], "correct-id")
-            item_edits = [c for c in calls if "item-edit" in c[0]]
+            item_edits = [c for c in calls if "item-edit" in c.args]
             self.assertEqual(len(item_edits), 1)
-            args, kw = item_edits[0]
+            args = item_edits[0].args
             self.assertEqual(args[0], "project")
             self.assertEqual(args[1], "item-edit")
             self.assertIn("--id", args)
-            self.assertEqual(args[args.index("--id") + 1], "correct-id")
+            self.assertEqual(item_edits[0].arg_value("--id"), "correct-id")
             self.assertIn("--project-id", args)
-            self.assertEqual(args[args.index("--project-id") + 1], L.PROJECT)
+            self.assertEqual(item_edits[0].arg_value("--project-id"), L.PROJECT)
             self.assertIn("--field-id", args)
-            self.assertEqual(args[args.index("--field-id") + 1], L.STATUS_FIELD)
+            self.assertEqual(item_edits[0].arg_value("--field-id"), L.STATUS_FIELD)
             self.assertIn("--single-select-option-id", args)
-            self.assertEqual(args[args.index("--single-select-option-id") + 1], L.STATUS["In Progress"])
+            self.assertEqual(item_edits[0].arg_value("--single-select-option-id"), L.STATUS["In Progress"])
 
 class BoardColumnOrder(unittest.TestCase):
     """Driver._col_before board-column ordering (BOARD_ORDER predecessor)."""
@@ -2902,28 +2902,28 @@ class CallSiteTimeouts(unittest.TestCase):   # cmdemo1-system#968: git, gh and p
         with fake_home() as h:
             d = make_driver(repo="cmdemo1-system", issue=968, dry_run=False)
             run = fakes.gh_recorder()
-            with patch_run(run[0]):
+            with patch_run(run):
                 d.git.fetch()                                   # the item work tree's GitRepo
                 d.clone_git(os.path.join(h, "clone")).run("worktree", "prune")   # the shared clone's GitRepo
-            calls = run[1]
-        self.assertEqual([list(c) for c, _ in calls], [["git", "fetch", "-q", "origin"], ["git", "worktree", "prune"]])
-        self.assertEqual([k.get("timeout") for _, k in calls], [L.TIMEOUTS["git"], L.TIMEOUTS["git"]])
+            calls = run.calls
+        self.assertEqual([list(c.args) for c in calls], [["git", "fetch", "-q", "origin"], ["git", "worktree", "prune"]])
+        self.assertEqual([c.kwargs.get("timeout") for c in calls], [L.TIMEOUTS["git"], L.TIMEOUTS["git"]])
 
     def test_git_call_keeps_an_explicit_caller_timeout(self):
         with fake_home():
             d = make_driver(repo="cmdemo1-system", issue=968)
-            sh, calls = fakes.gh_recorder(); d.sh = sh
+            rec = fakes.gh_recorder(); d.sh = rec; calls = rec.calls
             d.git.run("status", timeout=7)
-        self.assertEqual(calls[0][1].get("timeout"), 7)
+        self.assertEqual(calls[0].kwargs.get("timeout"), 7)
 
     def test_setup_worktree_git_calls_all_carry_the_git_budget(self):
         with fake_home():
             d = make_driver(repo="cmdemo1-system", issue=968)
             d.s["plan"] = PLAN
-            sh, calls = fakes.gh_recorder(); d.sh = sh
+            rec = fakes.gh_recorder(); d.sh = rec; calls = rec.calls
             d.setup_worktree()
-        git = [k.get("timeout") for c, k in calls if list(getattr(c, "argv", c))[0] == "git"]
-        gh = [(list(c.argv)[1:3], k.get("timeout")) for c, k in calls if isinstance(c, L.Command)]
+        git = [c.kwargs.get("timeout") for c in calls if list(getattr(c.args, "argv", c.args))[0] == "git"]
+        gh = [(list(c.args.argv)[1:3], c.kwargs.get("timeout")) for c in calls if isinstance(c.args, L.Command)]
         self.assertGreaterEqual(len(git), 4)
         self.assertEqual(set(git), {L.TIMEOUTS["git"]})
         self.assertEqual(gh, [(["repo", "clone"], L.TIMEOUTS["git"]), (["repo", "view"], L.TIMEOUTS["api"])])
@@ -2933,20 +2933,20 @@ class CallSiteTimeouts(unittest.TestCase):   # cmdemo1-system#968: git, gh and p
             d = make_driver(repo="cmdemo1-system", issue=968, dry_run=False)
             run = fakes.gh_recorder()
             with fake_modules({(L, "app_token"): lambda *a, **k: None}):
-                with patch_run(run[0]):
+                with patch_run(run):
                     d.gh("api", "repos/o/r/issues/1", "--jq", ".title", check=False)
                     d.ensure_issue("t", "b", "enhancement")      # its list + create pass no timeout themselves
-            calls = run[1]
-        self.assertEqual([list(c)[1:3] for c, _ in calls], [["api", "repos/o/r/issues/1"], ["api", calls[1][0][2]],
+            calls = run.calls
+        self.assertEqual([list(c.args)[1:3] for c in calls], [["api", "repos/o/r/issues/1"], ["api", calls[1].args[2]],
                                                            ["issue", "create"]])
-        self.assertEqual([k.get("timeout") for _, k in calls], [L.TIMEOUTS["api"]] * 3)
+        self.assertEqual([c.kwargs.get("timeout") for c in calls], [L.TIMEOUTS["api"]] * 3)
 
     def test_usage_report_gets_the_api_budget(self):
         with fake_home():
             d = make_driver(repo="cmdemo1-system", issue=968)
-            sh, calls = fakes.gh_recorder(); d.sh = sh
+            rec = fakes.gh_recorder(); d.sh = rec; calls = rec.calls
             d.usage()
-        self.assertEqual(calls[0][1].get("timeout"), L.TIMEOUTS["api"])
+        self.assertEqual(calls[0].kwargs.get("timeout"), L.TIMEOUTS["api"])
 
     def test_pr_checks_watch_keeps_its_wait_ci_slice_and_its_timeout_is_still_caught(self):
         with fake_home():
@@ -2973,9 +2973,9 @@ class CallSiteTimeouts(unittest.TestCase):   # cmdemo1-system#968: git, gh and p
         self.assertIsNone(inspect.signature(L.Driver.gh).parameters["timeout"].default)
         with fake_home():
             d = make_driver(repo="cmdemo1-system", issue=968)
-            sh, calls = fakes.gh_recorder(); d.sh = sh
+            rec = fakes.gh_recorder(); d.sh = rec; calls = rec.calls
             d.gh("pr", "list")
-        self.assertIsNone(calls[0][1].get("timeout"))
+        self.assertIsNone(calls[0].kwargs.get("timeout"))
 
 
 class ParseJsonList(unittest.TestCase):   # item_loop.py: one module-level helper parses a REST list from gh stdout
