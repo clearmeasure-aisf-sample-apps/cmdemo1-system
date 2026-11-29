@@ -64,7 +64,7 @@ jobs:
       - id: std
         run: |
           set -euo pipefail
-          F=$(ls .std/std/std-v*.json | sort -V | tail -1)
+          F=$(find .std/std -maxdepth 1 -name "std-v*.json" | sort -V | tail -1)
           echo "Pipeline standard: $F"
           echo "json=$(jq -c . "$F")" >> "$GITHUB_OUTPUT"
       - id: flags

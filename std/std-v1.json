@@ -25,7 +25,7 @@
     "qodana": {
       "required": true,
       "linters": {
-        "dotnet": "jetbrains/qodana-cdnet:2025.2"
+        "dotnet": "jetbrains/qodana-cdnet:latest"
       },
       "failThreshold": 0,
       "baselineRequired": true
