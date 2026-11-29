@@ -31,17 +31,15 @@ class EnsureIssueTests(unittest.TestCase):   # cmdemo1-system#831: the shared en
             d, calls = self.driver_and_gh(["Some other followup"])
             self.assertEqual(d.ensure_issue("New followup", "Body text", "enhancement", assignee=L.BOT), "123")
             full = f"{L.ORG}/{self.REPO}"   # the default repo is self.repo, as a full repo name
-            list_args, list_kw = calls[0].args, calls[0].kwargs
-            self.assertEqual(list_args, ["api", f"repos/{full}/issues?state=open&labels=enhancement&per_page=100",
-                                        "--jq", "[.[].title]"])
-            self.assertEqual(list_kw, {"check": False})
-            create_args, create_kw = calls[1].args, calls[1].kwargs
-            self.assertEqual(create_kw, {"write": True, "check": False})
+            self.assertEqual(calls[0].args, ["api", f"repos/{full}/issues?state=open&labels=enhancement&per_page=100",
+                                            "--jq", "[.[].title]"])
+            self.assertEqual(calls[0].kwargs, {"check": False})
+            self.assertEqual(calls[1].kwargs, {"write": True, "check": False})
             body_f = calls[1].arg_value('--body-file')
             self.assertTrue(body_f.startswith(d.run_dir + os.sep + "logs" + os.sep), body_f)
             self.assertIn(L.scrub("Body text"), open(body_f).read())
-            self.assertEqual(create_args, ["issue", "create", "-R", full, "--title", "New followup",
-                                           "--body-file", body_f, "--label", "enhancement", "--assignee", L.BOT])
+            self.assertEqual(calls[1].args, ["issue", "create", "-R", full, "--title", "New followup",
+                                             "--body-file", body_f, "--label", "enhancement", "--assignee", L.BOT])
             self.assertEqual(len(calls), 2)
 
     def test_no_assignee_flag_when_assignee_not_given(self):
@@ -49,12 +47,11 @@ class EnsureIssueTests(unittest.TestCase):   # cmdemo1-system#831: the shared en
             d, calls = self.driver_and_gh(["Some other followup"])
             self.assertEqual(d.ensure_issue("New followup", "Body text", "enhancement"), "123")
             full = f"{L.ORG}/{self.REPO}"
-            create_args, create_kw = calls[1].args, calls[1].kwargs
             body_f = calls[1].arg_value('--body-file')
-            self.assertEqual(create_args, ["issue", "create", "-R", full, "--title", "New followup",
-                                           "--body-file", body_f, "--label", "enhancement"])
-            self.assertEqual(create_kw, {"write": True, "check": False})
-            self.assertNotIn("--assignee", create_args)
+            self.assertEqual(calls[1].args, ["issue", "create", "-R", full, "--title", "New followup",
+                                             "--body-file", body_f, "--label", "enhancement"])
+            self.assertEqual(calls[1].kwargs, {"write": True, "check": False})
+            self.assertNotIn("--assignee", calls[1].args)
 
     def test_existing_title_is_not_created(self):
         with fake_home() as h:
@@ -74,11 +71,10 @@ class EnsureIssueTests(unittest.TestCase):   # cmdemo1-system#831: the shared en
             full = f"{L.ORG}/{self.REPO}"
             self.assertEqual(d.ensure_issue("Fix: A", "Body text", "fix-forward", assignee=L.BOT, case_insensitive=False), "123")
             self.assertEqual(len(calls), 2)   # different case is not a duplicate: it is created
-            create_args, create_kw = calls[1].args, calls[1].kwargs
             body_f = calls[1].arg_value('--body-file')
-            self.assertEqual(create_args, ["issue", "create", "-R", full, "--title", "Fix: A",
-                                           "--body-file", body_f, "--label", "fix-forward", "--assignee", L.BOT])
-            self.assertEqual(create_kw, {"write": True, "check": False})
+            self.assertEqual(calls[1].args, ["issue", "create", "-R", full, "--title", "Fix: A",
+                                             "--body-file", body_f, "--label", "fix-forward", "--assignee", L.BOT])
+            self.assertEqual(calls[1].kwargs, {"write": True, "check": False})
 
     def test_explicit_repo_overrides_the_default(self):
         with fake_home() as h:
@@ -132,10 +128,9 @@ class EnsurePrTests(unittest.TestCase):   # cmdemo1-system#922: the shared ensur
             self.assertEqual(d.s["pr"], 55)
             # exactly one gh call: the pr list; no create
             self.assertEqual(len(calls), 1)
-            args, kw = calls[0].args, calls[0].kwargs
-            self.assertEqual(args[0:2], ["pr", "list"])
+            self.assertEqual(calls[0].args[0:2], ["pr", "list"])
             self.assertEqual(calls[0].arg_value('--head'), PLAN["branch"])
-            self.assertEqual(kw.get("check"), False)
+            self.assertEqual(calls[0].kwargs.get("check"), False)
 
     def test_creates_new_pr_when_none_open(self):
         with fake_home():
@@ -146,10 +141,10 @@ class EnsurePrTests(unittest.TestCase):   # cmdemo1-system#922: the shared ensur
             verbs = [(c.args[0], c.args[1]) for c in calls if c.args]
             # the first two gh calls are the find-then-create; move/comment add api/graphql + issue/comment after
             self.assertEqual(verbs[0], ("pr", "list")); self.assertEqual(verbs[1], ("pr", "create"))
-            create_args = next(c.args for c in calls if c.args and c.args[0:2] == ["pr", "create"])
-            self.assertEqual(create_args, ["pr", "create", "-R", f"{L.ORG}/{self.REPO}",
-                                           "--head", PLAN["branch"], "--base", "main", "--title", PLAN["pr_title"],
-                                           "--body-file", create_args[create_args.index("--body-file") + 1]])
+            create_call = next(c for c in calls if c.args and c.args[0:2] == ["pr", "create"])
+            self.assertEqual(create_call.args, ["pr", "create", "-R", f"{L.ORG}/{self.REPO}",
+                                                "--head", PLAN["branch"], "--base", "main", "--title", PLAN["pr_title"],
+                                                "--body-file", create_call.arg_value("--body-file")])
             self.assertEqual(next(c.kwargs for c in calls if c.args and c.args[0:2] == ["pr", "create"]).get("write"), True)
 
     def test_create_pr_parses_number_from_url_with_trailing_slash(self):
