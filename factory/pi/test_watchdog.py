@@ -1368,7 +1368,7 @@ class BotEnhancementsCheck(unittest.TestCase):
         cli = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
         self._run(cli)
         self.assertTrue(cli.creates)   # nothing is open and the pool is not empty
-        pool = {(repo, title): files for repo, title, files, body in W.ENHANCEMENTS}
+        pool = {(e.repo, e.title): e.files for e in W.ENHANCEMENTS}
         add_kinds = (("project-item", "add"), ("project", "item-add"))
         edit_kinds = (("project-item", "edit"), ("project", "item-edit"))
         adds = [a for a in cli.project if tuple(a[:2]) in add_kinds]
@@ -1399,17 +1399,18 @@ class BotEnhancementsCheck(unittest.TestCase):
         # cmdemo1-system, where factory/, docs/ and scripts/ live) and already carries a substantive refactoring
         # research section, so the pool can never regress to placeholder research.
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")   # the repository root
-        for repo, title, files, body in W.ENHANCEMENTS:
-            self.assertEqual(repo, "cmdemo1-system")   # the pool's files must be verifiable in this repository
-            for f in files:
-                self.assertTrue(os.path.exists(os.path.join(root, f)), "pool entry %s names a missing file: %s" % (title, f))
-            self.assertTrue(L.research_ok(body, files),
-                            "pool entry %s#%s has no substantive refactoring research" % (repo, title))
+        for e in W.ENHANCEMENTS:
+            self.assertEqual(e.repo, "cmdemo1-system")   # the pool's files must be verifiable in this repository
+            for f in e.files:
+                self.assertTrue(os.path.exists(os.path.join(root, f)), "pool entry %s names a missing file: %s" % (e.title, f))
+            self.assertTrue(L.research_ok(e.body, e.files),
+                            "pool entry %s#%s has no substantive refactoring research" % (e.repo, e.title))
 
     def test_idempotent_no_duplicate_titles(self):
         # an open enhancement whose title equals a pool entry's title (in a different case) is not re-filed:
         # the dedupe is case-insensitive, like item_loop.ensure_issue
-        repo, title, files, body = W.ENHANCEMENTS[0]
+        first = W.ENHANCEMENTS[0]
+        repo, title = first.repo, first.title
         open_title = title.swapcase()   # the same title, a different case
         counts = {"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0}
         counts[repo] = 1
@@ -1520,7 +1521,7 @@ class BotEnhancementsDedupe(unittest.TestCase):
     def test_pool_title_already_open_is_not_refiled(self):
         # one open non-PR issue whose title matches the first ENHANCEMENTS pool entry, plus two other non-PR
         # issues: the dedupe skips the pool entry, and no `issue create` is issued for it.
-        first_title = W.ENHANCEMENTS[0][1]
+        first_title = W.ENHANCEMENTS[0].title
         issues = [{"number": 1, "title": first_title},
                   {"number": 2, "title": "another unrelated open issue"},
                   {"number": 3, "title": "yet another unrelated open issue"}]
@@ -1544,7 +1545,7 @@ class BotEnhancementsDedupe(unittest.TestCase):
     def test_pr_in_open_list_does_not_break_parse(self):
         # an open list containing one PR (has a pull_request key) and one non-PR issue still parses:
         # returncode handling is unchanged — the check does not raise and the PR is excluded by the jq filter.
-        first_title = W.ENHANCEMENTS[0][1]
+        first_title = W.ENHANCEMENTS[0].title
         issues = [{"number": 1, "title": first_title, "pull_request": {"url": "https://github.com/x/pull/1"}},
                   {"number": 2, "title": "a regular non-PR issue"}]
         r, calls, logs = self._run(issues)
