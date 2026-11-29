@@ -2969,4 +2969,21 @@ class CallSiteTimeouts(unittest.TestCase):   # cmdemo1-system#968: git, gh and p
         self.assertIsNone(calls[0][1].get("timeout"))
 
 
+class ParseJsonList(unittest.TestCase):   # item_loop.py: one module-level helper parses a REST list from gh stdout
+    """parse_json_list parses a JSON list from gh stdout, returning the parsed list, or [] for empty/None stdout or
+    stdout that is not valid JSON."""
+
+    def test_parses_a_json_list(self):
+        self.assertEqual(L.parse_json_list('[{"name": "a"}, {"name": "b"}]'), [{"name": "a"}, {"name": "b"}])
+        self.assertEqual(L.parse_json_list("[]"), [])
+
+    def test_empty_or_none_stdout_is_an_empty_list(self):
+        self.assertEqual(L.parse_json_list(""), [])
+        self.assertEqual(L.parse_json_list(None), [])
+
+    def test_invalid_json_is_an_empty_list(self):
+        self.assertEqual(L.parse_json_list("not json"), [])
+        self.assertEqual(L.parse_json_list("[1, 2"), [])   # truncated, not valid JSON
+
+
 if __name__ == "__main__": unittest.main()
