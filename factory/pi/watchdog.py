@@ -132,12 +132,31 @@ def wip_full(states, repo, me=None, alive=L.pid_alive):
     """True while the repo is at its WIP cap (item_loop's repo_wip): a check must not open new work there."""
     return L.repo_wip(states, repo, me, alive) >= wip_limit(repo)
 
-def state_for(states, item):
-    """The item's driver state ({} when the item has no recorded run): the one (repo, issue) scan every check
-    uses for the driver-alive guard and the author-GPU rule."""
+def state_index(states):
+    """The one-pass (repo, int(issue)) -> state index over the raw [(run, state)] list: the single build every
+    O(1) item lookup in the watchdog shares (#1092), so the (repo, int(issue)) key is canonicalized in one place
+    (str issue numbers normalize to int here). Returns a plain dict keyed by (repo, int(issue)) -- an L.Item is
+    equal to and hashes like that tuple, so .get accepts either. Build it once per check run
+    (fix_handoff_check, own_green_prs_check, own_pr_red_check, bot_enhancement_count) and pass the index in.
+    First entry wins on a duplicate (repo, issue), matching the old next(...) linear scan."""
+    m = {}
+    for _, s in states or []:
+        repo, issue = s.get("repo"), s.get("issue")
+        if repo is None or issue is None:
+            continue
+        key = (repo, int(issue))
+        if key not in m:
+            m[key] = s   # first state wins, matching next() semantics
+    return m
+
+def state_for(states, item, index=None):
+    """The item's driver state ({} when the item has no recorded run): the one (repo, issue) lookup every check
+    uses for the driver-alive guard and the author-GPU rule. `states` is the raw [(run, state)] list; pass a
+    prebuilt `index` (the dict from state_index) for an O(1) lookup, otherwise one is built from `states`."""
     repo, issue = item
-    issue = int(issue)
-    return next((s for _, s in states or [] if s.get("repo") == repo and s.get("issue") == issue), {})
+    if index is not None:
+        return index.get((repo, int(issue)), {})
+    return state_index(states).get((repo, int(issue)), {})
 
 def gh_subprocess(args):
     return subprocess.run(["gh", *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -160,19 +179,21 @@ def gh_json(gh, args, what):
     if r.returncode != 0: raise RuntimeError(r.stdout or what + " failed")
     return json.loads(r.stdout or "[]")
 
-def post_comment(item, body, states, gh=None, clock=None, log=None, gapper=None):
+def post_comment(item, body, states, gh=None, clock=None, log=None, gapper=None, index=None):
     """Comment only when a check took an action: the body must be non-empty, the item must not be excluded
     and its driver must not be alive and progressing; a comment lands at least COMMENT_GAP_S after the
     watchdog's own last comment on that item (its own tracking, kept in this module) and after the item's
     last driver comment (read from the caller's state, never written there); the posted body is scrubbed.
-    Returns the posted body, or None when nothing was posted."""
+    `states` is the raw [(run, state)] list (the caller's source of truth); pass the check's prebuilt `index`
+    (state_index(states)) for an O(1) driver-state lookup -- the index is built from the same `states`, so they
+    cannot drift apart. Returns the posted body, or None when nothing was posted."""
     gapper = gapper or _gapper
     clock = clock or L.now
     log = log or print
     body = scrub(body)
     if not body or excluded(item):
         return None
-    st = state_for(states, item)
+    st = state_for(states, item, index)
     if alive_progressing(st, clock()):
         return None
     repo, issue = item
@@ -290,13 +311,29 @@ def head_commit_at(repo, pr, gh):
     if r.returncode != 0 or not (r.stdout or "").strip(): raise RuntimeError(r.stdout or "head commit lookup failed")
     return r.stdout.strip()
 
-def driver_alive(states, item, alive=None):
+def driver_alive(states, item, alive=None, index=None):
     """True when any driver run for the item has a live pid: a running driver (mid-fix, waiting on CI or a review
-    GPU) is never reported as a hand-off that did not run, however stale its progress stamp is."""
+    GPU) is never reported as a hand-off that did not run, however stale its progress stamp is. Routes through the
+    same (repo, int(issue)) index the rest of the watchdog shares: pass the check's prebuilt `index` (a
+    (repo, int(issue)) -> [state, ...] mapping built by state_alive_index) for an O(1) lookup, otherwise one is
+    built from `states`. Unlike state_for it keeps EVERY run for the key (first-wins would hide a live duplicate),
+    so "any live pid wins" across duplicate runs."""
     alive = alive or L.pid_alive
-    repo, issue = item
-    issue = int(issue)
-    return any(s.get("repo") == repo and s.get("issue") == issue and alive(s.get("pid")) for _, s in states or [])
+    if index is None:
+        index = state_alive_index(states)
+    return any(alive(s.get("pid")) for s in index.get((item[0], int(item[1])), ()))
+
+def state_alive_index(states):
+    """The one-pass (repo, int(issue)) -> [state, ...] index driver_alive shares: every run for the key is kept
+    (first-wins, like state_index, would hide a live duplicate), and the (repo, int(issue)) key is canonicalized
+    in the same place (str issue numbers normalize to int here)."""
+    m = {}
+    for _, s in states or []:
+        repo, issue = s.get("repo"), s.get("issue")
+        if repo is None or issue is None:
+            continue
+        m.setdefault((repo, int(issue)), []).append(s)
+    return m
 
 def _stalled_pr(repo, pr, states, gh, clock):
     """(issue, fail_at) when this open PR is a driver PR whose fix-up hand-off stalled, else None."""
@@ -304,7 +341,7 @@ def _stalled_pr(repo, pr, states, gh, clock):
     issues = _same_repo_issues(repo, pr)   # same-repo issues only
     if not issues or excluded(L.Item(repo, issues[0])) or excluded(L.Item(repo, pr["number"])): return None
     issue = issues[0]
-    if driver_alive(states, L.Item(repo, issue)): return None
+    if driver_alive(states, L.Item(repo, issue)): return None   # any live pid wins across duplicate runs
     comments = issue_comments(repo, issue, gh)
     if fix_handoff_stalled(comments, None, clock()) is None: return None   # cheap: no stale FAIL, no commit lookup
     fail_at = fix_handoff_stalled(comments, head_commit_at(repo, pr, gh), clock())
@@ -318,7 +355,9 @@ def fix_handoff_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
     no fix commit, no activity and no live driver for the item, post one flagged comment on the issue and on the PR (post_comment's guards apply:
     excluded items and live, progressing drivers are left alone). Read-only otherwise: it never relaunches anything."""
     clock = clock or L.now; log = log or print; gh = gh or gh_subprocess
-    states = L.all_states(); flagged = []; failed = []
+    states = L.all_states()
+    idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
+    flagged = []; failed = []
     for repo in repos:
         try:
             prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
@@ -337,9 +376,9 @@ def fix_handoff_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
                     f"({fail_at.strftime('%Y-%m-%d %H:%M UTC')}) and no fix commit reached PR #{pr['number']} since, with no "
                     "driver activity and no live driver. The factory bot should resume the driver or take the fix over; "
                     "nothing merges until a review passes.")
-            if post_comment(L.Item(repo, issue), body, states, gh=gh, clock=clock, log=log):
+            if post_comment(L.Item(repo, issue), body, states, gh=gh, clock=clock, log=log, index=idx):
                 # the PR post rides on the issue post's guards (the item's state is keyed by issue, not PR number)
-                post_comment(L.Item(repo, pr["number"]), body, states, gh=gh, clock=clock, log=log)
+                post_comment(L.Item(repo, pr["number"]), body, states, gh=gh, clock=clock, log=log, index=idx)
                 log("watchdog fix-handoff: flagged %s#%s (PR #%s)" % (repo, issue, pr["number"]))
                 flagged.append(f"{repo}#{issue}")
     out = "ok" if not flagged else "stalled: " + ", ".join(flagged)
@@ -531,6 +570,7 @@ def bot_enhancement_count(repos, gh, states=None):
     "are returned for the title dedupe. Returns (count, open titles lower-cased); raises RuntimeError on a failed\n"
     "lookup (the caller then files nothing, as file_fix_forward does on a failed lookup)."""
     states = states if states is not None else L.all_states()
+    idx = state_index(states)   # the (repo, int(issue)) index built once from states
     total, titles = 0, set()
     for repo in repos:
         r = gh(["api", "--paginate", f"repos/{L.ORG}/{repo}/issues?state=open&labels={','.join(ENH_LABELS)}&assignee={L.BOT}&per_page=100",
@@ -539,7 +579,7 @@ def bot_enhancement_count(repos, gh, states=None):
         for it in _json_lines(r.stdout):
             t = str(it.get("title") or "").strip()
             if t: titles.add(t.lower())
-            if alive_progressing(state_for(states, L.Item(repo, it.get("number")))):
+            if alive_progressing(state_for(states, L.Item(repo, it.get("number")), index=idx)):
                 continue
             total += 1
     return total, titles
@@ -665,11 +705,12 @@ def green_pr_hold(comments, head_at):
     if head_at is not None and _ts(head_at) > hold.at: return None   # a commit after the hold: addressed
     return ("fail" if HOLD_FAIL in hold.body else "blocker", hold)
 
-def author_gpus(states, item):
+def author_gpus(states, item, index=None):
     """The GPUs a watchdog review must avoid for this item: the driver's recorded GPU plus every GPU that ran an
     authoring call (item_loop's author-gpus rule). [] when the item has no recorded state (author unknown: any
-    healthy GPU is offered, and the pick is logged)."""
-    st = state_for(states, item)
+    healthy GPU is offered, and the pick is logged). Pass the check's prebuilt `index` (state_index(states)) for
+    an O(1) lookup; the index is built from the same `states`, so they cannot drift apart."""
+    st = state_for(states, item, index)
     gs = [st.get("gpu")] + list(st.get("author_gpus") or [])
     return [g for g in dict.fromkeys(gs) if g in G.GPUS]
 
@@ -711,17 +752,18 @@ def pi_review(repo, pr, issue, gpu, gh=None, runner=None):
         findings = scrub(open(out).read()) if os.path.exists(out) else None
         return rec.get("result"), findings   # the bare pair: the caller maps it through L.review_verdict
 
-def comment_issue_and_pr(repo, issue, pr_number, body, states, gh, clock, log):
+def comment_issue_and_pr(repo, issue, pr_number, body, states, gh, clock, log, index=None):
     """The repeated post-on-issue-then-PR sequence of check 3's comment paths: post `body` on the closing issue
     (when there is one) and then on the PR, each through post_comment's guards (a failed or withheld issue post
-    is not retried on the PR, exactly as the inline sequence behaved). Returns True only when the issue post
-    landed (the PR post is best-effort in that case)."""
+    is not retried on the PR, exactly as the inline sequence behaved). Forwards the check's prebuilt `index` to
+    post_comment for an O(1) lookup. Returns True only when the issue post landed (the PR post is best-effort in
+    that case)."""
     if issue is not None:
-        if not post_comment(L.Item(repo, issue), body, states, gh=gh, clock=clock, log=log):
+        if not post_comment(L.Item(repo, issue), body, states, gh=gh, clock=clock, log=log, index=index):
             return False
-        post_comment(L.Item(repo, pr_number), body, states, gh=gh, clock=clock, log=log)   # the PR post rides on the issue post's guards
+        post_comment(L.Item(repo, pr_number), body, states, gh=gh, clock=clock, log=log, index=index)   # the PR post rides on the issue post's guards
         return True
-    return post_comment(L.Item(repo, pr_number), body, states, gh=gh, clock=clock, log=log) is not None
+    return post_comment(L.Item(repo, pr_number), body, states, gh=gh, clock=clock, log=log, index=index) is not None
 
 def _own_pr_guards(repo, pr, states):
     """Check 3's gh-free guards for one open PR, in order: the author must be the bot, the PR must be mergeable,
@@ -734,7 +776,7 @@ def _own_pr_guards(repo, pr, states):
     issues = _same_repo_issues(repo, pr)
     issue = issues[0] if issues else None
     if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))): return None
-    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None   # a live driver owns the PR (check 2's rule)
+    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None   # a live driver owns the PR (check 2's rule); any live pid wins
     return issue
 
 def checks_green(repo, pr, gh):
@@ -762,13 +804,14 @@ def _reviewer_gpu_pick(authors, up, busy):
     rv = [g for g in G.reviewer_gpus(authors, up) if g not in busy]
     return rv[0] if rv else None
 
-def _own_pr_verdict_action(repo, pr, issue, gpu, verdict, gh, states, clock, log):
+def _own_pr_verdict_action(repo, pr, issue, gpu, verdict, gh, states, clock, log, index=None):
     """Check 3's verdict-action branches for one reviewed PR: an INFRA verdict waits (nothing about the code:
     no action, no comment, the next pass retries); a FAIL verdict posts the review-FAIL comment on the closing
     issue and the PR (comment_issue_and_pr) and returns 'review-fail'; a PASS verdict squash-merges with
     --match-head-commit (item_loop.merge_args: never --delete-branch) and, when the merge succeeds, posts the
     review-PASS comment on the issue and the PR (comment_issue_and_pr) and returns 'merged' -- a failed merge
-    waits (the next pass retries; a failed merge is not an action that gets a comment)."""
+    waits (the next pass retries; a failed merge is not an action that gets a comment). Forwards the check's
+    prebuilt `index` to comment_issue_and_pr for an O(1) lookup."""
     label = G.GPUS[gpu]["label"]
     if verdict.is_infra:
         log("watchdog own-prs: %s PR #%s review infra failure on %s: %s"
@@ -776,7 +819,7 @@ def _own_pr_verdict_action(repo, pr, issue, gpu, verdict, gh, states, clock, log
         return "wait"   # nothing about the code: no action, no comment, the next pass retries
     if verdict.is_fail:
         body = fail_body(label, verdict.findings)
-        if comment_issue_and_pr(repo, issue, pr["number"], body, states, gh, clock, log):
+        if comment_issue_and_pr(repo, issue, pr["number"], body, states, gh, clock, log, index=index):
             log("watchdog own-prs: %s PR #%s review FAIL on %s" % (repo, pr["number"], gpu))
         return "review-fail"
     m = gh(L.merge_args(f"{L.ORG}/{repo}", pr["number"], pr["headRefOid"]))   # squash, --match-head-commit, never --delete-branch
@@ -784,16 +827,17 @@ def _own_pr_verdict_action(repo, pr, issue, gpu, verdict, gh, states, clock, log
         log("watchdog own-prs: merge of %s PR #%s failed: %s" % (repo, pr["number"], scrub(m.stdout or "")))
         return "wait"   # the next pass retries; a failed merge is not an action that gets a comment
     body = pass_body(label, pr["number"], pr["headRefOid"])
-    comment_issue_and_pr(repo, issue, pr["number"], body, states, gh, clock, log)
+    comment_issue_and_pr(repo, issue, pr["number"], body, states, gh, clock, log, index=index)
     log("watchdog own-prs: merged %s PR #%s after an independent review on %s" % (repo, pr["number"], gpu))
     return "merged"
 
-def _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clock, log):
+def _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clock, log, index=None):
     """Check 3's review-through-merge tail for one guard-passed, checks-green, unheld PR: pick the reviewer GPU
     (author_gpus + G.reviewer_gpus, avoiding the busy GPUs -- a no-free-GPU case logs the wait and waits), run the
     review (pi_review's bare (result, findings) pair or a ReviewVerdict, mapped through L.review_verdict), then act
-    on the verdict via _own_pr_verdict_action. Returns 'merged', 'review-fail' or 'wait'."""
-    authors = author_gpus(states, L.Item(repo, issue)) if issue is not None else []
+    on the verdict via _own_pr_verdict_action. Forwards the check's prebuilt `index` for an O(1) lookup. Returns
+    'merged', 'review-fail' or 'wait'."""
+    authors = author_gpus(states, L.Item(repo, issue), index=index) if issue is not None else []
     rv = _reviewer_gpu_pick(authors, up, busy)
     if rv is None:
         log("watchdog own-prs: %s PR #%s waits: no healthy non-author GPU free (authors %s)"
@@ -801,9 +845,9 @@ def _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clo
         return "wait"
     v = review(repo, pr["number"], issue, rv)
     verdict = v if isinstance(v, L.ReviewVerdict) else L.review_verdict(*v)   # a bare (result, findings) pair takes the INFRA rule
-    return _own_pr_verdict_action(repo, pr, issue, rv, verdict, gh, states, clock, log)
+    return _own_pr_verdict_action(repo, pr, issue, rv, verdict, gh, states, clock, log, index=index)
 
-def _own_pr(repo, pr, states, gh, up, busy, review, clock, log):
+def _own_pr(repo, pr, states, gh, up, busy, review, clock, log, index=None):
     """Check 3 for one open PR. Returns 'merged', 'review-fail', 'wait' or None (not an own bot PR / not green /
     held / left to the driver): a comment lands only on 'merged' and 'review-fail', through post_comment's guards
     (excluded items and live, progressing drivers are never commented on)."""
@@ -820,7 +864,7 @@ def _own_pr(repo, pr, states, gh, up, busy, review, clock, log):
     if hold is not None:
         log("watchdog own-prs: %s PR #%s held (%s): %s" % (repo, pr["number"], hold[0], scrub(hold[1].body[:200])))
         return None
-    return _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clock, log)
+    return _own_pr_review_merge_tail(repo, pr, issue, states, gh, up, busy, review, clock, log, index=index)
 
 def own_green_prs_check(repos=REPOS, gh=None, health=None, clock=None, log=None, review=None):
     """Check 3: an own (cm-ai-ops-bot) PR that is green, mergeable and unmerged gets the independent Pi review on
@@ -834,6 +878,7 @@ def own_green_prs_check(repos=REPOS, gh=None, health=None, clock=None, log=None,
     review = review or pi_review
     up = G.available(health())
     states = L.all_states()
+    idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     busy = L.busy_gpus(states, alive=L.pid_alive)
     acted, waited, failed = [], [], []
     for repo in repos:
@@ -844,7 +889,7 @@ def own_green_prs_check(repos=REPOS, gh=None, health=None, clock=None, log=None,
             log("watchdog own-prs: PR list for %s failed: %s" % (repo, scrub(str(e)))); failed.append(repo); continue
         for pr in prs:
             try:
-                a = _own_pr(repo, pr, states, gh, up, busy, review, clock, log)
+                a = _own_pr(repo, pr, states, gh, up, busy, review, clock, log, index=idx)
             except Exception as e:
                 log("watchdog own-prs: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
             if a in ("merged", "review-fail"): acted.append(f"{repo} PR #{pr['number']} ({a})")
@@ -858,15 +903,14 @@ def own_green_prs_check(repos=REPOS, gh=None, health=None, clock=None, log=None,
 # driver-exit hook's full set. It never launches or resumes a driver, never writes state.json, and never edits
 # run dirs. It posts at most one flag comment per PR head SHA.
 
-def _own_pr_red(repo, pr, states, gh, clock, log):
+def _own_pr_red(repo, pr, states, gh, clock, log, index=None):
     """Flag one own (cm-ai-ops-bot) PR whose required checks are red, posting one comment per head SHA.
     Returns 'flagged' when a comment was posted, None otherwise. Guards (in order):
     - the PR author must be the bot;
     - the PR or its closing issue must not be excluded (NEVER_MERGE, HANDS_OFF, #652, #1672);
-    - the closing issue must not have a live driver;
-    - the repo must not be WIP-full;
-    - the required checks must be RED (MergeGate.required_state);
-    - the head SHA must not already carry a RED_MARK comment."""
+    - the closing issue must not have a live driver (any live pid wins across duplicate runs); the repo must not be
+      WIP-full; the required checks must be RED (MergeGate.required_state); the head SHA must not already carry a
+      RED_MARK comment. Forwards the check's prebuilt `index` to post_comment for an O(1) lookup."""
     if (pr.get("author") or {}).get("login") != L.BOT: return None
     issues = _same_repo_issues(repo, pr)
     issue = issues[0] if issues else None
@@ -882,7 +926,7 @@ def _own_pr_red(repo, pr, states, gh, clock, log):
     body = (mark + "\n" +
             "Failing required checks: " + (", ".join(names) if names else "(none listed)") + "\n" +
             "The driver should resume this item at its CI stage (item-loop start --resume) or a human should take the fix over.")
-    if post_comment(L.Item(repo, pr["number"]), body, states, gh=gh, clock=clock, log=log):
+    if post_comment(L.Item(repo, pr["number"]), body, states, gh=gh, clock=clock, log=log, index=index):
         return "flagged"
     return None
 
@@ -895,6 +939,7 @@ def own_pr_red_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
     never writes state.json, and never edits run dirs. One bad PR never hides the others; the check never raises."""
     clock = clock or L.now; log = log or print; gh = gh or gh_subprocess
     states = L.all_states()
+    idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     flagged, failed = [], []
     for repo in repos:
         try:
@@ -904,7 +949,7 @@ def own_pr_red_check(repos=REPOS, gh=None, health=None, clock=None, log=None):
             log("watchdog own-pr-red: PR list for %s failed: %s" % (repo, scrub(str(e)))); failed.append(repo); continue
         for pr in prs:
             try:
-                a = _own_pr_red(repo, pr, states, gh, clock, log)
+                a = _own_pr_red(repo, pr, states, gh, clock, log, index=idx)
             except Exception as e:
                 log("watchdog own-pr-red: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
             if a == "flagged": flagged.append(f"{repo} PR #{pr['number']}")
