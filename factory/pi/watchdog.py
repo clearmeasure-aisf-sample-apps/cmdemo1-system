@@ -67,10 +67,16 @@ EXCLUDED = L.NEVER_MERGE | L.HANDS_OFF | {L.Item("cmdemo1-system", 652), L.Item(
 COMMENT_GAP_S = 61.0   # never two comments on one item within a minute
 _last_comment = {}     # watchdog-owned: L.Item(repo, issue) -> iso time of the watchdog's last comment (state.json is never written)
 
-def excluded(item):
-    """Hard rule: a check must never touch these items (no action, no comment)."""
-    issue = int(item[1])
-    return L.Item(item[0], issue) in EXCLUDED or bool(L.held(item[0], issue))   # + a run dir HOLD file (t85u)
+def excluded(*args):
+    """Hard rule: a check must never touch these items (no action, no comment).
+    Accepts either a single Item (L.Item(repo, issue)) or (repo, issue) with issue as int or str."""
+    if len(args) == 1:
+        item = args[0]
+        repo, issue = item
+    else:
+        repo, issue = args
+    issue = int(issue)
+    return L.Item(repo, issue) in EXCLUDED or bool(L.held(repo, issue))   # + a run dir HOLD file (t85u)
 
 def wip_limit(repo):
     """Hard rule: the per-repo WIP cap, reused from item_loop (3 per repo, dashboard 8)."""
