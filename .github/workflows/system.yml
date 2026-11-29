@@ -30,6 +30,7 @@ on:
       - ".github/workflows/std-*.yml"
       - ".github/actions/**"
       - "std-fixture/**"
+      - "std/**"
   workflow_dispatch:
 
 permissions:
