@@ -53,7 +53,6 @@ reported in the log and in run_checks' result, and GPU selection routes to the h
 item_loop imports watchdog only lazily (inside watchdog_exit), so importing item_loop here cannot be circular.
 """
 import argparse, contextlib, datetime as dt, json, os, re, subprocess, sys, tempfile, time
-from collections import namedtuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import gpu as G
