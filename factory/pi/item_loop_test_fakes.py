@@ -45,9 +45,26 @@ class PromptMentions:   # mixin for prompt tests (moved out of test_item_loop.py
     def assert_mentions(self, text, *needles):
         for n in needles: self.assertIn(n, text, n)
 
+def item(key, repo=None, gpu=None, stage=None, pid=None, resume_stage=None, status=None):
+    """One (key, state-dict) tuple of the box-state shape BoxState.items()/busy_gpus/repo_wip consume.
+    Only the fields given (not None) land in the state dict, so a call reads as the fields the test cares about."""
+    s = {}
+    for name, v in (("repo", repo), ("gpu", gpu), ("stage", stage), ("pid", pid),
+                    ("resume_stage", resume_stage), ("status", status)):
+        if v is not None: s[name] = v
+    return key, s
+
+def box(*items):
+    """A list of the (key, state-dict) tuples from item(...) -- the `states` argument of busy_gpus/repo_wip."""
+    return list(items)
+
 def make_driver(issue=1, repo="cmdemo1-workorders", dry_run=True, **kw):
     """Create a standard test Driver; dry_run is explicit so callers can opt out."""
     return L.Driver(repo, issue, dry_run=dry_run, **kw)
+
+def item_state(**kw):
+    """ObjectMother for one item's box state: the state dict that is the second element of the [(key, state)] lists the Concurrency tests in test_item_loop.py pass to L.busy_gpus / L.repo_wip / L.wip_counting (and, bare, to L.wip_counting in test_held_item_in_active_stage_does_not_count). Accepts any state key (repo, gpu, stage, pid, resume_stage, status, issue, ...) and returns dict(kw)."""
+    return dict(kw)
 
 HDR = '{"type": "session", "id": "s1"}'                                  # Pi session records (one JSON object per line)
 USER = '{"type": "message", "message": {"role": "user", "content": "do it"}}'
