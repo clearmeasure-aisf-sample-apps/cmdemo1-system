@@ -114,7 +114,7 @@ jobs:
 
       - name: Sign in to Azure (OIDC, image only)
         if: steps.order.outputs.release == 'true' && fromJSON(steps.cfg.outputs.json).artifact.kind == 'image'
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID_ACR_PUSH }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
