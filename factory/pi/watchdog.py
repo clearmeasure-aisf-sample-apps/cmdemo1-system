@@ -53,6 +53,7 @@ reported in the log and in run_checks' result, and GPU selection routes to the h
 item_loop imports watchdog only lazily (inside watchdog_exit), so importing item_loop here cannot be circular.
 """
 import argparse, contextlib, datetime as dt, json, os, re, subprocess, sys, tempfile, time
+from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import gpu as G
@@ -463,11 +464,20 @@ ENH_FLOOR = 3         # at least this many open enhancement issues across the re
 ENH_MAX_PER_RUN = 6   # never more issue creates than this in one run
 PROJECT_NUMBER = 679  # organization project 679 (L.PROJECT is its node id)
 
-# The curated enhancement pool: (repo, title, files, body). Every files entry is a real file in the repo, and every
-# body already carries a substantive refactoring research section (item_loop.research_ok), so a filed enhancement
-# never regresses to placeholder research.
+@dataclass
+class Enhancement:
+    """One curated enhancement pool entry: the repo to file it in, its title, the real repo files it names and its
+    body (which already carries a substantive refactoring research section, item_loop.research_ok)."""
+    repo: str
+    title: str
+    files: list
+    body: str
+
+# The curated enhancement pool: Enhancement(repo, title, files, body). Every files entry is a real file in the repo,
+# and every body already carries a substantive refactoring research section (item_loop.research_ok), so a filed
+# enhancement never regresses to placeholder research.
 ENHANCEMENTS = [
-    ("cmdemo1-system", "Extract the timeout group-kill into one helper in runner.py", ["factory/pi/runner.py"],
+    Enhancement("cmdemo1-system", "Extract the timeout group-kill into one helper in runner.py", ["factory/pi/runner.py"],
      "The driver, run-task and everything else that runs a local command goes through runner.py's run_cmd, and the\n"
      "timeout path (SIGTERM, then SIGKILL to the whole process group, then re-reading whatever is still on the pipe)\n"
      "is written inline inside run_cmd's except block. This item pulls that sequence into one small helper so run_cmd\n"
@@ -484,7 +494,7 @@ ENHANCEMENTS = [
      "  124 mapping and the driver's RuntimeError stay with the callers, as the module docstring requires.\n"
      "- Only factory/pi/runner.py is touched; the existing timeout tests keep passing because the public contract\n"
      "  (exception type, output) does not move.\n"),
-    ("cmdemo1-system", "One helper for the REST list JSON parses in item_loop.py", ["factory/pi/item_loop.py"],
+    Enhancement("cmdemo1-system", "One helper for the REST list JSON parses in item_loop.py", ["factory/pi/item_loop.py"],
      "item_loop.py parses the same shape of GitHub CLI response in several places: a return-code check, then\n"
      "`json.loads(r.stdout or \"[]\")` in its own try/except. This item collects that into one small helper so a bad\n"
      "response is handled the same way everywhere the driver reads a list.\n\n"
@@ -500,7 +510,7 @@ ENHANCEMENTS = [
      "  each and moves the ValueError handling to one place.\n"
      "- Only factory/pi/item_loop.py is touched; what each call site receives does not change, so the driver's tests\n"
      "  keep passing unchanged.\n"),
-    ("cmdemo1-system", "Split step 1 of operating-instructions.md into per-wake-type sections",
+    Enhancement("cmdemo1-system", "Split step 1 of operating-instructions.md into per-wake-type sections",
      ["factory/operating-instructions.md"],
      "The factory bot reads factory/operating-instructions.md on every wake, and step 1 (decide cheaply, end early)\n"
      "is one long numbered list in which the per-wake-type rules (issue-assigned, pr-merged backstop, CI nudge, Pi\n"
@@ -516,7 +526,7 @@ ENHANCEMENTS = [
      "- Nothing executable changes: the file is instructions, so the refactor is pure layout -- the same rules and the\n"
      "  same order, one section per wake type.\n"
      "- Only factory/operating-instructions.md is touched.\n"),
-    ("cmdemo1-system", "One row per file in the factory/README.md table", ["factory/README.md"],
+    Enhancement("cmdemo1-system", "One row per file in the factory/README.md table", ["factory/README.md"],
      "factory/README.md's table carries one row per top-level file, and the pi/ row is a single paragraph naming\n"
      "every module in the folder. This item gives each pi/ module its own line in that row so a new module gets a new\n"
      "line instead of a longer paragraph.\n\n"
@@ -530,7 +540,7 @@ ENHANCEMENTS = [
      "- The other rows (operating-instructions.md, bootstrap.md) already fit one line each and stay as they are; the\n"
      "  table keeps its two columns, so nothing about how the docs cross-reference the README changes.\n"
      "- Only factory/README.md is touched.\n"),
-    ("cmdemo1-system", "One API helper for the Octopus calls in keep-queued-tasks.ps1", ["scripts/keep-queued-tasks.ps1"],
+    Enhancement("cmdemo1-system", "One API helper for the Octopus calls in keep-queued-tasks.ps1", ["scripts/keep-queued-tasks.ps1"],
      "scripts/keep-queued-tasks.ps1 turns Octopus's superseded-task cancellation off after every apply, and every\n"
      "Invoke-RestMethod in it re-passes the same auth headers. This item wraps the signed-in call in one small helper.\n\n"
      "## Refactoring research\n\n"
@@ -609,19 +619,19 @@ def bot_enhancements_check(repos=REPOS, gh=None, health=None, clock=None, log=No
     if need <= 0:
         return "ok"
     filed = 0
-    for repo, title, files, body in ENHANCEMENTS:
+    for e in ENHANCEMENTS:
         if filed >= need:
             break
-        if repo not in repos or title.lower() in titles:
+        if e.repo not in repos or e.title.lower() in titles:
             continue
         try:
-            n = file_enhancement(repo, title, body, gh, log)
-        except Exception as e:
-            log("watchdog bot-enhancements: %s: file failed for %s: %s" % (repo, title, scrub(str(e))))
+            n = file_enhancement(e.repo, e.title, e.body, gh, log)
+        except Exception as ex:
+            log("watchdog bot-enhancements: %s: file failed for %s: %s" % (e.repo, e.title, scrub(str(ex))))
             continue
         if n is not None:
             filed += 1
-            log("watchdog bot-enhancements: filed %s#%s: %s" % (repo, n, title))
+            log("watchdog bot-enhancements: filed %s#%s: %s" % (e.repo, n, e.title))
     return "filed: %d" % filed
 
 # ---------------------------------------------------------------- check 3: own green, mergeable, unmerged PRs
