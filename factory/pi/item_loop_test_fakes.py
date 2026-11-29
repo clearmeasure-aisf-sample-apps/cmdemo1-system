@@ -81,6 +81,22 @@ def patch_run(fake):
     finally:
         L.subprocess.run, L.run_cmd = old_run, old_run_cmd
 
+def fake_gh(dispatch):
+    """Gh mock: returns a callable `gh(*a, **k)` that records `(list(a), dict(k))` on its `.calls` list and answers
+    from `dispatch`, a dict mapping a tuple of leading positional args (e.g. `('api',)`, `('issue','create')`,
+    `('pr','list')`, `('pr','create')`) to either a `(returncode, stdout)` pair or a string stdout (rc 0).
+    The first dispatch key that is a prefix of the positional args wins; if no key matches, returns rc 0, stdout ''."""
+    calls = []
+    def gh(*a, **k):
+        calls.append((list(a), dict(k)))
+        for key, reply in dispatch.items():
+            if len(key) <= len(a) and tuple(a[:len(key)]) == key:
+                rc, stdout = reply if isinstance(reply, tuple) else (0, reply)
+                return subprocess.CompletedProcess(("gh",) + a, rc, stdout, "")
+        return subprocess.CompletedProcess(("gh",) + a, 0, "", "")
+    gh.calls = calls
+    return gh
+
 def gh_recorder():
     """GhChokepoint's #828 recorder, shared with the process-group tests (#1021): records every (cmd, kwargs) the
     runner is handed, answers rc 0. A `Command` value object is unwrapped to its argv for the CompletedProcess."""
