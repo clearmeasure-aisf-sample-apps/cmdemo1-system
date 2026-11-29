@@ -61,10 +61,12 @@ jobs:
         run: |
           set -euo pipefail
           ACC=$(jq -r '.test.acceptance // "n/a"' <<<"$CFG")
-          echo "acceptance=$([ "$ACC" = "n/a" ] && echo false || echo true)" >> "$GITHUB_OUTPUT"
-          echo "codeql=$(jq -c '.codeql.languages // ["csharp","actions"]' <<<"$CFG")" >> "$GITHUB_OUTPUT"
-          echo "global_json=$(jq -r '.dotnet.globalJson // "global.json"' <<<"$CFG")" >> "$GITHUB_OUTPUT"
-          echo "dotnet_version=$(jq -r '.dotnet.version // ""' <<<"$CFG")" >> "$GITHUB_OUTPUT"
+          {
+            echo "acceptance=$([ "$ACC" = "n/a" ] && echo false || echo true)"
+            echo "codeql=$(jq -c '.codeql.languages // ["csharp","actions"]' <<<"$CFG")"
+            echo "global_json=$(jq -r '.dotnet.globalJson // "global.json"' <<<"$CFG")"
+            echo "dotnet_version=$(jq -r '.dotnet.version // ""' <<<"$CFG")"
+          } >> "$GITHUB_OUTPUT"
 
   build-test:
     name: Build and test

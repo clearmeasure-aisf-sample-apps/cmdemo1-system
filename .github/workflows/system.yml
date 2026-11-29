@@ -29,7 +29,7 @@ on:
       # proven by std-selftest and reaches repositories by tag, not by a system release.
       - ".github/workflows/std-*.yml"
       - ".github/actions/**"
-      - ".github/std-fixture/**"
+      - "std-fixture/**"
   workflow_dispatch:
 
 permissions:

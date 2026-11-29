@@ -8,7 +8,7 @@ inputs:
     description: Folder searched for coverage.cobertura.xml
     default: TestResults
   baseline:
-    description: Path of the baseline JSON ({"lineRate": 0.0-1.0}); empty or "n/a" means report only
+    description: 'Path of the baseline JSON, e.g. {"lineRate": 0.62}; empty or n/a means report only'
     default: ""
 outputs:
   line-rate:

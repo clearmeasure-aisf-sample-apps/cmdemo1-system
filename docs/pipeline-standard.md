@@ -8,7 +8,7 @@ same gates. A repository supplies parameters only (`pipeline.json`); the gates l
 | CI gates G1-G9, one required check `<job> / Pipeline result` | `.github/workflows/std-ci.yml` |
 | Release gates R1-R5 (OIDC, built once, release-order guard, notes) | `.github/workflows/std-release.yml` |
 | Shared steps | `.github/actions/std-config`, `std-coverage-gate`, `std-secret-scan` |
-| Proof of the standard itself | `.github/workflows/std-selftest.yml` on the fixture in `.github/std-fixture` |
+| Proof of the standard itself | `.github/workflows/std-selftest.yml` on the fixture in `std-fixture` |
 | Deploy steps D1-D11 | `octopus/` (step templates, rolled out per project) |
 | Promotion P1-P7 | `scripts/auto-promote/` |
 
