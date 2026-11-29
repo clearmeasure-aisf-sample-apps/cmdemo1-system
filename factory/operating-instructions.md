@@ -138,6 +138,10 @@ Todo → In Progress → Review → Merged → TDD → UAT → Done.
   at its limit, leave its new items in Todo and take the next Todo item from a repo with room; post one
   `Queued: WIP is full for <repo> (<limit>).` comment on each skipped item once, never again (`<repo>` is the short
   repository name, e.g. `cmdemo1-system`).
+- The driver enforces the same cap before it claims (cmdemo1-system#1295, Jeffrey t109u, 29 Nov 2026): `st_gpu` and
+  `item-loop start` for an item resumed past the GPU wait count the repo's board cards in In Progress + Review (held
+  and handed-off items included), plus the box's live drivers and live pickups, and refuse at or over the cap. A held
+  item still counts while its card sits in In Progress or Review; move it back to Todo to free its slot.
 - No slots are reserved in any repository, `cmdemo1-workorders` included: the local Pi lane is off (Jeffrey, 18 Nov
   2026), so a `local-pi` label or an old Pi-lane comment does not make an item unstartable. The bot works up to 3
   items per repository himself, delegating the coding to Pi on the factory GPUs (section "Pi on the factory GPUs").

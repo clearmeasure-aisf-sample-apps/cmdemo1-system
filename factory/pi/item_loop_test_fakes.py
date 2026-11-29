@@ -15,14 +15,16 @@ PLAN = {"repo": "cmdemo1-workorders", "issue": 1, "branch": "cm-ai-ops-bot/1-x",
 
 @contextlib.contextmanager
 def fake_home():
-    """Create a TemporaryDirectory, set L.HOME to it, yield the path, restore on exit."""
-    old = L.HOME
+    """Create a TemporaryDirectory, set L.HOME to it, yield the path, restore on exit. The live board read of the claim
+    gate (L.board_wip_issues, cmdemo1-system#1295) answers None (read failed) inside the block, so no test reaches the
+    network; a test that wants a board sets L.board_wip_issues itself inside the block."""
+    old, old_board = L.HOME, L.board_wip_issues
     with tempfile.TemporaryDirectory() as td:
-        L.HOME = td
+        L.HOME = td; L.board_wip_issues = lambda repo, gh: None
         try:
             yield td
         finally:
-            L.HOME = old
+            L.HOME, L.board_wip_issues = old, old_board
 
 @contextlib.contextmanager
 def fake_modules(swaps):
