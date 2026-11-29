@@ -1,0 +1,61 @@
+# Pipeline standard drift check (docs/pipeline-standard.md, rollout step 1c). Nightly and on demand, std/drift.sh reads
+# every repository system.json says follows a pipeline standard (pipelineStandard on active deployables and on
+# pipelineRepositories) and checks: the std-ci pin and std-ref match the declared std-vN, pipeline.json declares the
+# coverage, CRAP and Qodana baselines (no gate skipped), no continue-on-error beside the std-ci call, the default
+# branch requires a pull request and "<job> / Pipeline result", and the std-vN tag keeps the integration build cap at
+# 10 minutes or less. Read-only against the repositories (all public, so the workflow token reads them).
+# The result is an issue with label "std-drift": opened or commented while anything drifts, closed on the next clean
+# run. Repair: move the repository onto the standard (rollout plan) or fix the pin/ruleset the issue names.
+name: std-drift
+
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["system.json", "std/**", ".github/workflows/std-drift.yml"]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: std-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    name: Pipeline standard drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6.0.1
+      - name: Check every repository against its declared standard
+        id: check
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT: ${{ runner.temp }}/std-drift.md
+        run: bash std/drift.sh
+      - name: Report drift as an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ steps.check.outcome }}
+          REPORT: ${{ runner.temp }}/std-drift.md
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          touch "$REPORT"
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+          gh label create std-drift --color D93F0B --description "A repository differs from its declared pipeline standard" --force >/dev/null
+          issue=$(gh issue list --label std-drift --state open --json number --jq '.[0].number // empty')
+          if [ "$OUTCOME" = "success" ]; then
+            if [ -n "$issue" ]; then gh issue close "$issue" --comment "No pipeline-standard drift on $(date -u +%F) ($RUN_URL)."; fi
+            exit 0
+          fi
+          intro="The pipeline-standard drift check found repositories that differ from the standard system.json declares for them ($RUN_URL)."
+          repair="Repair: finish that repository's rollout step (docs/pipeline-standard.md) or fix the pin, pipeline.json or ruleset named below. Never loosen the standard to match a repository."
+          body=$(printf '%s\n\n%s\n\n%s\n' "$intro" "$repair" "$(cat "$REPORT")")
+          if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"; else gh issue create --title "Pipeline standard drift" --label std-drift --body "$body"; fi
+          exit 1

@@ -187,3 +187,14 @@ Alternative: a new repo `cmdemo1-pipeline`. It gives a cleaner blast radius and 
 
 ---
 
+
+## Drift check (std-drift)
+
+`.github/workflows/std-drift.yml` runs `std/drift.sh` nightly (06:41 UTC), on demand, and when `system.json` or `std/**` changes on main. For every repository that `system.json` gives a `pipelineStandard` (active deployables and `pipelineRepositories`) it checks, on the default branch:
+
+- **pin**: a workflow calls `cmdemo1-system/.github/workflows/std-ci.yml@<std-vN>` with the declared version, and any `std-ref` matches it
+- **no skipped gate**: `pipeline.json` exists and points at committed coverage, CRAP and Qodana baselines (Qodana may be `n/a` only for `language: none`); no `continue-on-error: true` in a workflow that calls std-ci
+- **ruleset**: the default branch requires a pull request and the `<job> / Pipeline result` check
+- **the standard itself**: `std/<std-vN>.json` keeps `integrationBuild.timeoutMinutes` at 10 or less, the `std-vN` tag exists, and std-ci at that tag sets `timeout-minutes` of 10 or less on the integration build
+
+Findings go to one issue labelled `std-drift` (opened or commented while anything drifts, closed on the next clean run). Until every repository has finished its rollout step, the issue lists the repositories not yet on the standard; that list is the rollout's to-do list. Repair a finding by moving the repository forward, never by loosening the standard.
