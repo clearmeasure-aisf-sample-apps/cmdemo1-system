@@ -27,6 +27,7 @@ import argparse, datetime as dt, fcntl, json, os, re, shlex, subprocess, sys, ti
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import gpu as G
+import store as S
 from scrub import SECRET_RE, scrub, add_secret_source   # the one scrub rule set lives in scrub.py (#838), re-exported here so watchdog, run-task and the tests keep importing it from item_loop
 from runner import run_cmd   # the one runner with a deadline lives in runner.py (#839), re-exported here for the same reason: run-task uses it without importing this driver
 
@@ -1227,11 +1228,10 @@ class Driver:
         self.budgets = HANDOFF_BUDGETS
         self.run_dir = os.path.join(HOME, "factory-runs", f"{repo}-{issue}")
         os.makedirs(os.path.join(self.run_dir, "logs"), exist_ok=True)
-        self.state_p = os.path.join(self.run_dir, "state.json")
-        self.s = json.loads(read_text(self.state_p)) if os.path.exists(self.state_p) else {}
-        self.s.setdefault("repo", repo); self.s.setdefault("issue", self.issue)
-        self.s.setdefault("counts", fresh_counts())
-        if top_session: self.s["top_session"] = top_session
+        self.store = S.RunStore(self.run_dir, repo=repo, issue=self.issue, top_session=top_session,
+                                fresh_counts=fresh_counts)
+        self.state_p = self.store.state_p
+        self.s = self.store.s   # the same dict object RunStore persists; every stage reads and writes through it
         self.full = f"{ORG}/{repo}"; self.last_task = {}
         # The item's work tree as a GitRepo value object (cmdemo1-system#871): the work-tree path is deterministic
         # (worktree_path("wt"), exactly what setup_worktree records into self.s["wt"]), and the _sh seam resolves
@@ -1240,9 +1240,11 @@ class Driver:
 
     # state / log
     def save(self, **kw):
-        self.s.update(kw); self.s["updated"] = iso(); self.s["pid"] = os.getpid()
-        tmp = self.state_p + ".tmp"; write_text(tmp, json.dumps(self.s, indent=1)); os.replace(tmp, self.state_p)
-    def progress(self): self.save(progress_at=iso())
+        # A stage may rebind self.s to a fresh dict (the resume rule: `d.s = apply_resume(d.s)`); the store must
+        # persist whatever self.s now points to, so re-point it before delegating.
+        self.store.s = self.s
+        self.store.save(**kw)
+    def progress(self): self.store.progress()
     def heartbeat(self, minutes=HEARTBEAT_MIN):
         """Short status comment when the item has made no progress for `minutes`; never silent, never spammy."""
         if self.dry or not heartbeat_due(self.s.get("progress_at") or self.s.get("start"), self.s.get("heartbeat_at"), now(), minutes): return
