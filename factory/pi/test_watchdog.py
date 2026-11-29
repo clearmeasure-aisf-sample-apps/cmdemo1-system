@@ -107,6 +107,73 @@ class Comments(unittest.TestCase):
         self.assertIsNone(W._gapper.last(('cmdemo1-workorders', 7)))
         self.assertTrue(any("watchdog comment on cmdemo1-workorders#7 failed: gh: no such issue" in s for s in logs))
 
+class StateLookup(unittest.TestCase):
+    """The shared (repo, int(issue)) index over a raw state list: O(1) lookups for state_for and driver_alive."""
+
+    def test_returns_the_matching_state(self):
+        s = {"repo": "cmdemo1-workorders", "issue": 7, "pid": 123}
+        idx = W.state_lookup([("run", s)])
+        self.assertEqual(idx.get(L.Item("cmdemo1-workorders", 7)), s)
+        self.assertEqual(idx.get(("cmdemo1-workorders", 7)), s)   # a plain tuple works too
+
+    def test_returns_empty_dict_for_a_missing_item(self):
+        idx = W.state_lookup([("run", {"repo": "cmdemo1-workorders", "issue": 7, "pid": 123})])
+        self.assertEqual(idx.get(L.Item("cmdemo1-workorders", 8)), {})
+        self.assertEqual(idx.get(("cmdemo1-dashboard", 7)), {})
+
+    def test_handles_issue_given_as_a_str(self):
+        s = {"repo": "cmdemo1-workorders", "issue": 7, "pid": 123}
+        idx = W.state_lookup([("run", s)])
+        self.assertEqual(idx.get(L.Item("cmdemo1-workorders", "7")), s)   # str issue normalizes to int
+        self.assertEqual(idx.get(("cmdemo1-workorders", "7")), s)
+
+
+class StateForIndex(unittest.TestCase):
+    """Pins the (repo, int(issue)) state index the refactor must keep: state_index builds the raw mapping
+    (values are the state dicts themselves, not copies; first entry wins on duplicates), and state_for
+    accepts an optional prebuilt index=, falling back to building one when it is omitted. These tests may
+    fail until the code task lands."""
+
+    def test_state_index_maps_to_the_state_dicts_themselves(self):
+        s1 = {"repo": "r", "issue": 7, "gpu": "pro5000"}
+        s2 = {"repo": "r", "issue": 8}
+        states = [("run1", s1), ("run2", s2)]
+        idx = W.state_index(states)
+        self.assertEqual(idx, {("r", 7): s1, ("r", 8): s2})
+        self.assertIs(idx[("r", 7)], s1)   # the value is the state dict itself, not a copy
+        self.assertIs(idx[("r", 8)], s2)
+
+    def test_state_index_is_empty_for_none_and_empty_list(self):
+        self.assertEqual(W.state_index(None), {})
+        self.assertEqual(W.state_index([]), {})
+
+    def test_state_index_first_entry_wins_on_duplicates(self):
+        first = {"repo": "r", "issue": 7, "marker": "first"}
+        second = {"repo": "r", "issue": 7, "marker": "second"}
+        idx = W.state_index([("a", first), ("b", second)])
+        self.assertEqual(idx, {("r", 7): first})
+        self.assertIs(idx[("r", 7)], first)   # the FIRST entry's dict wins, matching the old next(...) linear scan
+
+    def test_state_for_with_index_returns_the_same_dict_object(self):
+        s1 = {"repo": "r", "issue": 7, "gpu": "pro5000"}
+        s2 = {"repo": "r", "issue": 8}
+        states = [("run1", s1), ("run2", s2)]
+        idx = W.state_index(states)
+        self.assertIs(W.state_for(states, L.Item("r", 7), index=idx), s1)   # the very same dict object the scan did
+        self.assertEqual(W.state_for(states, L.Item("r", 99), index=idx), {})   # a missing item is {}
+
+    def test_state_for_with_index_accepts_a_str_issue(self):
+        s1 = {"repo": "r", "issue": 7}
+        states = [("run1", s1)]
+        idx = W.state_index(states)
+        self.assertIs(W.state_for(states, L.Item("r", "7"), index=idx), s1)   # str issue matches the int-keyed index
+
+    def test_state_for_without_index_is_backward_compatible(self):
+        s1 = {"repo": "r", "issue": 7, "gpu": "pro5000"}
+        states = [("run1", s1)]
+        self.assertIs(W.state_for(states, L.Item("r", 7)), s1)   # index is optional: the scan still finds the same dict
+
+
 class CommentGapper(unittest.TestCase):
     """The gapper's own API: wait_for_gap and record, with clock and sleep passed as call arguments.
     The clock is a frozen now=[T0] list; sleep appends to a sleeps list and advances now[0] —
