@@ -129,11 +129,11 @@ $inspect = @($done | Where-Object { $_.State -eq 'Failed' } | Sort-Object Comple
 if ($InspectTask) { $inspect = @(Get-TaskDeployment (Invoke-Octopus "/api/$space/tasks/$InspectTask")) + $inspect }
 foreach ($t in $inspect) {
     # Step outcomes of a recent failed tdd deployment (e.g. the rollback drill: Smoke failed, Revert deployable and Verify revert ran).
-    $details = Invoke-Octopus "/api/$space/tasks/$($t.TaskId)/details?verbose=true&tail=0"
+    $details = Invoke-Octopus "/api/$space/tasks/$($t.TaskId)/details?verbose=true"
     $steps = @(Get-ActivityStep -Nodes @($details.ActivityLogs) -Depth 0)
     if ($steps.Count -eq 0) { $steps = @("(no step activity; keys: $(@($details.PSObject.Properties.Name) -join ','); activity logs: $(@($details.ActivityLogs).Count))") }
     $report.Add("- steps of $($t.Project) $($t.Version) ($($t.TaskId), $($t.State)): $($steps -join '; ')")
-    foreach ($line in @(Get-ActivityLine -Nodes @($details.ActivityLogs) -Pattern '^(Smoke passed|Smoke failed|Rollback drill|Putting|Nothing to put back|Nothing was put back|Revert)')) { $report.Add("  - $line") }
+    foreach ($line in @(Get-ActivityLine -Nodes @($details.ActivityLogs) -Pattern '(Smoke passed|Smoke failed|Rollback drill|serves |Putting|Nothing to put back|Nothing was put back|Reverted|not as expected)')) { $report.Add("  - $line") }
 }
 foreach ($t in $executing) { $report.Add("- executing: $($t.Project) $($t.Version) in $($t.Environment) since $($t.Started) (waited $(Get-MinuteSpan $t.Queued $t.Started))") }
 
