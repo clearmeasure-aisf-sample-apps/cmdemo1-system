@@ -241,6 +241,11 @@ Test-Case 'a runbook run to the target blocks' ([bool] (Get-BusyReason @(@{ Kind
 Test-Case 'ui in uat blocks a prod promotion' ([bool] (Get-BusyReason @(@{ Kind = 'deployment'; ProjectId = 'P-ui'; EnvironmentId = 'E-uat' }) 'E-prod' 'E-tdd' 'P-ui')) $true
 Test-Case 'ui in tdd does not block' ([bool] (Get-BusyReason @(@{ Kind = 'deployment'; ProjectId = 'P-ui'; EnvironmentId = 'E-tdd' }) 'E-uat' 'E-tdd' 'P-ui')) $false
 Test-Case 'another project elsewhere does not block' ([bool] (Get-BusyReason @($busyA) 'E-uat' 'E-tdd' 'P-ui')) $false
+$twinBusy = @{ Kind = 'deployment'; ProjectId = 'P-twin'; EnvironmentId = 'E-uat'; Independent = $true }
+Test-Case 'an independent project (digital twin) in the target does not block' ([bool] (Get-BusyReason @($twinBusy) 'E-uat' 'E-tdd' 'P-dash')) $false
+Test-Case 'an independent project is not the blocking item' ($null -eq (Get-BlockingBusyItem @($twinBusy) 'E-uat' 'E-tdd' 'P-dash')) $true
+Test-Case 'an independent project does not make a runbook-only wait' ([bool] (Test-BusyOnlyRunbookToTarget @($twinBusy, @{ Kind = 'runbook'; ProjectId = 'P-other'; EnvironmentId = 'E-uat' }) 'E-uat' 'E-tdd' 'P-dash')) $true
+Test-Case 'a dependent deployment beside an independent one still blocks' ([bool] (Get-BusyReason @($twinBusy, @{ Kind = 'deployment'; ProjectId = 'P-ui'; EnvironmentId = 'E-uat'; Independent = $false }) 'E-uat' 'E-tdd' 'P-dash')) $true
 Test-Case 'nothing active does not block' ([bool] (Get-BusyReason @() 'E-uat' 'E-tdd' 'P-ui')) $false
 # Busy reason names the unfinished Octopus task (#701) so a stall can be diagnosed from the run log.
 Test-Case 'busy reason names task release and state to the target' (

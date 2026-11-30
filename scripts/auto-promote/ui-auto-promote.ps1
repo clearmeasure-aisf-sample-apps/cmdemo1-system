@@ -269,6 +269,12 @@ $RunbookBusyPause = { param([int] $Seconds) Start-Sleep -Seconds $Seconds }
 # When a Queued or Waiting (not Executing) task blocks promotion for this many minutes, open or update one release-held
 # issue naming it (issue #747). Shorter stalls only log "Nothing to do"; the wait itself is never suppressed.
 $QueuedTaskStaleMinutes = 20
+# Octopus projects of the space that run their own instance in each environment and do not share the system's
+# one-task-per-environment queue (Octopus.Task.ConcurrencyTag): an unfinished task of one never blocks a promotion here.
+# The digital twin deploys every release to tdd and uat (and prod), about 7 to 30 minutes each, in parallel with the
+# apps' deployments; counting it as busy kept dashboard out of uat for hours on 2026-11-29. Names after "<slug>-".
+$IndependentProjectNames = @('digitaltwin')
+$script:independentProjectIds = @()
 # When master's head has only pending checks (none failed), wait in the same run and re-read check runs and statuses
 # this often, for at most this long, before holding (issue #697). $MasterPendingPause is replaced by the harness so
 # tests do not really sleep; PollSeconds, TimeoutSeconds, Deadline and GetNow are injectable for the same reason.
@@ -768,11 +774,16 @@ function Get-BusyReason {
     # SignOffRefused: a deployment parked only because Octopus refused this account the Sign-off (#569) does not block.
     param([object[]] $Items, [string] $TargetEnvironmentId, [string] $FirstEnvironmentId, [string] $ProjectId, [string] $Name = $Deployable)
     foreach ($i in @($Items)) {
-        if (Test-BusyItemSignOffRefused $i) { continue }
+        if ((Test-BusyItemSignOffRefused $i) -or (Test-BusyItemIndependent $i)) { continue }
         $detail = Format-BusyItemDetail $i
         if ($i.EnvironmentId -eq $TargetEnvironmentId) { return "a $($i.Kind) of project $($i.ProjectId) to the target environment is not finished$detail" }
         if ($i.Kind -eq 'deployment' -and $i.ProjectId -eq $ProjectId -and $i.EnvironmentId -ne $FirstEnvironmentId) { return "a $Name deployment is not finished in another environment$detail" }
     }
+}
+
+function Test-BusyItemIndependent($Item) {
+    # True when the busy item belongs to a project in $IndependentProjectNames (marked Independent by Get-ActiveBusyItems).
+    [bool] (Get-BusyItemProperty $Item 'Independent')
 }
 
 function Test-BusyItemSignOffRefused($Item) {
@@ -789,7 +800,7 @@ function Test-BusyOnlyRunbookToTarget {
     param([object[]] $Items, [string] $TargetEnvironmentId, [string] $FirstEnvironmentId, [string] $ProjectId)
     $hasRunbook = $false
     foreach ($i in @($Items)) {
-        if (Test-BusyItemSignOffRefused $i) { continue }
+        if ((Test-BusyItemSignOffRefused $i) -or (Test-BusyItemIndependent $i)) { continue }
         if ($i.EnvironmentId -eq $TargetEnvironmentId) {
             if ($i.Kind -eq 'runbook') { $hasRunbook = $true; continue }
             return $false
@@ -1261,7 +1272,7 @@ function Get-BlockingBusyItem {
     # The busy item Get-BusyReason would name first (same skip of refused Sign-offs). $null when nothing blocks.
     param([object[]] $Items, [string] $TargetEnvironmentId, [string] $FirstEnvironmentId, [string] $ProjectId)
     foreach ($i in @($Items)) {
-        if (Test-BusyItemSignOffRefused $i) { continue }
+        if ((Test-BusyItemSignOffRefused $i) -or (Test-BusyItemIndependent $i)) { continue }
         if ($i.EnvironmentId -eq $TargetEnvironmentId) { return $i }
         if ($i.Kind -eq 'deployment' -and $i.ProjectId -eq $ProjectId -and $i.EnvironmentId -ne $FirstEnvironmentId) { return $i }
     }
@@ -2021,10 +2032,10 @@ function Get-ActiveBusyItems {
             if ($d.ReleaseId) {
                 $version = (Invoke-Octopus "/api/$space/releases/$($d.ReleaseId)").Version
             }
-            $items.Add(@{ Kind = 'deployment'; ProjectId = $d.ProjectId; EnvironmentId = $d.EnvironmentId; Deployment = $d; TaskId = $t.Id; State = $state; QueueTime = $queueTime; ReleaseVersion = $version; SignOffRefused = $false })
+            $items.Add(@{ Kind = 'deployment'; ProjectId = $d.ProjectId; EnvironmentId = $d.EnvironmentId; Deployment = $d; TaskId = $t.Id; State = $state; QueueTime = $queueTime; ReleaseVersion = $version; SignOffRefused = $false; Independent = (@($script:independentProjectIds) -contains [string] $d.ProjectId) })
         } elseif ($t.Name -eq 'RunbookRun') {
             $d = Invoke-Octopus "/api/$space/runbookRuns/$($t.Arguments.RunbookRunId)"
-            $items.Add(@{ Kind = 'runbook'; ProjectId = $d.ProjectId; EnvironmentId = $d.EnvironmentId; TaskId = $t.Id; State = $state; QueueTime = $queueTime; SignOffRefused = $false })
+            $items.Add(@{ Kind = 'runbook'; ProjectId = $d.ProjectId; EnvironmentId = $d.EnvironmentId; TaskId = $t.Id; State = $state; QueueTime = $queueTime; SignOffRefused = $false; Independent = (@($script:independentProjectIds) -contains [string] $d.ProjectId) })
         }
     }
     @{ Items = @($items); ActiveTaskIds = @($ids) }
@@ -2216,6 +2227,8 @@ function Submit-SignOff {
 # Environments, project, releases.
 $envs = @(Invoke-Octopus "/api/$space/environments/all" | Sort-Object SortOrder)
 $allProjects = @(Invoke-Octopus "/api/$space/projects/all")
+$independentNames = @($IndependentProjectNames | ForEach-Object { "$slug-$_" })
+$script:independentProjectIds = @($allProjects | Where-Object { $independentNames -contains [string] $_.Name } | ForEach-Object { [string] $_.Id })
 $project = (@($allProjects | Where-Object { $_.Name -eq "$slug-$Deployable" }) | Select-Object -First 1)
 if (-not $project) { throw "project $slug-$Deployable not found" }
 $first = $envs[0]
