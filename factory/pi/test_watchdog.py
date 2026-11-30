@@ -964,9 +964,14 @@ class PiReviewDefault(unittest.TestCase):
         def runner(cmd, **kw):
             prompts.append(open(cmd[cmd.index("--prompt-file") + 1]).read())
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "PASS", "gpu": "ts3"}) + "\n", "")
-        W.pi_review("cmdemo1-workorders", 100, 99, "ts3",
-                    gh=FakeGh(pr_body="the PR body from json\n", issue_body="the issue body from json\n", diff=""),
-                    runner=runner)
+        gh = FakeGh(pr_body="the PR body from json\n", issue_body="the issue body from json\n", diff="")
+        W.pi_review("cmdemo1-workorders", 100, 99, "ts3", gh=gh, runner=runner)
+        # the view calls must ask for `--json body` (not, say, a `-q .body` query)
+        views = [c for c in gh.calls if c[1] == "view"]   # the two `pr view` / `issue view` calls
+        self.assertEqual(len(views), 2)
+        for args in views:
+            self.assertIn("--json", args)
+            self.assertEqual(args[args.index("--json") + 1], "body")
         prompt = prompts[0]
         self.assertIn("the PR body from json", prompt)
         self.assertIn("the issue body from json", prompt)

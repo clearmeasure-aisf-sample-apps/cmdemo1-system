@@ -654,6 +654,7 @@ HOLD_FAIL = "Review: FAIL"
 HOLD_BLOCKER = "Blocker:"
 PASS_MARK = "Review: PASS"
 REVIEW_DIFF_LIMIT = 24000
+BODY_LIMIT = 8000   # the pr/issue body cut applied to both bodies in pi_review
 
 class Comment:
     """A small value object for one journal comment: .body (str) and .at (datetime), plus the module
@@ -726,18 +727,18 @@ def pi_review(repo, pr, issue, gpu, gh=None, runner=None):
     full = f"{L.ORG}/{repo}"
     def _body(r):
         """The `--json body` payload of one pr/issue view: the "body" field (a list-of-one-object or dict
-        shape are both tolerated), or "" on a non-zero exit or any bad/absent body (ValueError, KeyError, a
-        non-dict parse)."""
+        shape are both tolerated), or "" on a non-zero exit or any bad/absent body (a non-JSON parse or a
+        non-dict payload)."""
         if r.returncode != 0: return ""
         try:
             d = json.loads(r.stdout or "{}")
             if isinstance(d, list): d = d[0] if len(d) == 1 else {}
             if not isinstance(d, dict): return ""
             return str(d.get("body") or "")
-        except (ValueError, KeyError):
+        except ValueError:
             return ""
-    pr_body = scrub(_body(gh(["pr", "view", str(pr), "-R", full, "--json", "body"]))[:8000])
-    issue_body = scrub(_body(gh(["issue", "view", str(issue), "-R", full, "--json", "body"]))[:8000]) \
+    pr_body = scrub(_body(gh(["pr", "view", str(pr), "-R", full, "--json", "body"]))[:BODY_LIMIT])
+    issue_body = scrub(_body(gh(["issue", "view", str(issue), "-R", full, "--json", "body"]))[:BODY_LIMIT]) \
         if issue is not None else ""
     full_diff = scrub((gh(["pr", "diff", str(pr), "-R", full]).stdout or ""))
     diff = full_diff[:REVIEW_DIFF_LIMIT]
