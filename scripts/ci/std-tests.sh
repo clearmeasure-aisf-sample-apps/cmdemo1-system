@@ -24,7 +24,8 @@ for t in \
   scripts/test-supersede-queued-deployments.ps1 \
   scripts/test-write-delivery.ps1 \
   scripts/test-deploy-staticwebapp.ps1 \
-  scripts/test-octopus-reads.ps1; do
+  scripts/test-octopus-reads.ps1 \
+  scripts/test-environment-rollback.ps1; do
   echo "== $t"
   pwsh -NoProfile -File "$t"
 done

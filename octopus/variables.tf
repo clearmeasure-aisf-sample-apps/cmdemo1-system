@@ -198,7 +198,7 @@ resource "octopusdeploy_variable" "azure_account" {
 # neither has no such function and stops where it calls it. A step that runs code of an application is never added.
 locals {
   token_steps = merge(
-    { system = [octopusdeploy_process_step.system_apply.action_id] },
+    { system = [octopusdeploy_process_step.system_apply.action_id, octopusdeploy_process_step.system_revert.action_id] },
     {
       for name in keys(local.deployables) : name => concat(
         [octopusdeploy_process_step.pin[name].action_id, octopusdeploy_process_step.revert_pin[name].action_id],

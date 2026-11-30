@@ -56,6 +56,25 @@ resource "octopusdeploy_process_step" "system_sign_off" {
   }
 }
 
+# Pipeline standard D2 (step 13): which release the environment runs before this one changes it, and that release's
+# commit (scripts/environment-rollback.ps1; the commit is the resource group tag "Record applied release" writes).
+resource "octopusdeploy_process_step" "system_restore_point" {
+  process_id     = octopusdeploy_process.system.id
+  name           = "Record restore point"
+  type           = "Octopus.AzurePowerShell"
+  worker_pool_id = local.worker_pool_id
+  container      = local.container
+
+  execution_properties = {
+    "Octopus.Action.Azure.AccountId"     = "#{Azure.Account}"
+    "Octopus.Action.RunOnServer"         = "true"
+    "Octopus.Action.Script.ScriptSource" = "Inline"
+    "Octopus.Action.Script.Syntax"       = "PowerShell"
+    "Octopus.Action.Script.ScriptBody"   = file("${path.module}/../scripts/environment-rollback.ps1")
+    "OctopusUseBundledTooling"           = "False"
+  }
+}
+
 resource "octopusdeploy_process_step" "system_apply" {
   process_id     = octopusdeploy_process.system.id
   name           = "Apply environment"
@@ -103,6 +122,66 @@ resource "octopusdeploy_process_step" "system_verify" {
   }
 }
 
+# Last on success: records this release and its commit as the next deployment's restore point (never fails the
+# deployment; scripts/environment-rollback.ps1).
+resource "octopusdeploy_process_step" "system_record_applied" {
+  process_id     = octopusdeploy_process.system.id
+  name           = "Record applied release"
+  type           = "Octopus.AzurePowerShell"
+  worker_pool_id = local.worker_pool_id
+  container      = local.container
+
+  execution_properties = {
+    "Octopus.Action.Azure.AccountId"     = "#{Azure.Account}"
+    "Octopus.Action.RunOnServer"         = "true"
+    "Octopus.Action.Script.ScriptSource" = "Inline"
+    "Octopus.Action.Script.Syntax"       = "PowerShell"
+    "Octopus.Action.Script.ScriptBody"   = file("${path.module}/../scripts/environment-rollback.ps1")
+    "OctopusUseBundledTooling"           = "False"
+  }
+}
+
+# Pipeline standard D10 (step 13): on failure only, the restore point's commit applied again (its own infra/ and
+# scripts/apply-environment.ps1, from GitHub with the system's token: variables.tf token_steps), then verified. A
+# failure before the restore point (the sign-off) reverts nothing. The failed deployment stays Failed.
+resource "octopusdeploy_process_step" "system_revert" {
+  process_id     = octopusdeploy_process.system.id
+  name           = "Revert environment"
+  type           = "Octopus.AzurePowerShell"
+  condition      = "Failure"
+  worker_pool_id = local.worker_pool_id
+  container      = local.container
+
+  execution_properties = {
+    "Octopus.Action.Azure.AccountId"     = "#{Azure.Account}"
+    "Octopus.Action.RunOnServer"         = "true"
+    "Octopus.Action.Script.ScriptSource" = "Inline"
+    "Octopus.Action.Script.Syntax"       = "PowerShell"
+    "Octopus.Action.Script.ScriptBody"   = join("\n", [local.github_token_functions, file("${path.module}/../scripts/environment-rollback.ps1")])
+    "OctopusUseBundledTooling"           = "False"
+  }
+}
+
+# The kit's decision 0018: a "verify-" step right after the revert. Skips when nothing was reverted, fails when the
+# revert failed, else runs scripts/verify-environment.ps1 (embedded as a script block: it has a param block).
+resource "octopusdeploy_process_step" "system_verify_revert" {
+  process_id     = octopusdeploy_process.system.id
+  name           = "Verify environment revert"
+  type           = "Octopus.AzurePowerShell"
+  condition      = "Failure"
+  worker_pool_id = local.worker_pool_id
+  container      = local.container
+
+  execution_properties = {
+    "Octopus.Action.Azure.AccountId"     = "#{Azure.Account}"
+    "Octopus.Action.RunOnServer"         = "true"
+    "Octopus.Action.Script.ScriptSource" = "Inline"
+    "Octopus.Action.Script.Syntax"       = "PowerShell"
+    "Octopus.Action.Script.ScriptBody"   = join("\n", [file("${path.module}/../scripts/environment-rollback.ps1"), "$rbVerify = {", file("${path.module}/../scripts/verify-environment.ps1"), "}", "& $rbVerify"])
+    "OctopusUseBundledTooling"           = "False"
+  }
+}
+
 # Only where an environment declares employeeMiddleNames in system.json, and only in those environments: the demo data
 # (scripts/set-employee-middle-names.ps1, variable Employee.MiddleNames), after the apply.
 resource "octopusdeploy_process_step" "system_middle_names" {
@@ -129,9 +208,13 @@ resource "octopusdeploy_process_steps_order" "system" {
   process_id = octopusdeploy_process.system.id
   steps = concat(
     [octopusdeploy_process_step.system_sign_off.id],
+    [octopusdeploy_process_step.system_restore_point.id],
     [octopusdeploy_process_step.system_apply.id],
     [for step in octopusdeploy_process_step.system_middle_names : step.id],
     [octopusdeploy_process_step.system_verify.id],
+    [octopusdeploy_process_step.system_record_applied.id],
+    [octopusdeploy_process_step.system_revert.id],
+    [octopusdeploy_process_step.system_verify_revert.id],
   )
 }
 
