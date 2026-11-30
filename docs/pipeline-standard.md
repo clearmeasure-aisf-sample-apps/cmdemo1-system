@@ -204,3 +204,21 @@ Findings go to one issue labelled `std-drift` (opened or commented while anythin
 ## Red build (P1 and R6)
 
 A red build of a commit is a **completed failure** (failure, timed_out, startup_failure, action_required) of a **default-branch** run on that commit, triggered by push or merge queue. A cancelled run is not red, a run of another branch that shares the commit (a branch created at master's head) is not that commit's build, and scheduled or dispatched monitoring runs never count (owner, 2026-11-21). ui-auto-promote flag 1 applies it (#1313); std-release step R6 applies it before a release (std `gates.promotion.redBuild`).
+
+## Versioning (semantic, immutable tags)
+
+Decision, Jeffrey Palermo, Nov 29 2026: tags are immutable.
+
+- A released standard is a git tag `std-vX.Y` on cmdemo1-system plus its file `std/std-vX.Y.json`. Once a tag exists, nothing moves it, and nobody edits its JSON file.
+- **Minor (`std-vX.Y+1`)** is for compatible changes: a new check that existing green repos pass, a tool or action bump, or a threshold that only gets stricter where every pinned repo already meets it. **Major (`std-vX+1.0`)** is for a change a repo must act on: a new required gate, a new baseline file, or a renamed input or check.
+- **Releasing a version:**
+  1. A PR adds `std/std-vX.Y.json` with its `changes` list.
+  2. std-selftest is green on main.
+  3. Tag the merge commit `std-vX.Y`.
+- **Consumers pin exact tags.** `system.json` `pipelineStandard` names the tag for each deployable and pipeline repository. The repo's workflow uses `std-ci.yml@std-vX.Y` with `std-ref: std-vX.Y`. std-ci reads `std/<std-ref>.json`. std-drift reports any repo whose pin differs from system.json.
+- **Rolling forward:** first a system PR changes `pipelineStandard`, then each repo gets a PR that changes its pin. Drift shows the repos that are still behind.
+
+| Tag | Commit | Changes |
+|---|---|---|
+| std-v1 | 1cb4019 | First standard: G1–G12 (Qodana G10, CRAP G5b, 10-minute cap G12) and R1–R5 |
+| std-v1.1 | (merge of this PR) | R6 red-build rule in std-release (#1314); std-ci reads `std/<std-ref>.json`; checkout v7.0.1 and qodana-action v2026.3 (Dependabot) |

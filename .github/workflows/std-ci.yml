@@ -62,9 +62,14 @@ jobs:
         uses: ./.std/.github/actions/std-config
         with: { config: "${{ inputs.config }}" }
       - id: std
+        env:
+          STD_REF: ${{ inputs.std-ref }}
         run: |
           set -euo pipefail
-          F=$(find .std/std -maxdepth 1 -name "std-v*.json" | sort -V | tail -1)
+          # The standard named by the pinned tag (std-vX.Y -> std/std-vX.Y.json); a sha or branch (self-test) reads the
+          # newest file at that ref.
+          F=".std/std/${STD_REF}.json"
+          [ -f "$F" ] || F=$(find .std/std -maxdepth 1 -name "std-v*.json" | sort -V | tail -1)
           echo "Pipeline standard: $F"
           echo "json=$(jq -c . "$F")" >> "$GITHUB_OUTPUT"
       - id: flags
