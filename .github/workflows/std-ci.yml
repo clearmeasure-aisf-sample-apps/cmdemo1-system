@@ -97,7 +97,8 @@ jobs:
           esac
           {
             echo "language=$LANG"
-            echo "dependencies=$(jq -r 'if (.dependencies // {}) | type == "string" then "false" else "true" end' <<<"$CFG")"
+            # G7 is skipped only for powershell (declared n/a above); a dotnet repository always runs it.
+            echo "dependencies=$([ "$LANG" = "powershell" ] && echo false || echo true)"
             echo "acceptance=$([ "$ACC" = "n/a" ] && echo false || echo true)"
             echo "codeql=$(jq -c '.codeql.languages // ["csharp","actions"]' <<<"$CFG")"
             echo "global_json=$(jq -r '.dotnet.globalJson // "global.json"' <<<"$CFG")"
