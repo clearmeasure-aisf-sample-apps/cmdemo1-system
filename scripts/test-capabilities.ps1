@@ -280,7 +280,7 @@ function Get-NoisyDeployment {
             $deployment = Find-LastDeployment $project $e
             if (-not $deployment) { continue }
             $details = Invoke-Octopus "/api/tasks/$($deployment.TaskId)/details?verbose=false"
-            $warned = @($details.ActivityLogs[0].Children | Where-Object { $_.Status -eq 'SuccessWithWarning' })
+            $warned = @(@($details.ActivityLogs) | Where-Object { $_ } | ForEach-Object { if ($_.PSObject.Properties['Children']) { @($_.Children) } } | Where-Object { $_ -and $_.Status -eq 'SuccessWithWarning' })
             $lines = @($deployment.Log -split "`n" | Where-Object { $_ -match '^\S+\s+(Error|Warning)\s+\|' })
             if ($warned.Count -gt 0 -or $lines.Count -gt 0) { "$project $($deployment.Version) in $e" }
         }
