@@ -2,7 +2,7 @@
 # Match Microsoft.Playwright.NUnit 1.61.0 in cmdemo1-workorders (Chromium 1228). Published to GHCR by
 # job publish-test-runner of .github/workflows/system.yml; octopus/main.tf points the Acceptance tests
 # steps at that image (issue #648).
-FROM mcr.microsoft.com/playwright/dotnet:v1.61.0-noble
+FROM mcr.microsoft.com/playwright/dotnet:v1.65.1-noble
 
 USER root
 # The noble tag may already include SDK 10; install only when missing so deploys never need
