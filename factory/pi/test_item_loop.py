@@ -7,7 +7,7 @@ import item_loop as L
 import gpu as G
 import contextlib
 import item_loop_test_fakes as fakes   # #1021: shared fakes (PLAN, fake_home, ...) in item_loop_test_fakes.py
-from item_loop_test_fakes import PLAN, PromptMentions, fake_home, fake_modules, make_driver, scripted_sh, patch_run, HDR, USER, ASSISTANT, GhCall
+from item_loop_test_fakes import PLAN, PromptMentions, fake_home, fake_modules, make_driver, scripted_sh, patch_run, HDR, USER, ASSISTANT, GhCall, item_state
 from test_item_loop_process_group import RunTaskTimeout, SharedTaskTimeout, RunCmdGroupKill, DriverShGroupKill, VerifyEvidenceRunCmd, GpuGate, SharedRunCmd   # #1021: the process-group kill family moved out; re-exported so the CI command that names this file still runs them
 from test_scrub import ScrubEnvValues, Scrubbing, SharedScrubModule, ScrubRuleGaps   # #1022: the scrub rule tests moved out; re-exported the same way
 from test_refactoring_research import RefactoringResearch, ResearchInnerH2, ResearchBodyInnerH2, ResearchHeadingLine   # #1027: the refactoring-research tests moved out; re-exported the same way
@@ -915,15 +915,21 @@ class TaskRetry(unittest.TestCase):   # bug (b): a failed Pi task must not be ma
             self.assertIn("retry", calls[1].lower())
 
 class Concurrency(unittest.TestCase):
+    def shared_states(self):
+        """The 5-item box state shared by the WIP/GPU-holding tests (ObjectMother via item_state builder)."""
+        return [
+            ("a", item_state(repo="cmdemo1-workorders", gpu="pro5000", stage="ci", pid=1)),
+            ("b", item_state(repo="cmdemo1-workorders", gpu="obs", stage="deploy", pid=2)),        # past merge: frees GPU
+            ("c", item_state(repo="cmdemo1-workorders", gpu="ts3", stage="implement", pid=9)),     # dead driver
+            ("d", item_state(repo="cmdemo1-workorders", gpu="obs", stage="blocked", resume_stage="ci", pid=4)),
+            ("e", item_state(repo="cmdemo1-dashboard", gpu="ts3", stage="review", pid=5))
+        ]
+
     def test_one_active_item_per_gpu_and_wip_three_per_repo(self):
         alive = lambda pid: pid != 9
-        st = [("a", {"repo": "cmdemo1-workorders", "gpu": "pro5000", "stage": "ci", "pid": 1}),
-              ("b", {"repo": "cmdemo1-workorders", "gpu": "obs", "stage": "deploy", "pid": 2}),        # past merge: frees GPU
-              ("c", {"repo": "cmdemo1-workorders", "gpu": "ts3", "stage": "implement", "pid": 9}),     # dead driver
-              ("d", {"repo": "cmdemo1-workorders", "gpu": "obs", "stage": "blocked", "resume_stage": "ci", "pid": 4}),
-              ("e", {"repo": "cmdemo1-dashboard", "gpu": "ts3", "stage": "review", "pid": 5})]
+        st = self.shared_states()
         self.assertEqual(L.busy_gpus(st, None, alive), set())           # review (e) no longer holds its author GPU (cmdemo1-system#877)
-        self.assertEqual(L.busy_gpus(st + [("f", {"gpu": "pro5000", "stage": "ci", "pid": 6})], None, alive), {"pro5000"})
+        self.assertEqual(L.busy_gpus(st + [("f", item_state(gpu="pro5000", stage="ci", pid=6))], None, alive), {"pro5000"})
         self.assertEqual(L.busy_gpus(st, "a", alive), set())
         self.assertEqual(L.repo_wip(st, "cmdemo1-workorders", None, alive), 2)   # a (ci) + d (blocked in review)
         self.assertEqual(L.repo_wip(st, "cmdemo1-dashboard", None, alive), 1)
@@ -931,7 +937,7 @@ class Concurrency(unittest.TestCase):
         self.assertEqual((L.wip_limit("cmdemo1-dashboard"), L.wip_limit("cmdemo1-workorders"), L.wip_limit("cmdemo1-system")), (8, 3, 3))
 
     def test_held_blocked_mid_review_is_not_wip(self):   # cmdemo1-system#1064: a held (status-based) blocked item is not WIP
-        states = [("cmdemo1-system-816", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "status": "held", "pid": 1})]
+        states = [("cmdemo1-system-816", item_state(repo="cmdemo1-system", stage="blocked", resume_stage="review", status="held", pid=1))]
         self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 0)
 
     def test_hold_file_run_dir_is_not_wip(self):   # cmdemo1-system#1064: a HOLD file in the run dir (located from the state key) is not WIP
@@ -939,39 +945,37 @@ class Concurrency(unittest.TestCase):
             run = os.path.join(h, "factory-runs", "cmdemo1-system-921")
             os.makedirs(run, exist_ok=True)
             open(os.path.join(run, "HOLD"), "w").write("handed-off")
-            states = [("cmdemo1-system-921", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "pid": 1})]
+            states = [("cmdemo1-system-921", item_state(repo="cmdemo1-system", stage="blocked", resume_stage="review", pid=1))]
             self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 0)
 
     def test_blocked_not_held_mid_review_still_wip(self):   # cmdemo1-system#1064: a plain blocked-mid-review item is still WIP
-        states = [("cmdemo1-system-7", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "pid": 1})]
+        states = [("cmdemo1-system-7", item_state(repo="cmdemo1-system", stage="blocked", resume_stage="review", pid=1))]
         self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 1)
 
     def test_review_and_merge_items_do_not_hold_their_author_gpu(self):   # cmdemo1-system#877
         alive = lambda pid: True
-        st = [("rev", {"gpu": "ts3", "stage": "review", "pid": 1}),
-              ("mrg", {"gpu": "obs", "stage": "merge", "pid": 2}),
-              ("imp", {"gpu": "pro5000", "stage": "implement", "pid": 3})]
+        st = [
+            ("rev", item_state(gpu="ts3", stage="review", pid=1)),
+            ("mrg", item_state(gpu="obs", stage="merge", pid=2)),
+            ("imp", item_state(gpu="pro5000", stage="implement", pid=3))
+        ]
         self.assertEqual(L.busy_gpus(st, None, alive), set(),
                          "review and merge items must not count toward their recorded (author) GPU")
         # a GPU-holding stage item still holds its GPU
         self.assertEqual(L.busy_gpus(st, None, alive), set(),
                          "pro5000 has 2 slots, only 1 held by implement")
         # fill pro5000's second slot: now busy
-        st2 = st + [("imp2", {"gpu": "pro5000", "stage": "ci", "pid": 4})]
+        st2 = st + [("imp2", item_state(gpu="pro5000", stage="ci", pid=4))]
         self.assertEqual(L.busy_gpus(st2, None, alive), {"pro5000"},
                          "two GPU-holding items on pro5000 (2 slots) make it busy")
         # ts3 becomes busy only when a GPU-holding item is on it, not a review item
-        st3 = st + [("imp3", {"gpu": "ts3", "stage": "pickup", "pid": 5})]
+        st3 = st + [("imp3", item_state(gpu="ts3", stage="pickup", pid=5))]
         self.assertEqual(L.busy_gpus(st3, None, alive), {"ts3"},
                          "a GPU-holding item on ts3 (1 slot) makes it busy even though a review item is also recorded there")
 
     def test_shared_box_state_predicates_on_the_same_state_lists(self):   # the per-item WIP and GPU-holding predicates, pinned to the same expected counts/GPU sets the aggregate helpers assert
         alive = lambda pid: pid != 9
-        st = [("a", {"repo": "cmdemo1-workorders", "gpu": "pro5000", "stage": "ci", "pid": 1}),
-              ("b", {"repo": "cmdemo1-workorders", "gpu": "obs", "stage": "deploy", "pid": 2}),        # past merge: frees GPU
-              ("c", {"repo": "cmdemo1-workorders", "gpu": "ts3", "stage": "implement", "pid": 9}),     # dead driver
-              ("d", {"repo": "cmdemo1-workorders", "gpu": "obs", "stage": "blocked", "resume_stage": "ci", "pid": 4}),
-              ("e", {"repo": "cmdemo1-dashboard", "gpu": "ts3", "stage": "review", "pid": 5})]
+        st = self.shared_states()
         # per-item WIP predicate (is this item a live WIP counter for its repo)
         wip = {k: L.wip_counting(s, alive) for k, s in st}
         self.assertEqual(wip, {"a": True, "b": False, "c": False, "d": True, "e": True})
@@ -985,14 +989,16 @@ class Concurrency(unittest.TestCase):
         self.assertEqual(L.busy_gpus(st, None, alive), set())
         # the review/merge author-GPU list from the other test
         alive2 = lambda pid: True
-        st2 = [("rev", {"gpu": "ts3", "stage": "review", "pid": 1}),
-              ("mrg", {"gpu": "obs", "stage": "merge", "pid": 2}),
-              ("imp", {"gpu": "pro5000", "stage": "implement", "pid": 3})]
+        st2 = [
+            ("rev", item_state(gpu="ts3", stage="review", pid=1)),
+            ("mrg", item_state(gpu="obs", stage="merge", pid=2)),
+            ("imp", item_state(gpu="pro5000", stage="implement", pid=3))
+        ]
         holding2 = {k: (s.get("gpu") and s.get("stage") in L.GPU_HOLDING_STAGES and alive2(s.get("pid"))) for k, s in st2}
         self.assertEqual(holding2, {"rev": False, "mrg": False, "imp": True})   # only imp holds its GPU
         self.assertEqual(L.busy_gpus(st2, None, alive2), set())   # imp holds pro5000 1<2 -> not busy
         # fill pro5000's second slot: now busy, matching the other test
-        st2b = st2 + [("imp2", {"gpu": "pro5000", "stage": "ci", "pid": 4})]
+        st2b = st2 + [("imp2", item_state(gpu="pro5000", stage="ci", pid=4))]
         self.assertEqual(L.busy_gpus(st2b, None, alive2), {"pro5000"})
 
     def test_intake_stops_while_red_except_fix_forward(self):
@@ -1044,17 +1050,17 @@ class Concurrency(unittest.TestCase):
         self.assertFalse(L.env_red(e2, "system"))
 
     def test_blocked_at_pickup_is_not_wip(self):
-        self.assertEqual(L.repo_wip([("x", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "pickup", "pid": 1})], "cmdemo1-system"), 0)
-        self.assertEqual(L.repo_wip([("y", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "pid": 1})], "cmdemo1-system"), 1)
+        self.assertEqual(L.repo_wip([("x", item_state(repo="cmdemo1-system", stage="blocked", resume_stage="pickup", pid=1))], "cmdemo1-system"), 0)
+        self.assertEqual(L.repo_wip([("y", item_state(repo="cmdemo1-system", stage="blocked", resume_stage="review", pid=1))], "cmdemo1-system"), 1)
 
     def test_held_item_in_active_stage_does_not_count(self):
         alive = lambda pid: True
-        st = {"repo": "cmdemo1-workorders", "issue": 42, "stage": "implement", "pid": 1}
+        st = item_state(repo="cmdemo1-workorders", issue=42, stage="implement", pid=1)
         self.assertTrue(L.wip_counting(st, alive, held=lambda r, i: None))     # not held -> counts as WIP
         self.assertFalse(L.wip_counting(st, alive, held=lambda r, i: "held"))  # a held item in an active stage does not count
 
     def test_held_blocked_mid_review_is_not_wip(self):   # cmdemo1-system#1064: a status-based held item is excluded from WIP
-        states = [("cmdemo1-system-816", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "status": "held", "pid": 1})]
+        states = [("cmdemo1-system-816", item_state(repo="cmdemo1-system", stage="blocked", resume_stage="review", status="held", pid=1))]
         self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 0)
 
     def test_hold_file_run_dir_is_not_wip(self):   # cmdemo1-system#1064: a HOLD file in the run dir (located from the state key) excludes the item
@@ -1062,11 +1068,11 @@ class Concurrency(unittest.TestCase):
             d = os.path.join(h, "factory-runs", "cmdemo1-system-921")
             os.makedirs(d, exist_ok=True)
             open(os.path.join(d, "HOLD"), "w").write("handed-off: FactoryBot1")
-            states = [("cmdemo1-system-921", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "pid": 1})]
+            states = [("cmdemo1-system-921", item_state(repo="cmdemo1-system", stage="blocked", resume_stage="review", pid=1))]
             self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 0)
 
     def test_blocked_not_held_mid_review_still_wip(self):   # cmdemo1-system#1064: a blocked-mid-review item with no held marker still counts
-        states = [("cmdemo1-system-7", {"repo": "cmdemo1-system", "stage": "blocked", "resume_stage": "review", "pid": 1})]
+        states = [("cmdemo1-system-7", item_state(repo="cmdemo1-system", stage="blocked", resume_stage="review", pid=1))]
         self.assertEqual(L.repo_wip(states, "cmdemo1-system"), 1)
 
 class Gates(unittest.TestCase):

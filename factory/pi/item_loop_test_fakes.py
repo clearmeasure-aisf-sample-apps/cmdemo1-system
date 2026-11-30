@@ -51,6 +51,10 @@ def make_driver(issue=1, repo="cmdemo1-workorders", dry_run=True, **kw):
     """Create a standard test Driver; dry_run is explicit so callers can opt out."""
     return L.Driver(repo, issue, dry_run=dry_run, **kw)
 
+def item_state(**kw):
+    """ObjectMother for one item's box state: the state dict that is the second element of the [(key, state)] lists the Concurrency tests in test_item_loop.py pass to L.busy_gpus / L.repo_wip / L.wip_counting (and, bare, to L.wip_counting in test_held_item_in_active_stage_does_not_count). Accepts any state key (repo, gpu, stage, pid, resume_stage, status, issue, ...) and returns dict(kw)."""
+    return dict(kw)
+
 HDR = '{"type": "session", "id": "s1"}'                                  # Pi session records (one JSON object per line)
 USER = '{"type": "message", "message": {"role": "user", "content": "do it"}}'
 ASSISTANT = '{"type": "message", "message": {"role": "assistant", "usage": {"input": 1, "output": 1}}}'
