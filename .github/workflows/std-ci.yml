@@ -265,10 +265,12 @@ jobs:
           read -ra P <<<"$PATHS"
           mapfile -t FILES < <(git ls-files -- "${P[@]/%//*.bicep}")
           [ "${#FILES[@]}" -gt 0 ] || { echo "- Bicep: none" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
-          az bicep install >/dev/null
+          az config set bicep.check_version=false --only-show-errors >/dev/null
+          az bicep install --only-show-errors >/dev/null
           for f in "${FILES[@]}"; do
             out=$(az bicep build --file "$f" --stdout 2>&1 >/dev/null) || { echo "$out"; echo "::error file=$f::bicep build failed"; exit 1; }
-            if grep -qi "warning" <<<"$out"; then echo "$out"; echo "::error file=$f::bicep build has warnings"; exit 1; fi
+            # A diagnostic reads "<file>(line,col) : Warning <rule>: ..."; the CLI's own notices do not fail the gate.
+            if grep -E '\) : (Warning|Error) ' <<<"$out"; then echo "::error file=$f::bicep build has warnings"; exit 1; fi
           done
           echo "- Bicep: ${#FILES[@]} file(s) built" >> "$GITHUB_STEP_SUMMARY"
 
