@@ -181,7 +181,7 @@ jobs:
           $run = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           ./scripts/auto-promote/ui-auto-promote.ps1 -Deployable system -StatePath "$env:RUNNER_TEMP/ui-auto-promote.json" -RunUrl $run -DryRun:($env:DRY_RUN -eq 'true')
 
-      # The digital twin (pipeline standard step 10): tdd -> uat only while prod is paused (settings PausedEnvironments).
+      # The digital twin (pipeline standard step 10): tdd -> uat -> prod (settings PausedEnvironments can pause an environment).
       - name: Promote or hold digitaltwin
         if: ${{ !cancelled() && steps.rules.outcome == 'success' && steps.login.outcome == 'success' && steps.fetch.outcome == 'success' && (env.DEPLOYABLE == 'all' || env.DEPLOYABLE == 'digitaltwin') }}
         shell: pwsh

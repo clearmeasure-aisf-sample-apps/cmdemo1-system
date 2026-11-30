@@ -1595,9 +1595,9 @@ Test-Case 'held before title unchanged when flags are not no-commit' (Get-HeldIs
 # --- Per-deployable settings (ui; dashboard and system 2026-11-10 #560; fworker and aisf excluded) ---
 Test-Case 'settings: covered deployables' @($DeployableSettings.Keys | Sort-Object) @('dashboard', 'digitaltwin', 'system', 'ui')
 Test-Case 'settings: promote order' $PromoteOrder @('ui', 'dashboard', 'system', 'digitaltwin')
-# The twin (pipeline standard step 10): its own repository, and prod paused while its database is full (twin #96).
+# The twin (pipeline standard step 10): its own repository; prod no longer paused (its database has room, twin #96).
 Test-Case 'settings: digitaltwin repository' $DeployableSettings.digitaltwin.Repository 'cmdemo1-digitaltwin'
-Test-Case 'settings: digitaltwin prod paused' @($DeployableSettings.digitaltwin.PausedEnvironments) @('prod')
+Test-Case 'settings: digitaltwin nothing paused' @($DeployableSettings.digitaltwin.PausedEnvironments) @()
 $pe = @(@{ Name = 'tdd' }, @{ Name = 'uat' }, @{ Name = 'prod' })
 Test-Case 'paused: none keeps every environment' @(Get-PromotableEnvironments -Environments $pe -Paused @() | ForEach-Object { $_.Name }) @('tdd', 'uat', 'prod')
 Test-Case 'paused: prod stops before prod' @(Get-PromotableEnvironments -Environments $pe -Paused @('prod') | ForEach-Object { $_.Name }) @('tdd', 'uat')
