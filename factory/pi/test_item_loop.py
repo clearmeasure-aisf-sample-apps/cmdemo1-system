@@ -91,7 +91,9 @@ class PiRunValue(unittest.TestCase):   # cmdemo1-system#894: PiRun distinguishes
         e = L.PiRun(result="exit 3", gpu="obs", rc=3)
         self.assertFalse(e.ok); self.assertFalse(e.timed_out); self.assertFalse(e.not_started)
 
-class Rules(unittest.TestCase):
+class ClassifyFailure(unittest.TestCase):
+    """Pins item_loop.classify_failure."""
+
     def test_infra_vs_code(self):
         self.assertEqual(L.classify_failure("curl: (6) Could not resolve host: api.nuget.org"), "infra")
         self.assertEqual(L.classify_failure("Error response from daemon: toomanyrequests"), "infra")
@@ -99,11 +101,17 @@ class Rules(unittest.TestCase):
         self.assertEqual(L.classify_failure("Failed AcceptanceTests.Login test\nCould not resolve host"), "code")
         self.assertEqual(L.classify_failure("something odd"), "code")
 
+class TrimLog(unittest.TestCase):
+    """Pins item_loop.trim_log."""
+
     def test_trim_log_scrubs_and_keeps_errors(self):
         tok = "ghp_" + "a" * 30
         text = "\n".join(["noise"] * 500 + [f"token {tok}", "src/A.cs(1,1): error CS0103: x", "done"])
         out = L.trim_log(text)
         self.assertNotIn(tok, out); self.assertIn("error CS0103", out); self.assertLessEqual(len(out), 12000)
+
+class ChecksState(unittest.TestCase):
+    """Pins item_loop.checks_state."""
 
     def test_checks_state(self):
         req = ["Build result", "secret-scan"]
@@ -117,6 +125,9 @@ class Rules(unittest.TestCase):
         # a rerun that passed wins over the earlier failed attempt of the same check
         self.assertEqual(L.checks_state([{"name": "env-checks", "bucket": "pass"}, {"name": "env-checks", "bucket": "fail"}], ["env-checks"]), "GREEN")
 
+class ValidatePlan(unittest.TestCase):
+    """Pins item_loop.validate_plan."""
+
     def test_validate_plan(self):
         self.assertEqual(L.validate_plan(PLAN), [])
         bad = dict(PLAN, branch="feature/x", tasks=[{"name": "t", "prompt": "then git push origin"}])
@@ -126,9 +137,15 @@ class Rules(unittest.TestCase):
         self.assertTrue(L.validate_plan(dict(PLAN, issue=1918)))
         self.assertTrue(L.validate_plan(dict(PLAN, pr_title="token=abc123")))
 
+class DocsOnly(unittest.TestCase):
+    """Pins item_loop.docs_only."""
+
     def test_docs_only(self):
         self.assertTrue(L.docs_only(["README.md", "docs/a.png"]))
         self.assertFalse(L.docs_only(["README.md", "src/A.cs"])); self.assertFalse(L.docs_only([]))
+
+class DeployMoves(unittest.TestCase):
+    """Pins item_loop.deploy_moves."""
 
     def test_deploy_moves_never_skip_or_go_back(self):
         self.assertEqual(L.deploy_moves("Merged", {"tdd": True}), ["TDD"])
@@ -136,6 +153,9 @@ class Rules(unittest.TestCase):
         self.assertEqual(L.deploy_moves("UAT", {"tdd": True, "uat": True}), [])
         self.assertEqual(L.deploy_moves("TDD", {"prod": True}), ["UAT", "Done"])
         self.assertEqual(L.deploy_moves("Merged", {}), [])
+
+class PickupComment(unittest.TestCase):
+    """Pins item_loop.pickup_comment."""
 
     def test_pickup_comment_shape(self):
         c = L.pickup_comment(PLAN, "run1", os.path.join(L.HOME, "factory-runs", "x"))
