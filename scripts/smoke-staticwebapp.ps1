@@ -100,7 +100,10 @@ if (-not $isRevertCheck -and $environmentName -eq 'tdd') {
     if ($drill -is [string]) { $drill = $drill | ConvertFrom-Json -AsHashtable }
     elseif ($drill) { $drill = $drill | ConvertTo-Json -Depth 5 | ConvertFrom-Json -AsHashtable }
     if ($drill -and $drill.ContainsKey('smokeFail') -and [string] $drill.smokeFail.deployable -eq $name) {
-        $until = [DateTimeOffset]::Parse([string] $drill.smokeFail.until, [Globalization.CultureInfo]::InvariantCulture)
+        # ConvertFrom-Json turns an ISO 8601 string into a local DateTime; read it as the instant it names.
+        $rawUntil = $drill.smokeFail.until
+        $until = if ($rawUntil -is [datetime]) { [DateTimeOffset] $rawUntil.ToUniversalTime() }
+        else { [DateTimeOffset]::Parse([string] $rawUntil, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal) }
         if ($until -gt [DateTimeOffset]::UtcNow) {
             Fail-Step "Rollback drill (environments/tdd/drill.json, until $($until.ToString('u'))): smoke fails on purpose so the rollback runs. $([string] $drill.smokeFail.reason)"
         }

@@ -66,23 +66,43 @@ Test-Case 'order: Verify deployable, Smoke ... Revert deployable, Verify revert,
     ([object[]]@($true, $true, $true, $true, $true))
 
 # Nothing to put back: both scripts pass and set Reverted False, before any token or HTTP call.
-function Invoke-Step([string] $Script, [hashtable] $Parameters) {
+function Invoke-Step([string] $Script, [hashtable] $Parameters, [string] $Drill = '') {
     $harness = @'
-param($ScriptPath, $ParametersJson)
+param($ScriptPath, $ParametersJson, $DrillJson)
 $global:OctopusParameters = $ParametersJson | ConvertFrom-Json -AsHashtable
+$global:TestDrillJson = $DrillJson
 $global:Set = @{}
 function Set-OctopusVariable($name, $value) { $global:Set[$name] = $value; Write-Host "SET $name=$value" }
 function Write-Highlight($m) { Write-Host $m }
 function Get-SystemGitHubToken { Write-Host 'TOKEN-REQUESTED'; throw 'no token in tests' }
-function Invoke-RestMethod { Write-Host 'HTTP-CALLED'; throw 'no network in tests' }
-function Invoke-WebRequest { Write-Host 'HTTP-CALLED'; throw 'no network in tests' }
+if ($DrillJson) {
+    # A healthy site serving the release, and environments/tdd/drill.json as GitHub's raw content answers it.
+    function az { '{"outputs":{"deployables":{"value":[{"name":"dashboard","url":"https://site.test"}]}}}' }
+    function Invoke-RestMethod { $global:TestDrillJson }
+    function Invoke-WebRequest($Uri) {
+        $body = switch -Wildcard ($Uri) {
+            '*/version.json' { '{"version":"' + $global:OctopusParameters['Octopus.Release.Number'] + '"}' }
+            '*/build-facts.json' { '{"commit":"abc"}' }
+            '*/topology.json' { '{"generated":"now"}' }
+            default { '<html></html>' }
+        }
+        [pscustomobject] @{ StatusCode = 200; Content = $body }
+    }
+}
+else {
+    function Invoke-RestMethod { Write-Host 'HTTP-CALLED'; throw 'no network in tests' }
+    function Invoke-WebRequest { Write-Host 'HTTP-CALLED'; throw 'no network in tests' }
+}
+# exit inside a dot-sourced script ends only that script; pass its exit code on as the harness's.
+$global:LASTEXITCODE = 0
 . $ScriptPath
+exit $LASTEXITCODE
 '@
     $file = Join-Path ([IO.Path]::GetTempPath()) "static-revert-harness-$PID.ps1"
     Set-Content -LiteralPath $file -Value $harness
     # The child's exit code is the result under test, not an error.
     $PSNativeCommandUseErrorActionPreference = $false
-    $out = & pwsh -NoProfile -File $file -ScriptPath (Join-Path $root "scripts/$Script") -ParametersJson ($Parameters | ConvertTo-Json -Compress) 2>&1 | Out-String
+    $out = & pwsh -NoProfile -File $file -ScriptPath (Join-Path $root "scripts/$Script") -ParametersJson ($Parameters | ConvertTo-Json -Compress) -DrillJson $Drill 2>&1 | Out-String
     $code = $LASTEXITCODE
     Remove-Item -LiteralPath $file -Force
     return @{ Code = $code; Out = $out }
@@ -100,6 +120,24 @@ Test-Case 'revert with a previous version asks for the token (read-only) and fai
 $r = Invoke-Step 'smoke-staticwebapp.ps1' ($base + @{ 'Octopus.Step.Name' = 'Verify revert'; 'Octopus.Action[Revert deployable].Output.Reverted' = 'False' })
 Test-Case 'Verify revert with nothing reverted passes without HTTP' `
     ([object[]]@($r.Code, ($r.Out -match 'HTTP-CALLED'))) ([object[]]@(0, $false))
+
+# Rollback drill: environments/tdd/drill.json fails Smoke on tdd until its "until" (an instant, whatever the worker's
+# time zone), and never in another environment or after it expires.
+$smoke = $base + @{ 'Octopus.Step.Name' = 'Smoke'; 'Octopus.Release.Number' = '1.0.9'; 'System.Slug' = 'cmdemo1'; 'Azure.ResourceGroup' = 'rg' }
+function New-Drill([DateTimeOffset] $Until) { '{"smokeFail":{"deployable":"dashboard","until":"' + $Until.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ') + '","reason":"drill"}}' }
+$soon = New-Drill ([DateTimeOffset]::UtcNow.AddMinutes(20))
+$past = New-Drill ([DateTimeOffset]::UtcNow.AddMinutes(-20))
+foreach ($zone in 'UTC', 'America/Los_Angeles', 'Asia/Tokyo') {
+    $env:TZ = $zone
+    $r = Invoke-Step 'smoke-staticwebapp.ps1' $smoke $soon
+    Test-Case "drill in 20 minutes fails Smoke on tdd (worker in $zone)" ([object[]]@(($r.Code -ne 0), ($r.Out -match 'Rollback drill'))) ([object[]]@($true, $true))
+    $r = Invoke-Step 'smoke-staticwebapp.ps1' $smoke $past
+    Test-Case "drill that expired 20 minutes ago passes Smoke (worker in $zone)" ([object[]]@($r.Code, ($r.Out -match 'expired'))) ([object[]]@(0, $true))
+}
+Remove-Item Env:TZ
+$uat = $smoke.Clone(); $uat['Octopus.Environment.Name'] = 'uat'
+$r = Invoke-Step 'smoke-staticwebapp.ps1' $uat $soon
+Test-Case 'drill never fails Smoke in uat' $r.Code 0
 
 $revertScript = Get-Content -LiteralPath (Join-Path $root 'scripts/revert-staticwebapp.ps1') -Raw
 Test-Case 'revert asks only for contents:read and actions:read' `
