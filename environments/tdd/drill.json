@@ -1,0 +1,8 @@
+{
+  "$comment": "Rollback drill (pipeline standard rollout step 6, scripts/smoke-staticwebapp.ps1): until 'until', step Smoke of the deployable below fails on purpose in tdd only, so Revert deployable puts the previous version back. Expires by itself; removed after the drill.",
+  "smokeFail": {
+    "deployable": "dashboard",
+    "until": "2026-11-30T07:34:29Z",
+    "reason": "Prove the static-site rollback on tdd before it applies to uat and prod (Jeffrey Palermo, Nov 29 2026)."
+  }
+}
