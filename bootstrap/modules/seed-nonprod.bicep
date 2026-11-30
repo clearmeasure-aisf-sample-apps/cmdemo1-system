@@ -19,6 +19,9 @@ param capabilitiesSubject string
 @description('False for a system that needs no container registry: the registry, the acr-push identity and every ACR role and role assignment are left out, and the outputs registry and acrPush are {}.')
 param containerRegistry bool
 param acrPushSubjects array
+
+@description('Named release subjects of the acr-push identity, credential name suffix to OIDC subject: each becomes federated credential github-release-<name> (pipeline standard step 9: {"twin": "<cmdemo1-digitaltwin subject>"}). Unlike acrPushSubjects, whose credentials are numbered by position, a name stays put when the list changes.')
+param acrPushNamedSubjects object = {}
 param deploySubjects array
 param appEnvironments array
 
@@ -228,6 +231,20 @@ resource acrPushCredentials 'Microsoft.ManagedIdentity/userAssignedIdentities/fe
       subject: subject
       audiences: [audience]
     }
+  }
+]
+
+@batchSize(1)
+resource acrPushNamedCredentials 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = [
+  for item in items(acrPushNamedSubjects): if (containerRegistry) {
+    parent: acrPush
+    name: 'github-release-${item.key}'
+    properties: {
+      issuer: githubIssuer
+      subject: item.value
+      audiences: [audience]
+    }
+    dependsOn: [acrPushCredentials]
   }
 ]
 

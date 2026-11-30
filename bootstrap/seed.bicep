@@ -37,6 +37,9 @@ param appRepositories array
 @description('OIDC subject prefix per repository, as GitHub reports it once the repository exists (sub_claim_prefix of actions/oidc/customization/sub). Repositories created after 2026-07-15 use immutable subjects, repo:<org>@<org-id>/<repo>@<repo-id>; a repository without an entry yet uses repo:<org>/<repo>. new-system-repository.ps1 and new-app-repository.ps1 fill it in before their first push.')
 param githubSubjectPrefixes object = {}
 
+@description('App repositories that push images under a named credential of the acr-push identity (credential name suffix to repository name): github-release-<name>, subject <prefix of the repository>:environment:release. Pipeline standard step 9: {"twin": "cmdemo1-digitaltwin"}.')
+param acrPushNamedRepositories object = {}
+
 @description('Octopus server URL without a trailing slash; it is the OIDC issuer of the Octopus Azure accounts.')
 param octopusUrl string
 
@@ -190,6 +193,7 @@ module nonprod 'modules/seed-nonprod.bicep' = {
     capabilitiesSubject: '${githubSubjectPrefixes[?systemRepository] ?? 'repo:${githubOrg}/${systemRepository}'}:environment:capabilities'
     containerRegistry: hasRegistry
     acrPushSubjects: [for repository in appRepositories: '${githubSubjectPrefixes[?repository] ?? 'repo:${githubOrg}/${repository}'}:environment:release']
+    acrPushNamedSubjects: toObject(items(acrPushNamedRepositories), item => item.key, item => '${githubSubjectPrefixes[?item.value] ?? 'repo:${githubOrg}/${item.value}'}:environment:release')
     deploySubjects: flatten(map(nonprodEnvironments, e => map(octopusProjectSlugs, p => 'space:${octopusSpaceSlug}:project:${p}:environment:${e.name}')))
     appEnvironments: map(nonprodEnvironments, e => e.name)
     servedEnvironments: map(environments, e => e.name)
