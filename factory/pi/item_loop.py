@@ -27,6 +27,7 @@ import argparse, datetime as dt, fcntl, json, os, re, shlex, subprocess, sys, ti
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import gpu as G
+import store as S
 from scrub import SECRET_RE, scrub, add_secret_source   # the one scrub rule set lives in scrub.py (#838), re-exported here so watchdog, run-task and the tests keep importing it from item_loop
 from runner import run_cmd   # the one runner with a deadline lives in runner.py (#839), re-exported here for the same reason: run-task uses it without importing this driver
 
@@ -1152,14 +1153,15 @@ class BoxState:
         return bool(s.get("gpu")) and s.get("stage") in GPU_HOLDING_STAGES and self.alive(s.get("pid"))
 
 def all_states():
+    """[(run-dir name, state dict)] for every run dir under _runs_dir() with a readable state.json: a thin loop
+    over store.state_path + RunStore.load (the store owns the state.json shape; the scan owns which dirs to look
+    in)."""
     out = []
     try: names = os.listdir(_runs_dir())
     except FileNotFoundError: return out
     for n in names:
-        sp = os.path.join(_runs_dir(), n, "state.json")
-        try:
-            with open(sp) as f: out.append((n, json.load(f)))
-        except Exception: pass
+        st = S.RunStore.load(S.state_path(os.path.join(_runs_dir(), n)))
+        if st is not None: out.append((n, st))
     return out
 
 class GpuHealthCache:
@@ -1294,22 +1296,20 @@ class Driver:
         self.budgets = HANDOFF_BUDGETS
         self.run_dir = os.path.join(HOME, "factory-runs", f"{repo}-{issue}")
         os.makedirs(os.path.join(self.run_dir, "logs"), exist_ok=True)
-        self.state_p = os.path.join(self.run_dir, "state.json")
-        self.s = json.loads(read_text(self.state_p)) if os.path.exists(self.state_p) else {}
-        self.s.setdefault("repo", repo); self.s.setdefault("issue", self.issue)
-        self.s.setdefault("counts", fresh_counts())
-        if top_session: self.s["top_session"] = top_session
+        self.store = S.RunStore(self.run_dir, repo=repo, issue=self.issue, fresh_counts=fresh_counts,
+                                top_session=top_session)
+        self.state_p = self.store.state_p
+        self.s = self.store.s   # the same dict object RunStore persists; every stage reads and writes through it
         self.full = f"{ORG}/{repo}"; self.last_task = {}
         # The item's work tree as a GitRepo value object (cmdemo1-system#871): the work-tree path is deterministic
         # (worktree_path("wt"), exactly what setup_worktree records into self.s["wt"]), and the _sh seam resolves
         # self.sh at call time, so a test's `d.sh = ...` replacement is honored although this is built once here.
         self.git = GitRepo(self._sh, self.worktree_path("wt"), timeout=TIMEOUTS["git"])
 
-    # state / log
-    def save(self, **kw):
-        self.s.update(kw); self.s["updated"] = iso(); self.s["pid"] = os.getpid()
-        tmp = self.state_p + ".tmp"; write_text(tmp, json.dumps(self.s, indent=1)); os.replace(tmp, self.state_p)
-    def progress(self): self.save(progress_at=iso())
+    # state / log -- the store is the one owner of state.json: a resume rebind goes through store.apply (it re-points
+    # the store's own .s and the caller re-syncs self.s from it), never a re-point of the store at self.s.
+    def save(self, **kw): self.store.save(**kw)
+    def progress(self): self.store.progress()
     def heartbeat(self, minutes=HEARTBEAT_MIN):
         """Short status comment when the item has made no progress for `minutes`; never silent, never spammy."""
         if self.dry or not heartbeat_due(self.s.get("progress_at") or self.s.get("start"), self.s.get("heartbeat_at"), now(), minutes): return
@@ -1372,7 +1372,7 @@ class Driver:
         shown = self._shown(argv)
         r = self._run_logged(argv, use_app=use_app, cwd=cwd, timeout=timeout)
         r = self._retry_rate_limit(r, argv, is_gh=is_gh, use_app=use_app, cwd=cwd, timeout=timeout)
-        if is_gh and "gh_wait" in self.s: self.s.pop("gh_wait"); self.save()
+        if is_gh and "gh_wait" in self.s: self.store.clear("gh_wait"); self.save()
         if check and r.returncode:
             raise RuntimeError(f"failed ({r.returncode}): {shown[:300]}\n{scrub(r.stdout)[-2000:]}")
         return r
@@ -1588,14 +1588,13 @@ class Driver:
             rc = 124
             out += f"\nverify timed out after {self.s['plan'].get('verify_timeout')}s"
         write_text(log, scrub(out))
-        self.s["verify_runs"] = self.s.get("verify_runs", 0) + 1
-        self.s["verify_s"] = self.s.get("verify_s", 0) + time.time() - t0; self.save()
+        self.store.set_many(verify_runs=self.s.get("verify_runs", 0) + 1,
+                            verify_s=self.s.get("verify_s", 0) + time.time() - t0)
         self.log(f"verify {name}: exit {rc} in {time.time() - t0:.0f}s")
         return rc, out
 
     def bump(self, key):
-        self.s["counts"][key] = self.s["counts"].get(key, 0) + 1; self.save()
-        return self.s["counts"][key] <= LIMITS[key]
+        return self.store.bump(key) <= LIMITS[key]
 
     def local_green(self, label):
         for k in range(LIMITS["local_fix"] + 1):
@@ -1758,9 +1757,9 @@ class Driver:
         lock = open(os.path.join(self.run_dir, "driver.lock"), "w")
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError: print("driver already running for this item"); sys.exit(0)
-        self.s.setdefault("run_id", now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6])
-        self.s.setdefault("start", iso()); self.s.setdefault("stage", "gpu")
-        with open(os.path.join(self.run_dir, PLAN_FILE)) as f: self.s["plan"] = json.load(f)
+        self.store.apply(**{k: v for k, v in (("run_id", now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]),
+                                              ("start", iso()), ("stage", "gpu")) if k not in self.s})
+        with open(os.path.join(self.run_dir, PLAN_FILE)) as f: self.store.apply(plan=json.load(f))
         self.save(status="running")
         meta_p = os.path.join(self.run_dir, "run.json")
         meta = json.loads(read_text(meta_p)) if os.path.exists(meta_p) else {"start": self.s["start"]}
@@ -1821,7 +1820,7 @@ class Driver:
                 self.log("blocked PR is clean now; resuming")
                 self.comment("Status: checks are green now (including Qodana and Refactoring rationale); the driver cleared its "
                              "Blocker and is resuming the Review.")
-                self.s = plan.apply(self.s); self.save(); self.progress(); return True
+                self.s = self.store.apply(plan); self.save(); self.progress(); return True
             self.heartbeat(BLOCKED_HEARTBEAT_MIN)
         return False
 
@@ -2071,11 +2070,11 @@ class Driver:
         gate = self.merge_gate(cs)
         if state == CheckState.GREEN and not gate.quality_red():
             if gate.quality_pending():   # hard gate: Qodana and Refactoring rationale must finish green, never skipped
-                since = self.s.setdefault("quality_wait_since", iso()); self.save()
+                since = self.s.get("quality_wait_since") or iso(); self.store.set_many(quality_wait_since=since)
                 if (now() - dt.datetime.fromisoformat(since)).total_seconds() > QUALITY_WAIT_MIN * 60:
                     return self.blocker(f"{', '.join(gate.quality_pending())} did not finish within {QUALITY_WAIT_MIN} minutes.")
                 self.heartbeat(); time.sleep(120); return
-            self.s.pop("quality_wait_since", None)
+            self.store.clear("quality_wait_since")
             return self.save(stage="review")
         if state == CheckState.GREEN: return self.fix_quality(gate.quality_red(), cs)
         if state == CheckState.PENDING: return self.blocker("required checks did not finish within 4 hours.")
@@ -2138,7 +2137,7 @@ class Driver:
         self.save(evidence=[[c["text"], c["evidence_cmd"], last] for c, last, _ in ev])
         verdict = self.review_until_verdict()
         if verdict is None: return   # no verdict at all: review_until_verdict / independent_review already blocked the item
-        self.s["counts"]["review_infra"] = 0; self.save()   # any real verdict, PASS or FAIL: the infra retries start over
+        self.store.set_many(counts={**self.store.counts, "review_infra": 0})   # any real verdict, PASS or FAIL: the infra retries start over
         if verdict.is_fail:
             self._st_review_verdict_fail(verdict)
             return
@@ -2205,7 +2204,7 @@ class Driver:
         leaves); True when the section is (re)written and st_review may continue (sync_pr_research and the journal
         comment stay with the caller, as the source guard test_research_only_fix_path_leaves_journal_activity requires)."""
         if not research_ok(self.research_text(), p["files"]):
-            self.s["counts"]["research"] = 0; self.save(stage="research", refactors_done=True)
+            self.store.set_many(stage="research", refactors_done=True, counts={**self.store.counts, "research": 0})
             self.st_research()
             if self.s.get("stage") == "blocked": return False
             self.save(stage="review")
@@ -2480,8 +2479,8 @@ def cmd_start(a):
     if not intake_open(red, p):
         print("NOTE: intake is stopped while red (" + "; ".join(red) + "); the driver waits in Todo until it is green.")
     d.s.setdefault("top_sessions", [])
-    if a.top_session and a.top_session not in d.s["top_sessions"]: d.s["top_sessions"].append(a.top_session)
-    if a.resume: d.s = apply_resume(d.s)   # Jeffrey answered the Blocker: the one resume rule picks the stage, clears the pause and zeroes the limits (no-op unless the item is paused)
+    if a.top_session: d.store.append_top_session(a.top_session)
+    if a.resume: d.s = d.store.apply(apply_resume(d.s))   # Jeffrey answered the Blocker: the one resume rule picks the stage, clears the pause and zeroes the limits (no-op unless the item is paused)
     why = d.resume_wip_refusal()   # cmdemo1-system#1295: a restart past the GPU wait claims a slot, so it is gated too
     if why: print(f"{a.repo}#{a.issue} not started: {why}. It stays queued; start it again when a slot frees."); sys.exit(0)
     d.save()
@@ -2505,8 +2504,7 @@ def cmd_status(a):
                      | {"alive": alive, "red": sorted(red_load())}))
 
 def cmd_note_wake(a):
-    d = Driver(a.repo, a.issue); d.s.setdefault("top_sessions", [])
-    if a.top_session not in d.s["top_sessions"]: d.s["top_sessions"].append(a.top_session)
+    d = Driver(a.repo, a.issue); d.store.append_top_session(a.top_session)
     d.save(); meta_p = os.path.join(d.run_dir, "run.json")
     if os.path.exists(meta_p):
         with open(meta_p) as f: m = json.load(f)
