@@ -99,6 +99,7 @@
     }
   },
   "changes": [
-    "Language profile powershell for a repository of scripts and infrastructure code (rollout step 13, cmdemo1-system): G1 parses every PowerShell script, builds every Bicep file (warnings fail) and validates every Terraform directory, G2 is PSScriptAnalyzer (Error, Warning) against the repository's per-rule, per-file baseline, which only goes down; coverage, CRAP, dependencies and Qodana must be declared n/a with a reason. The dotnet profile is unchanged."
+    "Language profile powershell for a repository of scripts and infrastructure code (rollout step 13, cmdemo1-system): G1 parses every PowerShell script, builds every Bicep file (warnings fail) and validates every Terraform directory, G2 is PSScriptAnalyzer (Error, Warning) against the repository's per-rule, per-file baseline, which only goes down; coverage, CRAP, dependencies and Qodana must be declared n/a with a reason. The dotnet profile is unchanged.",
+    "std-ref fails closed (std-ci and std-release): only a released tag std-vX or std-vX.Y is checked out, on its own path with persist-credentials false; 'self' (std-selftest, only in cmdemo1-system) uses the caller's own checkout. A branch, sha or pull request ref is never checked out and run (CodeQL actions/cache-poisoning/poisonable-step, alerts 3 to 7)."
   ]
 }

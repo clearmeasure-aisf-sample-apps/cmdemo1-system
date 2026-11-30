@@ -49,7 +49,8 @@ jobs:
       actions: read
     with:
       config: std-fixture/pipeline.json
-      std-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # This commit's standard, from the caller's own checkout (std-ci "self"): no second checkout of a PR ref.
+      std-ref: self
 
   ci-powershell:
     name: std-ci on the PowerShell fixture
@@ -60,7 +61,8 @@ jobs:
       actions: read
     with:
       config: std-fixture-ps/pipeline.json
-      std-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # This commit's standard, from the caller's own checkout (std-ci "self"): no second checkout of a PR ref.
+      std-ref: self
 
   artifact:
     name: The fixture was packaged with its version
