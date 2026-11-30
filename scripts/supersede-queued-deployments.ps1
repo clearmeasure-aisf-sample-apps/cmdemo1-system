@@ -25,7 +25,7 @@
     pwsh -NoProfile -File scripts/supersede-queued-deployments.ps1 -DryRun
 #>
 [CmdletBinding()]
-param([switch] $DryRun, [switch] $LoadOnly)
+param([switch] $DryRun, [switch] $LoadOnly, [string] $InspectTask = '')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -61,6 +61,17 @@ function Get-ActivityStep([object[]] $Nodes, [int] $Depth) {
         $name = [string] $n.Name
         if ($Depth -gt 0 -and $name -match '^Step \d+: ' -and $n.PSObject.Properties['Status']) { "$name=$($n.Status)" }
         if ($Depth -lt 3 -and $n.PSObject.Properties['Children']) { Get-ActivityStep -Nodes @($n.Children) -Depth ($Depth + 1) }
+    }
+}
+
+function Get-ActivityLine([object[]] $Nodes, [string] $Pattern) {
+    # Log lines (first 300 characters) anywhere in the activity tree that match Pattern: what Smoke, Revert deployable and
+    # Verify revert said, e.g. "Smoke passed on <url>: serves dashboard 1.0.2240".
+    foreach ($n in @($Nodes | Where-Object { $null -ne $_ })) {
+        if ($n.PSObject.Properties['LogElements']) {
+            foreach ($e in @($n.LogElements)) { $m = [string] $e.MessageText; if ($m -match $Pattern) { $m.Substring(0, [Math]::Min(300, $m.Length)) } }
+        }
+        if ($n.PSObject.Properties['Children']) { Get-ActivityLine -Nodes @($n.Children) -Pattern $Pattern }
     }
 }
 
@@ -114,12 +125,15 @@ $report.Add("Recent $first deployments (queue wait / run, minutes):")
 foreach ($t in @($done | Sort-Object Completed -Descending | Select-Object -First 15)) {
     $report.Add("- $($t.Project) $($t.Version) $($t.State): waited $(Get-MinuteSpan $t.Queued $t.Started), ran $(Get-MinuteSpan $t.Started $t.Completed)")
 }
-foreach ($t in @($done | Where-Object { $_.State -ne 'Success' } | Sort-Object Completed -Descending | Select-Object -First 3)) {
+$inspect = @($done | Where-Object { $_.State -eq 'Failed' } | Sort-Object Completed -Descending | Select-Object -First 3)
+if ($InspectTask) { $inspect = @(Get-TaskDeployment (Invoke-Octopus "/api/$space/tasks/$InspectTask")) + $inspect }
+foreach ($t in $inspect) {
     # Step outcomes of a recent failed tdd deployment (e.g. the rollback drill: Smoke failed, Revert deployable and Verify revert ran).
     $details = Invoke-Octopus "/api/$space/tasks/$($t.TaskId)/details?verbose=true&tail=0"
     $steps = @(Get-ActivityStep -Nodes @($details.ActivityLogs) -Depth 0)
     if ($steps.Count -eq 0) { $steps = @("(no step activity; keys: $(@($details.PSObject.Properties.Name) -join ','); activity logs: $(@($details.ActivityLogs).Count))") }
     $report.Add("- steps of $($t.Project) $($t.Version) ($($t.TaskId), $($t.State)): $($steps -join '; ')")
+    foreach ($line in @(Get-ActivityLine -Nodes @($details.ActivityLogs) -Pattern '^(Smoke passed|Smoke failed|Rollback drill|Putting|Nothing to put back|Nothing was put back|Revert)')) { $report.Add("  - $line") }
 }
 foreach ($t in $executing) { $report.Add("- executing: $($t.Project) $($t.Version) in $($t.Environment) since $($t.Started) (waited $(Get-MinuteSpan $t.Queued $t.Started))") }
 
