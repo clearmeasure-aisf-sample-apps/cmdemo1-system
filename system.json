@@ -403,7 +403,7 @@
     },
     {
       "repository": "cmdemo1-system",
-      "pipelineStandard": "std-v1.2",
+      "pipelineStandard": "std-v1.3",
       "note": "This repository: the standard's home. Qodana n/a (no .NET/JS code outside std-fixture)."
     }
   ],
