@@ -11,6 +11,10 @@
 # every gate succeeded; a gate may be skipped only when pipeline.json declares it "n/a".
 # Callers pin a tag (@std-v1) and pass the same tag as std-ref, so a change here reaches a repository only on purpose.
 # Caller permissions: contents read, security-events write (CodeQL), actions read.
+# Languages (pipeline.json "language"): dotnet (the gates above), and powershell (std-v1.3) for a repository of
+# scripts and infrastructure code: G1 parses every PowerShell script and builds every Bicep file and Terraform
+# directory, G2 is PSScriptAnalyzer (Error and Warning) as a ratchet against the repository's committed baseline,
+# G3+G4 run the test command as given; G5, G5b, G7 and G10 must be declared "n/a: <reason>" in pipeline.json.
 name: std-ci
 
 on:
@@ -54,6 +58,8 @@ jobs:
       qodana: ${{ steps.flags.outputs.qodana }}
       global_json: ${{ steps.flags.outputs.global_json }}
       dotnet_version: ${{ steps.flags.outputs.dotnet_version }}
+      language: ${{ steps.flags.outputs.language }}
+      dependencies: ${{ steps.flags.outputs.dependencies }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/checkout@v7.0.1
@@ -78,7 +84,20 @@ jobs:
         run: |
           set -euo pipefail
           ACC=$(jq -r '.test.acceptance // "n/a"' <<<"$CFG")
+          LANG=$(jq -r .language <<<"$CFG")
+          case "$LANG" in
+            dotnet) ;;
+            powershell)
+              # No coverage, CRAP, package or Qodana tooling for scripts: the repository says so, with its reason.
+              for k in coverage crap dependencies qodana; do
+                jq -e --arg k "$k" '.[$k] | type == "string" and startswith("n/a")' <<<"$CFG" >/dev/null \
+                  || { echo "::error::language powershell: declare $k as \"n/a: <reason>\" in pipeline.json"; exit 1; }
+              done ;;
+            *) echo "::error::language must be dotnet or powershell (got $LANG)"; exit 1 ;;
+          esac
           {
+            echo "language=$LANG"
+            echo "dependencies=$(jq -r 'if (.dependencies // {}) | type == "string" then "false" else "true" end' <<<"$CFG")"
             echo "acceptance=$([ "$ACC" = "n/a" ] && echo false || echo true)"
             echo "codeql=$(jq -c '.codeql.languages // ["csharp","actions"]' <<<"$CFG")"
             echo "global_json=$(jq -r '.dotnet.globalJson // "global.json"' <<<"$CFG")"
@@ -89,6 +108,7 @@ jobs:
   build-test:
     name: Integration build
     needs: config
+    if: needs.config.outputs.language == 'dotnet'
     runs-on: ubuntu-24.04
     # G12: the integration build takes 10 minutes at most (std gates.integrationBuild.timeoutMinutes). A breach cancels
     # the job, which fails Pipeline result. Never raise it here; make the build faster.
@@ -191,6 +211,124 @@ jobs:
         uses: actions/upload-artifact@v7
         with: { name: "${{ steps.artifact.outputs.name }}", path: "${{ runner.temp }}/release", if-no-files-found: error }
 
+  # The powershell profile (std-v1.3): a repository of scripts and infrastructure code.
+  build-test-powershell:
+    name: Integration build (PowerShell)
+    needs: config
+    if: needs.config.outputs.language == 'powershell'
+    runs-on: ubuntu-24.04
+    # G12, as for dotnet: 10 minutes at most, never raised here.
+    timeout-minutes: 10
+    env:
+      CFG: ${{ needs.config.outputs.json }}
+      STD: ${{ needs.config.outputs.std }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with: { fetch-depth: 0 }
+
+      - name: Read settings
+        id: s
+        run: |
+          set -euo pipefail
+          test "$(jq -r .artifact.kind <<<"$CFG")" = "n/a" \
+            || { echo "::error::language powershell packages no artifact here: set artifact.kind to n/a"; exit 1; }
+          {
+            echo "analyzer_baseline=$(jq -r '.psscriptanalyzer.baselineFile // "psscriptanalyzer-baseline.json"' <<<"$CFG")"
+            echo "analyzer_version=$(jq -r '.gates.format.powershell.psscriptanalyzerVersion' <<<"$STD")"
+            echo "terraform_version=$(jq -r '.terraform.version // ""' <<<"$CFG")"
+            echo "terraform_dirs=$(jq -r '(.terraform.dirs // []) | join(" ")' <<<"$CFG")"
+            # The folders whose scripts and Bicep files the gates read (default: the whole repository).
+            echo "paths=$(jq -r '(.powershell.paths // ["."]) | join(" ")' <<<"$CFG")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: G1 PowerShell scripts parse
+        shell: pwsh
+        env:
+          PATHS: ${{ steps.s.outputs.paths }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bad = 0
+          $files = @(git ls-files -- @($env:PATHS -split ' ' | ForEach-Object { "$_/*.ps1"; "$_/*.psm1"; "$_/*.psd1" }))
+          foreach ($f in $files) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$errors)
+            foreach ($e in $errors) { $bad++; "::error file=$f,line=$($e.Extent.StartLineNumber)::$($e.Message)" }
+          }
+          "- PowerShell: $($files.Count) file(s) parsed, $bad error(s)" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if ($bad) { exit 1 }
+
+      - name: G1 Bicep builds (warnings as errors)
+        env:
+          PATHS: ${{ steps.s.outputs.paths }}
+        run: |
+          set -euo pipefail
+          read -ra P <<<"$PATHS"
+          mapfile -t FILES < <(git ls-files -- "${P[@]/%//*.bicep}")
+          [ "${#FILES[@]}" -gt 0 ] || { echo "- Bicep: none" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          az bicep install >/dev/null
+          for f in "${FILES[@]}"; do
+            out=$(az bicep build --file "$f" --stdout 2>&1 >/dev/null) || { echo "$out"; echo "::error file=$f::bicep build failed"; exit 1; }
+            if grep -qi "warning" <<<"$out"; then echo "$out"; echo "::error file=$f::bicep build has warnings"; exit 1; fi
+          done
+          echo "- Bicep: ${#FILES[@]} file(s) built" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: hashicorp/setup-terraform@v4
+        if: steps.s.outputs.terraform_dirs != ''
+        with:
+          terraform_version: ${{ steps.s.outputs.terraform_version || 'latest' }}
+          terraform_wrapper: false
+      - name: G1 Terraform validates (and G2 terraform fmt)
+        if: steps.s.outputs.terraform_dirs != ''
+        env:
+          DIRS: ${{ steps.s.outputs.terraform_dirs }}
+        run: |
+          set -euo pipefail
+          for d in $DIRS; do
+            terraform -chdir="$d" fmt -check -diff
+            terraform -chdir="$d" init -backend=false -input=false >/dev/null
+            terraform -chdir="$d" validate -no-color
+          done
+          echo "- Terraform: validated $DIRS" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: G2 PSScriptAnalyzer (Error and Warning; no finding above the repository's baseline)
+        shell: pwsh
+        env:
+          PATHS: ${{ steps.s.outputs.paths }}
+          BASELINE: ${{ steps.s.outputs.analyzer_baseline }}
+          ANALYZER_VERSION: ${{ steps.s.outputs.analyzer_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module PSScriptAnalyzer -RequiredVersion $env:ANALYZER_VERSION -Scope CurrentUser -Force
+          $files = @(git ls-files -- @($env:PATHS -split ' ' | ForEach-Object { "$_/*.ps1"; "$_/*.psm1"; "$_/*.psd1" }))
+          $found = @{}
+          foreach ($f in $files) {
+            foreach ($r in @(Invoke-ScriptAnalyzer -Path $f -Severity Error, Warning)) {
+              $k = "$($r.RuleName) $f"; $found[$k] = 1 + [int]$found[$k]
+            }
+          }
+          $allowed = @{}
+          if (Test-Path -LiteralPath $env:BASELINE) {
+            (Get-Content -LiteralPath $env:BASELINE -Raw | ConvertFrom-Json -AsHashtable).allowed.GetEnumerator() | ForEach-Object { $allowed[$_.Key] = [int]$_.Value }
+          }
+          $total = ($found.Values | Measure-Object -Sum).Sum
+          $over = @($found.GetEnumerator() | Where-Object { $_.Value -gt [int]$allowed[$_.Key] } | Sort-Object Key)
+          $fixed = @($allowed.GetEnumerator() | Where-Object { [int]$found[$_.Key] -lt $_.Value }).Count
+          "- PSScriptAnalyzer $($env:ANALYZER_VERSION): $($files.Count) file(s), $([int]$total) finding(s), $($allowed.Count) baselined key(s)" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          foreach ($o in $over) { "::error::PSScriptAnalyzer: $($o.Key): $($o.Value) finding(s), baseline $([int]$allowed[$o.Key])" }
+          if ($fixed) { "- $fixed baselined key(s) now have fewer findings: lower them in $($env:BASELINE)" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append }
+          if ($over.Count) {
+            "Findings over the baseline (fix them; a baseline only goes down):"
+            foreach ($f in $files) { Invoke-ScriptAnalyzer -Path $f -Severity Error, Warning | Where-Object { $k = "$($_.RuleName) $f"; $over.Key -contains $k } | ForEach-Object { "  $($_.ScriptName):$($_.Line) $($_.RuleName): $($_.Message)" } }
+            exit 1
+          }
+
+      - name: G3+G4 Tests
+        run: |
+          set -euo pipefail
+          CMD=$(jq -r .test.command <<<"$CFG")
+          echo "Test command: $CMD"
+          bash -c "$CMD"
+
   codeql:
     name: G6 CodeQL
     needs: config
@@ -230,6 +368,7 @@ jobs:
   dependencies:
     name: G7 Vulnerable dependencies
     needs: config
+    if: needs.config.outputs.dependencies == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -337,21 +476,27 @@ jobs:
 
   result:
     name: Pipeline result
-    needs: [config, build-test, codeql, dependencies, qodana, secret-scan, acceptance]
+    needs: [config, build-test, build-test-powershell, codeql, dependencies, qodana, secret-scan, acceptance]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Every gate passed (acceptance and Qodana may be skipped only when declared n/a)
+      - name: Every gate passed (a gate may be skipped only when declared n/a, or as the other language's build)
         env:
           RESULTS: ${{ toJSON(needs) }}
           ACCEPTANCE_DECLARED: ${{ needs.config.outputs.acceptance }}
           QODANA_DECLARED: ${{ needs.config.outputs.qodana }}
+          DEPENDENCIES_DECLARED: ${{ needs.config.outputs.dependencies }}
+          LANGUAGE: ${{ needs.config.outputs.language }}
         run: |
           set -euo pipefail
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"' | tee -a "$GITHUB_STEP_SUMMARY"
           BAD=$(echo "$RESULTS" | jq -r --arg acc "$ACCEPTANCE_DECLARED" --arg qod "$QODANA_DECLARED" \
+            --arg dep "$DEPENDENCIES_DECLARED" --arg lang "$LANGUAGE" \
             '[to_entries[] | select(.value.result != "success")
               | select(.key != "acceptance" or $acc == "true" or .value.result != "skipped")
-              | select(.key != "qodana" or $qod == "true" or .value.result != "skipped")] | length')
+              | select(.key != "qodana" or $qod == "true" or .value.result != "skipped")
+              | select(.key != "dependencies" or $dep == "true" or .value.result != "skipped")
+              | select(.key != "build-test" or $lang != "powershell" or .value.result != "skipped")
+              | select(.key != "build-test-powershell" or $lang != "dotnet" or .value.result != "skipped")] | length')
           test "$BAD" -eq 0

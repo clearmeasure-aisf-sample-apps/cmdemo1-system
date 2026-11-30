@@ -1,5 +1,5 @@
 # Self-test of the cmdemo1 pipeline standard (std-ci.yml, std-release.yml, .github/actions/std-*): lints the workflows and
-# runs std-ci, from this very commit, on the fixture deployable in std-fixture. A change to the standard is
+# runs std-ci, from this very commit, on the fixture deployables in std-fixture (dotnet) and std-fixture-ps (powershell). A change to the standard is
 # proven here before a std-vN tag moves and before any repository calls it. std-release is linted, never run (the
 # fixture is never released).
 name: std-selftest
@@ -10,12 +10,14 @@ on:
       - ".github/workflows/std-*.yml"
       - ".github/actions/**"
       - "std-fixture/**"
+      - "std-fixture-ps/**"
   push:
     branches: [main]
     paths:
       - ".github/workflows/std-*.yml"
       - ".github/actions/**"
       - "std-fixture/**"
+      - "std-fixture-ps/**"
   workflow_dispatch:
 
 permissions:
@@ -47,6 +49,17 @@ jobs:
       actions: read
     with:
       config: std-fixture/pipeline.json
+      std-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  ci-powershell:
+    name: std-ci on the PowerShell fixture
+    uses: ./.github/workflows/std-ci.yml
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    with:
+      config: std-fixture-ps/pipeline.json
       std-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   artifact:

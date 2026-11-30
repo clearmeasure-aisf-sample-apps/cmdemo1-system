@@ -1,0 +1,41 @@
+{
+  "deployable": "std-fixture-ps",
+  "version": {
+    "major": 0,
+    "minor": 1
+  },
+  "language": "powershell",
+  "solution": "n/a",
+  "test": {
+    "command": "pwsh -NoProfile -File std-fixture-ps/scripts/test-greeting.ps1",
+    "acceptance": "n/a"
+  },
+  "coverage": "n/a: the fixture has no coverage tooling (powershell profile)",
+  "crap": "n/a: the fixture has no coverage tooling (powershell profile)",
+  "dependencies": "n/a: no package manifest",
+  "qodana": "n/a: no free Qodana linter for PowerShell",
+  "psscriptanalyzer": {
+    "baselineFile": "std-fixture-ps/psscriptanalyzer-baseline.json"
+  },
+  "powershell": {
+    "paths": [
+      "std-fixture-ps"
+    ]
+  },
+  "terraform": {
+    "dirs": [
+      "std-fixture-ps/terraform"
+    ]
+  },
+  "codeql": {
+    "languages": [
+      "actions"
+    ]
+  },
+  "artifact": {
+    "kind": "n/a"
+  },
+  "octopus": {
+    "project": "n/a (self-test, never released)"
+  }
+}
