@@ -255,6 +255,9 @@ $PromoteOrder = @('ui', 'dashboard', 'system', 'digitaltwin')
 # skips this wait when every flag-3 path is a package-version-only dependency fix with a GHSA id in the source PR title
 # or body (see Test-SecurityAdvisoryExemption); master must still be green.
 $PipelineOverrideMinutes = 60
+# Owner, Jeffrey Palermo 2026-11-29 10:36 PM PT: the pipeline-change window holds only the promotion to the last
+# environment (prod), right after a real pipeline change. Promotions to earlier environments (uat) with the pipeline flag
+# as the only flag go as soon as master is green and nothing waits (Get-PipelineWindowMinutes).
 # A ripe hold of another deployable is given the free slot first, but only while it is younger than this (no starvation).
 $RipeHoldYieldMaxMinutes = 240
 # GHSA id in a pull request title or body (GitHub Security Advisory).
@@ -766,6 +769,14 @@ function Get-PromotionDecision {
         else { $decision = 'promote'; $reason = 'pipeline-override' }
     }
     @{ Decision = $decision; Reason = $reason; Note = $note; Flags = @($flags); Waiting = @($waiting); Passed = @($c.Passed | ForEach-Object Name) }
+}
+
+function Get-PipelineWindowMinutes {
+    # The pipeline-change window before a target: $PipelineOverrideMinutes before the last environment (prod), 0 before
+    # any earlier one (owner 2026-11-29). An unknown last environment keeps the full window (fail closed).
+    param([string] $TargetName, [string] $LastEnvironmentName, [int] $Minutes = $PipelineOverrideMinutes)
+    if (-not $LastEnvironmentName -or -not $TargetName -or $TargetName -eq $LastEnvironmentName) { return $Minutes }
+    0
 }
 
 function Get-BusyItemProperty($Item, [string] $Name) {
@@ -2533,7 +2544,9 @@ function Get-Evaluation {
         }
         $facts['SecurityAdvisoryOverride'] = $sa
         $facts['PipelineOverride'] = @{ Minutes = ($facts.Now - $finished).TotalMinutes; MasterState = $m.State; MasterEvidence = $masterEvidence }
-        $decision = Get-PromotionDecision -Facts $facts
+        $window = Get-PipelineWindowMinutes -TargetName ([string] $Target.Name) -LastEnvironmentName ([string] (@($envs)[-1].Name))
+        if ($window -lt $PipelineOverrideMinutes) { Say "Pipeline-change window before $($Target.Name): $window minutes (only the promotion to $(@($envs)[-1].Name) waits $PipelineOverrideMinutes)." }
+        $decision = Get-PromotionDecision -Facts $facts -OverrideMinutes $window
     }
     @{ Behind = $false; Sha = $sha; BaseSha = $baseSha; Decision = $decision }
 }
