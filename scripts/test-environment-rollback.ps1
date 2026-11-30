@@ -15,6 +15,7 @@
 param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = 'SilentlyContinue'
 $script = Join-Path $PSScriptRoot 'environment-rollback.ps1'
 Set-Variable -Name LoadOnly -Value $true

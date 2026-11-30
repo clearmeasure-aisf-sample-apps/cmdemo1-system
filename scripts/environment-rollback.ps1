@@ -30,6 +30,7 @@
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
 
 function Get-AppliedReleaseTagName {
     param([Parameter(Mandatory)] [string] $Environment)
@@ -92,7 +93,6 @@ function Resolve-RevertVerify {
 
 if ((Get-Variable -Name LoadOnly -ValueOnly -ErrorAction SilentlyContinue) -eq $true) { return }
 
-$PSNativeCommandArgumentPassing = 'Standard'
 $ProgressPreference = 'SilentlyContinue'
 $env:AZURE_CORE_DISABLE_PROGRESS_BAR = 'true'
 $env:AZURE_BICEP_CHECK_VERSION = 'false'
