@@ -55,6 +55,15 @@ function Select-SupersededTask {
     $out
 }
 
+function Get-ActivityStep([object[]] $Nodes, [int] $Depth) {
+    # Name=Status of each activity whose name is a step ("Step 3: Smoke" or "Smoke"), searched three levels down.
+    foreach ($n in @($Nodes | Where-Object { $null -ne $_ })) {
+        $name = [string] $n.Name
+        if ($Depth -gt 0 -and $name -match '^Step \d+: ' -and $n.PSObject.Properties['Status']) { "$name=$($n.Status)" }
+        if ($Depth -lt 3 -and $n.PSObject.Properties['Children']) { Get-ActivityStep -Nodes @($n.Children) -Depth ($Depth + 1) }
+    }
+}
+
 function Get-MinuteSpan($From, $To) { if ($From -and $To) { [Math]::Round(([datetime] $To - [datetime] $From).TotalMinutes, 1) } else { $null } }
 
 if ($LoadOnly) { return }
@@ -107,8 +116,9 @@ foreach ($t in @($done | Sort-Object Completed -Descending | Select-Object -Firs
 }
 foreach ($t in @($done | Where-Object { $_.State -ne 'Success' } | Sort-Object Completed -Descending | Select-Object -First 3)) {
     # Step outcomes of a recent failed tdd deployment (e.g. the rollback drill: Smoke failed, Revert deployable and Verify revert ran).
-    $details = Invoke-Octopus "/api/$space/tasks/$($t.TaskId)/details?verbose=false"
-    $steps = @(@($details.ActivityLogs)[0].Children | ForEach-Object { "$($_.Name)=$($_.Status)" })
+    $details = Invoke-Octopus "/api/$space/tasks/$($t.TaskId)/details?verbose=true&tail=0"
+    $steps = @(Get-ActivityStep -Nodes @($details.ActivityLogs) -Depth 0)
+    if ($steps.Count -eq 0) { $steps = @("(no step activity; keys: $(@($details.PSObject.Properties.Name) -join ','); activity logs: $(@($details.ActivityLogs).Count))") }
     $report.Add("- steps of $($t.Project) $($t.Version) ($($t.TaskId), $($t.State)): $($steps -join '; ')")
 }
 foreach ($t in $executing) { $report.Add("- executing: $($t.Project) $($t.Version) in $($t.Environment) since $($t.Started) (waited $(Get-MinuteSpan $t.Queued $t.Started))") }
