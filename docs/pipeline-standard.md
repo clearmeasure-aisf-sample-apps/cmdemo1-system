@@ -221,7 +221,7 @@ Alternative: a new repo `cmdemo1-pipeline`. It gives a cleaner blast radius and 
 
 Findings go to one issue labelled `std-drift` (opened or commented while anything drifts, closed on the next clean run). Until every repository has finished its rollout step, the issue lists the repositories not yet on the standard; that list is the rollout's to-do list. Repair a finding by moving the repository forward, never by loosening the standard.
 
-**Report-only switch.** `system.json` `pipelineStandardDrift.reportOnly` is `true` during the rollout: the nightly run still updates the `std-drift` issue but does not fail main. Setting it to `false` (enforcing) is the final rollout step, after step 14 (org ruleset); from then on any drift fails the run.
+**Report-only switch.** `system.json` `pipelineStandardDrift.reportOnly` was `true` during the rollout (the nightly run updated the `std-drift` issue but did not fail). It is `false` since the final rollout step (16, after step 14's org ruleset `cmdemo1-deployables`): any drift updates the issue and fails the run.
 
 ## Red build (P1 and R6)
 
