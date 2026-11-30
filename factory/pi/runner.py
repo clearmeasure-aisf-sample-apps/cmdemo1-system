@@ -13,10 +13,14 @@ import os, signal, subprocess
 
 # ---- The one place the factory runs a command with a deadline. Local commands move onto it from their own
 #      subprocess.run / Popen pairs; it owns #817's process-group rules so every timeout is a real one.
+def kill_group(pid, sig=signal.SIGKILL):
+    """Signal the whole group; a group that's already gone is a no-op."""
+    try: os.killpg(pid, sig)
+    except ProcessLookupError: pass
+
 def _kill_group(p, sig=signal.SIGKILL):
     """Signal the whole group; a group that's already gone is a no-op."""
-    try: os.killpg(p.pid, sig)
-    except ProcessLookupError: pass                    # already gone: nothing in the group left to signal
+    kill_group(p.pid, sig)
 
 def _kill_group_and_collect(p, e):
     """On timeout: SIGTERM then SIGKILL the whole group, re-communicate with a short re-read, and return the

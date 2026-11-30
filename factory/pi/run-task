@@ -36,7 +36,7 @@ import argparse, datetime as dt, fcntl, glob, json, os, re, signal, subprocess, 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 from scrub import scrub   # one scrub rule set (tokens, tunnel hosts, every LOCAL_LLM_*_URL / _TOKEN value)
-from runner import run_cmd   # one runner with a deadline (#839, runner.py): it owns the process-group rules, shared with the driver's sh
+from runner import run_cmd, kill_group   # one runner with a deadline (#839, runner.py): it owns the process-group rules, shared with the driver's sh
 import gpu as G
 import gpu_gate
 
@@ -231,11 +231,9 @@ def run_pi(cmd, cwd, timeout, slot_fd=None, env=None, watch=None):
     child_spawned = False
     def on_spawn(p):   # run_cmd calls this with the live child before any waiting: the watch gets the handle it needs
         nonlocal ev, child_spawned
-        def kill(sig):
-            try: os.killpg(p.pid, sig)
-            except ProcessLookupError: pass
+        def kill(sig): kill_group(p.pid, sig)
         if watch is not None:
-            ev = watch_progress(p, kill, watch)
+            ev = watch_progress(p, kill, watch)   # runner.kill_group: the one group-kill (no-op when already gone)
         child_spawned = True   # the child exists: "not started" from here on means only "no model output"
     try:
         r = run_cmd(cmd, cwd=cwd, timeout=timeout, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
