@@ -618,6 +618,14 @@ function ConvertTo-VersionStatus {
     'Unhealthy'
 }
 
+function Get-TaskStepActivities {
+    # The step activities of a task's details: the children of every top-level activity log. Octopus now puts an "Apply
+    # compliance policies" activity first (2026-11-29), so ActivityLogs[0] is no longer the deployment and its children
+    # are not the steps: Smoke read 'did not run' and SuccessWithWarning steps went unseen.
+    param($Details)
+    @(@($Details.ActivityLogs) | Where-Object { $_ } | ForEach-Object { @($_.Children) } | Where-Object { $_ })
+}
+
 function Get-SmokeFacts {
     # Pipeline standard P4. Process: the release's deployment process snapshot (Steps[].Name, Steps[].Actions[] with
     # Environments, ExcludedEnvironments, IsDisabled). Children: the previous deployment's task activity (Name, Status).
@@ -2354,7 +2362,7 @@ function Get-Evaluation {
     $prevDeployment = (@(Get-ReleaseDeployments $Release.Id | Where-Object { $_.EnvironmentId -eq $Previous.Id } | Sort-Object { Get-Utc $_.Created } -Descending) | Select-Object -First 1)
     $prevTask = Invoke-Octopus "/api/tasks/$($prevDeployment.TaskId)"
     $finished = Get-Utc $prevTask.CompletedTime
-    $activity = @((Invoke-Octopus "/api/tasks/$($prevTask.Id)/details?verbose=false").ActivityLogs[0].Children)
+    $activity = @(Get-TaskStepActivities (Invoke-Octopus "/api/tasks/$($prevTask.Id)/details?verbose=false"))
     $warned = @($activity | Where-Object { $_.Status -eq 'SuccessWithWarning' } | ForEach-Object Name)
     $smokeStep = if ($Settings.ContainsKey('SmokeStep')) { [string] $Settings.SmokeStep } else { '' }
     $smoke = @{ Required = $false; Status = '' }

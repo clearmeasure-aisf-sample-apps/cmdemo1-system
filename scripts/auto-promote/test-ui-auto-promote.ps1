@@ -1763,6 +1763,9 @@ $smokeProcess = @{ Steps = @(
         @{ Name = 'Pin version'; Actions = @(@{ Environments = @(); ExcludedEnvironments = @(); IsDisabled = $false }) },
         @{ Name = 'Smoke'; Actions = @(@{ Environments = @('E-tdd'); ExcludedEnvironments = @(); IsDisabled = $false }) }) }
 $passed = @(@{ Name = 'Step 4: Verify deployable'; Status = 'Success' }, @{ Name = 'Step 5: Smoke'; Status = 'Success' })
+$compliantDetails = @{ ActivityLogs = @(@{ Name = 'Apply compliance policies'; Status = 'Success'; Children = @() }, @{ Name = 'Deploy cmdemo1-dashboard release 1.0.2341 to tdd'; Status = 'Success'; Children = @(@{ Name = 'Step 4: Verify deployable'; Status = 'Success' }, @{ Name = 'Step 5: Smoke'; Status = 'Success' }, @{ Name = 'Step 6: Revert deployable'; Status = 'Skipped' }) }) }
+Test-Case 'step activities: found under the deployment after a compliance-policies activity' @(Get-TaskStepActivities $compliantDetails | ForEach-Object Name) @('Step 4: Verify deployable', 'Step 5: Smoke', 'Step 6: Revert deployable')
+Test-Case 'step activities: no activity logs is empty' @(Get-TaskStepActivities @{ ActivityLogs = @() }).Count 0
 $smokeFailed = @(@{ Name = 'Step 5: Smoke'; Status = 'Failed' }, @{ Name = 'Step 9: Revert deployable'; Status = 'Success' })
 function SmokeOf($p, $c, $e) { $r = Get-SmokeFacts -Process $p -Children $c -EnvironmentId $e -StepName 'Smoke'; @($r.Required, $r.Status) }
 Test-Case 'smoke: required in tdd and passed' (SmokeOf $smokeProcess $passed 'E-tdd') @($true, 'Success')
