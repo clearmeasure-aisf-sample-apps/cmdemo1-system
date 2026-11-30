@@ -127,7 +127,7 @@
           "env": "AI_OpenAI_ApiKey"
         }
       ],
-      "pipelineStandard": "std-v1.2"
+      "pipelineStandard": "std-v1.4"
     },
     {
       "name": "aisf",
