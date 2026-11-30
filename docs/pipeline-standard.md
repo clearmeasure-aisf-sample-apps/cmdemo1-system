@@ -237,6 +237,7 @@ Decision, Jeffrey Palermo, Nov 29 2026: tags are immutable.
   1. A PR adds `std/std-vX.Y.json` with its `changes` list.
   2. std-selftest is green on main.
   3. Tag the merge commit `std-vX.Y`.
+- **std-ref fails closed (std-v1.3).** std-ci and std-release check out only a released tag (`std-vX` or `std-vX.Y`), without credentials, into `.std`; `self` is accepted only in cmdemo1-system (std-selftest), which uses its own checkout. Any other value fails the job.
 - **Consumers pin exact tags.** `system.json` `pipelineStandard` names the tag for each deployable and pipeline repository. The repo's workflow uses `std-ci.yml@std-vX.Y` with `std-ref: std-vX.Y`. std-ci reads `std/<std-ref>.json`. std-drift reports any repo whose pin differs from system.json.
 - **Rolling forward:** first a system PR changes `pipelineStandard`, then each repo gets a PR that changes its pin. Drift shows the repos that are still behind.
 

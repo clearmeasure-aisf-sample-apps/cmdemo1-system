@@ -53,8 +53,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with: { fetch-depth: 0 }
+      # The standard's actions and std/ files (std-v1.3): a released tag of cmdemo1-system (std-vX or std-vX.Y), checked
+      # out on its own path without credentials; or "self", only in cmdemo1-system itself (std-selftest), where the caller's
+      # own checkout is the standard. Anything else (a branch, a sha, a pull request ref) fails closed: never checked out here.
+      - name: Standard ref (std-vX(.Y) tag, or self in the standard's own repository)
+        env: { STD_REF: "${{ inputs.std-ref }}", CALLER: "${{ github.repository }}" }
+        run: |
+          set -euo pipefail
+          if [[ "$STD_REF" =~ ^std-v[0-9]+(\.[0-9]+)?$ ]]; then echo "Pipeline standard tag: $STD_REF"; exit 0; fi
+          if [ "$STD_REF" = "self" ] && [ "$CALLER" = "$STD_REPO" ]; then
+            mkdir -p .std/.github && cp -R .github/actions .std/.github/ && cp -R std .std/
+            echo "Pipeline standard: this commit of $STD_REPO (self-test)"; exit 0
+          fi
+          echo "::error::std-ref must be a pipeline standard tag, std-vX or std-vX.Y (got '$STD_REF'); 'self' only in $STD_REPO"
+          exit 1
       - uses: actions/checkout@v7.0.1
-        with: { repository: "${{ env.STD_REPO }}", ref: "${{ inputs.std-ref }}", path: .std, sparse-checkout: .github/actions }
+        if: inputs.std-ref != 'self'
+        with: { repository: "${{ env.STD_REPO }}", ref: "${{ inputs.std-ref }}", path: .std, persist-credentials: false, sparse-checkout: .github/actions }
       - id: cfg
         uses: ./.std/.github/actions/std-config
         with: { config: "${{ inputs.config }}" }
