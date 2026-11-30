@@ -1579,9 +1579,32 @@ class Driver(Stages):
             self.git.commit(msg + f"\n\nCode by Pi ({self.gpu_label()}); planned by the factory bot; "
                          f"Pi driver run {self.s['run_id']}.")
         self.git.push(self.s["plan"]["branch"])
-        head = self.git.head(); self.save(head=head)
+        head = self.save_head()
         if not self.dry and self.s.get("pr"): time.sleep(90)   # let the PR's checks move to the new head before reading them
         return head
+
+    def save_head(self):
+        """Record the driver's own head (`self.git.head()`) in the state as `head` and return it: the one place
+        commit_push and merge_default_if_conflicting record the commit they just pushed."""
+        head = self.git.head()
+        self.save(head=head)
+        return head
+
+    def refresh_pr_head(self):
+        """The PR's current head sha from the REST pull-request resource (`repos/<full>/pulls/<pr>`, field
+        head.sha, check=False, the api budget -- the same `gh api repos/...` read the other Driver methods use),
+        saved as the state's `head` and returned; None when there is no PR or the read yields no sha. A no-op-safe
+        helper: it touches nothing but state['head'] and logs the refresh when it changed the stored head. The
+        resume paths call it so the merge gate (gate.met(info, self.s['head'])) compares against the PR's real
+        current head, not a stale saved one (cmdemo1-system#1208)."""
+        pr = self.s.get("pr")
+        if not pr: return None
+        out = self.gh("api", f"repos/{self.full}/pulls/{pr}", "--jq", ".head.sha", check=False, timeout=TIMEOUTS["api"]).stdout.strip()
+        if not out: return None
+        if self.s.get("head") != out:
+            self.log(f"PR #{pr} head refreshed: {str(self.s.get('head') or 'none')[:8]} -> {out[:8]}")
+        self.save(head=out)
+        return out
 
     def pr_checks(self):
         r = self.gh("pr", "checks", str(self.s["pr"]), "-R", self.full, "--json", "name,bucket,link", check=False, timeout=TIMEOUTS["api"])
@@ -1612,7 +1635,7 @@ class Driver(Stages):
             self.blocker(f"merging {self.s['default']} into the PR branch conflicts; a human must resolve it.")
             return "blocked"
         self.git.push(self.s["plan"]["branch"])
-        self.save(head=self.git.head())
+        self.save_head()
         return "pushed"
 
     def merge_gate(self, cs):
@@ -1754,6 +1777,7 @@ class Driver(Stages):
             if self.stop_if_held(): return False   # handed off while blocked: never clear the Blocker or resume
             _, cs = self.pr_checks()
             if self.merge_gate(cs).green():
+                self.refresh_pr_head()   # cmdemo1-system#1208: the PR may have moved while the item was blocked; refresh before the plan applies and the stage runs
                 self.log("blocked PR is clean now; resuming")
                 self.comment("Status: checks are green now (including Qodana and Refactoring rationale); the driver cleared its "
                              "Blocker and is resuming the Review.")
@@ -2293,7 +2317,9 @@ def cmd_start(a):
         print("NOTE: intake is stopped while red (" + "; ".join(red) + "); the driver waits in Todo until it is green.")
     d.s.setdefault("top_sessions", [])
     if a.top_session: d.store.append_top_session(a.top_session)
-    if a.resume: d.s = d.store.apply(apply_resume(d.s))   # Jeffrey answered the Blocker: the one resume rule picks the stage, clears the pause and zeroes the limits (no-op unless the item is paused)
+    if a.resume:
+        d.s = d.store.apply(apply_resume(d.s))   # Jeffrey answered the Blocker: the one resume rule picks the stage, clears the pause and zeroes the limits (no-op unless the item is paused)
+        if d.s.get("pr"): d.refresh_pr_head()   # cmdemo1-system#1208: the PR may have moved while the item was paused; the merge gate must compare against its real current head
     why = d.resume_wip_refusal()   # cmdemo1-system#1295: a restart past the GPU wait claims a slot, so it is gated too
     if why: print(f"{a.repo}#{a.issue} not started: {why}. It stays queued; start it again when a slot frees."); sys.exit(0)
     d.save()
