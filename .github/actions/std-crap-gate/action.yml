@@ -37,6 +37,17 @@ runs:
             if s:
                 with open(s, "a") as f: f.write("\n".join(["### CRAP gate"] + out) + "\n")
             sys.exit(code)
+        import re
+        def norm(k):
+            # Compiler-generated names carry ordinal numbers that shift whenever a method is added to the type
+            # (<SyncAsync>d__17, <>c__DisplayClass12_0, <Run>b__12_0): compare them without the numbers so a baseline
+            # stays valid across unrelated edits. Two such members of one method keep the higher score (the stricter).
+            return re.sub(r"(>[a-z]__|DisplayClass|\|)\d+(_\d+)?", r"\1N", k)
+        def norm_map(m):
+            out = {}
+            for k, v in m.items():
+                nk = norm(k); out[nk] = max(float(v), float(out.get(nk, 0)))
+            return out
         files = glob.glob(os.path.join(os.environ["RESULTS"], "**", "coverage.cobertura.xml"), recursive=True)
         if not files:
             say("::error::No Cobertura coverage found; the CRAP gate needs it"); finish(1)
@@ -46,7 +57,7 @@ runs:
                 cname = cls.get("name", "")
                 for m in cls.iter("method"):
                     comp = float(m.get("complexity", 1) or 1); cov = float(m.get("line-rate", 0) or 0)
-                    key = f"{cname}::{m.get('name')}{m.get('signature','')}"
+                    key = norm(f"{cname}::{m.get('name')}{m.get('signature','')}")
                     crap = comp * comp * (1 - cov) ** 3 + comp
                     scores[key] = max(scores.get(key, 0), round(crap, 2))
         max_t = float(os.environ["MAX_THRESHOLD"])
@@ -56,14 +67,14 @@ runs:
             with open(path) as b: base.update(json.load(b))
         else:
             say(f"- No {path}: threshold {max_t:g}, no allowed methods. Write one listing today's methods over it to adopt the gate.")
-        t = float(base["threshold"]); allowed = base.get("allowed", {})
+        t = float(base["threshold"]); allowed = norm_map(base.get("allowed", {}))
         bad = []
         if t > max_t: bad.append(f"threshold {t:g} is above the standard's maximum {max_t:g}")
         br = os.environ.get("BASE_REF", "")
         if br and os.path.exists(path):
             r = subprocess.run(["git", "show", f"origin/{br}:{path}"], capture_output=True, text=True)
             if r.returncode == 0:
-                old = json.loads(r.stdout); ot = float(old.get("threshold", max_t)); oa = old.get("allowed", {})
+                old = json.loads(r.stdout); ot = float(old.get("threshold", max_t)); oa = norm_map(old.get("allowed", {}))
                 if t > ot: bad.append(f"threshold raised from {ot:g} to {t:g} (it may only go down)")
                 added = sorted(set(allowed) - set(oa))
                 if added: bad.append(f"{len(added)} method(s) added to the baseline: " + ", ".join(added[:5]))

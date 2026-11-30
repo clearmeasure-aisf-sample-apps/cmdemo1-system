@@ -222,3 +222,4 @@ Decision, Jeffrey Palermo, Nov 29 2026: tags are immutable.
 |---|---|---|
 | std-v1 | 1cb4019 | First standard: G1–G12 (Qodana G10, CRAP G5b, 10-minute cap G12) and R1–R5 |
 | std-v1.1 | (merge of this PR) | R6 red-build rule in std-release (#1314); std-ci reads `std/<std-ref>.json`; checkout v7.0.1 and qodana-action v2026.3 (Dependabot) |
+| std-v1.2 | (merge of this PR) | G5b CRAP gate compares compiler-generated members (async state machines, closures, local functions) without their ordinal numbers, so adding a method no longer makes baselined ones NEW; thresholds unchanged |
