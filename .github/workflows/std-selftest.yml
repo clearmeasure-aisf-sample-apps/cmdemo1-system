@@ -33,6 +33,10 @@ jobs:
           set -euo pipefail
           curl -sSfL https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz | tar -xz -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" .github/workflows/std-ci.yml .github/workflows/std-release.yml .github/workflows/std-selftest.yml
+      - name: CRAP gate rules
+        run: |
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --user --quiet pyyaml
+          python3 .github/actions/std-crap-gate/test_crap_gate.py
 
   ci:
     name: std-ci on the fixture
