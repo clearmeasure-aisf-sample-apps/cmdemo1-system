@@ -1582,7 +1582,7 @@ Test-Case 'settings: promote order' $PromoteOrder @('ui', 'dashboard', 'system')
 foreach ($n in $DeployableSettings.Keys) {
     $s = $DeployableSettings[$n]
     Test-Case "settings: $n has every key" @(@('ApplicationPaths', 'UnflaggedFolders', 'HealthPath', 'HealthRead', 'BuildPath') | Where-Object { -not $s.ContainsKey($_) }) @()
-    Test-Case "settings: $n HealthRead is known" ($s.HealthRead -in 'overallStatus', 'ready', 'httpOk', 'none') $true
+    Test-Case "settings: $n HealthRead is known" ($s.HealthRead -in 'overallStatus', 'ready', 'httpOk', 'version', 'none') $true
 }
 Test-Case 'settings: loaded for ui by default' @($Deployable, $Settings.HealthPath, $Settings.BuildPath) @('ui', '/_healthcheck/detailed', '/_build')
 Test-Case 'settings: aisf is not promoted' ($DeployableSettings.ContainsKey('aisf')) $false
@@ -1634,7 +1634,7 @@ Test-Case 'state: the same deployment id of two deployables does not collide' @(
 # Before excluded-deployable LoadOnly (it assigns $Settings = $null then throws): keep $Settings loaded.
 $dash = $DeployableSettings.dashboard
 function DashPipe([string[]] $Paths) { @(Get-PipelineEvidence -Paths $Paths -Application $dash.ApplicationPaths -Unflagged $dash.UnflaggedFolders) }
-Test-Case 'dashboard: settings' @($dash.HealthPath, $dash.HealthRead, $dash.BuildPath) @('/', 'httpOk', '/build-facts.json')
+Test-Case 'dashboard: settings' @($dash.HealthPath, $dash.HealthRead, $dash.BuildPath) @('/version.json', 'version', '/build-facts.json')
 Test-Case 'dashboard: application code does not flag' (DashPipe @('src/Dashboard/App.razor', 'src/Dashboard.Tests/A.cs')) @()
 Test-Case 'dashboard: workflow and project file flag' (DashPipe @('.github/workflows/build.yml', 'src/Dashboard/Dashboard.csproj')).Count 2
 Test-Case 'httpOk: 200 is Healthy' (ConvertTo-HttpOkStatus 200) 'Healthy'
@@ -1654,7 +1654,7 @@ Test-Case 'system: GitOps paths do not flag' (SysPipe @('infra/main.bicep', 'oct
 Test-Case 'system: a workflow change flags' (SysPipe @('.github/workflows/delivery.yml')) @('.github/workflows/delivery.yml (outside environments/, infra/, octopus/, scripts/, bootstrap/, factory/, space-scorecard/, system.json, .gitignore)')
 Test-Case 'system: held title' (Get-HeldTitle '1.0.180' 'prod' 'system') 'system 1.0.180 held before prod'
 . (Join-Path $PSScriptRoot 'ui-auto-promote.ps1') -LoadOnly -Deployable dashboard
-Test-Case 'loaded for dashboard: settings' @($Settings.HealthPath, $Settings.HealthRead, $Settings.BuildPath) @('/', 'httpOk', '/build-facts.json')
+Test-Case 'loaded for dashboard: settings' @($Settings.HealthPath, $Settings.HealthRead, $Settings.BuildPath) @('/version.json', 'version', '/build-facts.json')
 Test-Case 'loaded for dashboard: held title by default' (Get-HeldTitle '1.0.27' 'uat') 'dashboard 1.0.27 held before uat'
 . (Join-Path $PSScriptRoot 'ui-auto-promote.ps1') -LoadOnly -Deployable system
 Test-Case 'loaded for system: settings' @($Settings.HealthRead, $Settings.BuildPath) @('none', '')
@@ -1738,6 +1738,41 @@ Test-Case 'ripe hold elsewhere: older than the cap is not (no starvation)' ($nul
 Test-Case 'ripe hold elsewhere: own deployable hold is not' ($null -eq (Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 834 'system 1.0.250 held before prod' 96)) -Now $ripeNow -Name 'system')) $true
 $r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 9 'dashboard 1.0.1 held before prod' 70), (New-RipeHold 834 'system 1.0.250 held before prod' 96)) -Now $ripeNow -Name 'ui'
 Test-Case 'ripe hold elsewhere: longest waiting wins' $r.Deployable 'system'
+
+# --- Pipeline standard step 7: dashboard health from /version.json (P3) and Smoke in the previous environment (P4) ---
+Test-Case 'step 7: dashboard reads /version.json as version' @($DeployableSettings.dashboard.HealthPath, $DeployableSettings.dashboard.HealthRead, $DeployableSettings.dashboard.SmokeStep) @('/version.json', 'version', 'Smoke')
+Test-Case 'step 7: ui and system have no smoke step yet' @($DeployableSettings.ui.SmokeStep, $DeployableSettings.system.SmokeStep) @('', '')
+Test-Case 'version: 200 with a version is Healthy' (ConvertTo-VersionStatus -StatusCode 200 -Body '{ "version": "1.0.2290" }') 'Healthy'
+Test-Case 'version: 200 HTML (static-site fallback) is Unhealthy' (ConvertTo-VersionStatus -StatusCode 200 -Body '<!DOCTYPE html><html></html>') 'Unhealthy'
+Test-Case 'version: 200 JSON without version is Unhealthy' (ConvertTo-VersionStatus -StatusCode 200 -Body '{ "commit": "abc" }') 'Unhealthy'
+Test-Case 'version: 200 with an empty version is Unhealthy' (ConvertTo-VersionStatus -StatusCode 200 -Body '{ "version": " " }') 'Unhealthy'
+Test-Case 'version: 404 is Unhealthy at once' (ConvertTo-VersionStatus -StatusCode 404 -Body 'Not found') 'Unhealthy'
+Test-Case 'version: no answer is retried' (ConvertTo-VersionStatus -StatusCode 0 -Body '') ''
+
+$smokeProcess = @{ Steps = @(
+        @{ Name = 'Pin version'; Actions = @(@{ Environments = @(); ExcludedEnvironments = @(); IsDisabled = $false }) },
+        @{ Name = 'Smoke'; Actions = @(@{ Environments = @('E-tdd'); ExcludedEnvironments = @(); IsDisabled = $false }) }) }
+$passed = @(@{ Name = 'Step 4: Verify deployable'; Status = 'Success' }, @{ Name = 'Step 5: Smoke'; Status = 'Success' })
+$smokeFailed = @(@{ Name = 'Step 5: Smoke'; Status = 'Failed' }, @{ Name = 'Step 9: Revert deployable'; Status = 'Success' })
+function SmokeOf($p, $c, $e) { $r = Get-SmokeFacts -Process $p -Children $c -EnvironmentId $e -StepName 'Smoke'; @($r.Required, $r.Status) }
+Test-Case 'smoke: required in tdd and passed' (SmokeOf $smokeProcess $passed 'E-tdd') @($true, 'Success')
+Test-Case 'smoke: required in tdd and failed' (SmokeOf $smokeProcess $smokeFailed 'E-tdd') @($true, 'Failed')
+Test-Case 'smoke: required but no activity is "did not run"' (SmokeOf $smokeProcess @(@{ Name = 'Step 4: Verify deployable'; Status = 'Success' }) 'E-tdd') @($true, 'did not run')
+Test-Case 'smoke: not scoped to uat is not required there' (SmokeOf $smokeProcess $passed 'E-uat') @($false, '')
+$beforeStep6 = @{ Steps = @(@{ Name = 'Pin version'; Actions = @(@{ Environments = @(); ExcludedEnvironments = @(); IsDisabled = $false }) }) }
+Test-Case 'smoke: a release made before step 6 is not asked for it' (SmokeOf $beforeStep6 @() 'E-tdd') @($false, '')
+$everywhere = @{ Steps = @(@{ Name = 'Smoke'; Actions = @(@{ Environments = @(); ExcludedEnvironments = @('E-prod'); IsDisabled = $false }) }) }
+Test-Case 'smoke: unscoped step is required in uat, excluded env is not' @((SmokeOf $everywhere $passed 'E-uat')[0], (SmokeOf $everywhere $passed 'E-prod')[0]) @($true, $false)
+$disabled = @{ Steps = @(@{ Name = 'Smoke'; Actions = @(@{ Environments = @(); ExcludedEnvironments = @(); IsDisabled = $true }) }) }
+Test-Case 'smoke: a disabled step is not required' (SmokeOf $disabled @() 'E-tdd')[0] $false
+Test-Case 'smoke: no step name is never required' (Get-SmokeFacts -Process $smokeProcess -Children $passed -EnvironmentId 'E-tdd' -StepName '').Required $false
+
+# Earlier cases leave $Settings unloaded (excluded-deployable LoadOnly): decide as the dashboard.
+$Settings = $DeployableSettings.dashboard
+Test-Case 'decision: smoke passed promotes' (Get-PromotionDecision -Name dashboard -HealthPath '/version.json' -Facts (New-Facts @{ SmokeRequired = $true; SmokeStatus = 'Success'; SmokeStep = 'Smoke' })).Decision 'promote'
+$smokeHold = Get-PromotionDecision -Name dashboard -HealthPath '/version.json' -Facts (New-Facts @{ SmokeRequired = $true; SmokeStatus = 'did not run'; SmokeStep = 'Smoke' })
+Test-Case 'decision: smoke that did not run holds as deployment or health failed' @($smokeHold.Decision, (@($smokeHold.Flags | ForEach-Object Flag) -join ','), ($smokeHold.Flags[0].Evidence[0] -like 'smoke: step Smoke in the previous environment ended did not run')) @('hold', 'Deployment or health failed', $true)
+Test-Case 'decision: smoke not required promotes' (Get-PromotionDecision -Name dashboard -HealthPath '/version.json' -Facts (New-Facts @{ SmokeRequired = $false; SmokeStatus = ''; SmokeStep = 'Smoke' })).Decision 'promote'
 
 if ($failures -gt 0) { Write-Host "$failures case(s) failed."; exit 1 }
 Write-Host 'All cases passed.'
