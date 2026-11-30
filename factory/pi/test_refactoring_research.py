@@ -28,23 +28,28 @@ def research_findings(mention, *, first_symbol="Save()", objectmother=True, extr
     bullets.extend(extra_findings)
     return "\n".join(bullets)
 
-def research_doc(mention, *, first_symbol="Save()", intro=None, subheadings=(), extra_findings=(),
+def research_doc(mention, *, first_symbol="Save()", intro=None, subheadings=None, extra_findings=(),
                  objectmother=True, summary=RESEARCH_SUMMARY):
     """A full `## Refactoring research` fixture doc: the RESEARCH_HEAD line, the shared findings bullets
-    (optionally under `## subheading` blocks) and the In scope:/Follow-up: summary line."""
+    (optionally under a single `## subheading` block) and the In scope:/Follow-up: summary line.
+    Contract: at most ONE subheading -- `subheadings` is a single string or a list of at most one
+    string; more than one raises ValueError."""
+    if isinstance(subheadings, str):
+        subheadings = [subheadings]
+    elif subheadings is None:
+        subheadings = []
+    else:
+        subheadings = list(subheadings)
+    if len(subheadings) > 1:
+        raise ValueError("research_doc supports at most one subheading")
     bullets = research_findings(mention, first_symbol=first_symbol, objectmother=objectmother,
                                 extra_findings=extra_findings)
     parts = [L.RESEARCH_HEAD, ""]
     if intro:
         parts.extend([intro, ""])
     if subheadings:
-        for i, heading in enumerate(subheadings):
-            parts.extend(["## " + heading, ""])
-            if i == 0:
-                parts.append(bullets)
-        parts.append("")
-    else:
-        parts.extend([bullets, ""])
+        parts.extend(["## " + subheadings[0], ""])
+    parts.extend([bullets, ""])
     parts.append(summary)
     return "\n".join(parts)
 
@@ -52,7 +57,7 @@ GOOD_FLAT = research_doc("src/A.cs")
 FINDINGS = research_findings("src/A.cs", objectmother=False, extra_findings=(TOTAL_FINDING,))
 GOOD_INNER = research_doc("src/A.cs",
                           intro="Read `src/A.cs` and its close collaborators before touching anything.",
-                          subheadings=("Findings",), objectmother=False, extra_findings=(TOTAL_FINDING,),
+                          subheadings="Findings", objectmother=False, extra_findings=(TOTAL_FINDING,),
                           summary=RESEARCH_SUMMARY_OBJ)
 
 class RefactoringResearch(PromptMentions, unittest.TestCase):
@@ -105,12 +110,10 @@ class ResearchInnerH2(unittest.TestCase):   # the research section ends at the d
         self.assertTrue(L.research_ok(self.GOOD, ["src/A.cs"]))
 
     def test_several_inner_h2_headings_pass_research_ok(self):
-        text = ("## Refactoring research\n\nRead `src/A.cs` and its close collaborators before touching anything.\n\n"
-                "## Findings\n\n- `src/A.cs` `Save()`: 80-line method with duplicated validation; extract a specification "
-                "object (in scope).\n- `src/A.cs` `status` strings: primitive obsession; a value object would make the "
-                "rules explicit (follow-up: filed).\n\n"
-                "## Notes\n\n- `src/A.cs` `Total()`: long conditional chain; one strategy per pricing rule keeps it "
-                "readable (in scope).\n\nIn scope: extract the specification object. Follow-up: the status value object.")
+        intro = "Read `src/A.cs` and its close collaborators before touching anything."
+        findings = "\n".join(FINDINGS.splitlines()[:-1])   # the `Total()` bullet lives under `## Notes`
+        text = "\n".join([L.RESEARCH_HEAD, "", intro, "", "## Findings", "", findings, "",
+                          "## Notes", "", TOTAL_FINDING, "", RESEARCH_SUMMARY_OBJ])
         self.assertTrue(L.research_ok(text, ["src/A.cs"]))
 
     def test_inner_h2_still_rejects_thin_research(self):
