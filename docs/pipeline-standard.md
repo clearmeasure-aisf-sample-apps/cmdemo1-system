@@ -200,3 +200,7 @@ Alternative: a new repo `cmdemo1-pipeline`. It gives a cleaner blast radius and 
 Findings go to one issue labelled `std-drift` (opened or commented while anything drifts, closed on the next clean run). Until every repository has finished its rollout step, the issue lists the repositories not yet on the standard; that list is the rollout's to-do list. Repair a finding by moving the repository forward, never by loosening the standard.
 
 **Report-only switch.** `system.json` `pipelineStandardDrift.reportOnly` is `true` during the rollout: the nightly run still updates the `std-drift` issue but does not fail main. Setting it to `false` (enforcing) is the final rollout step, after step 14 (org ruleset); from then on any drift fails the run.
+
+## Red build (P1 and R6)
+
+A red build of a commit is a **completed failure** (failure, timed_out, startup_failure, action_required) of a **default-branch** run on that commit, triggered by push or merge queue. A cancelled run is not red, a run of another branch that shares the commit (a branch created at master's head) is not that commit's build, and scheduled or dispatched monitoring runs never count (owner, 2026-11-21). ui-auto-promote flag 1 applies it (#1313); std-release step R6 applies it before a release (std `gates.promotion.redBuild`).
