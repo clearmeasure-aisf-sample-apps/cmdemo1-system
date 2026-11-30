@@ -154,3 +154,46 @@ def driver_with_gh(dispatch, **driver_kw):
     d = make_driver(**driver_kw)
     d.gh = fake_gh(dispatch)
     return d, d.gh
+
+
+@contextlib.contextmanager
+def patched_driver_env(run=None, sleep=None, gpu_health=None, time=None, gpu_for_item=None, research_ok=None):
+    """fake_home() plus, when given, L.subprocess.run and L.run_cmd = run (Driver.sh calls the latter) and L.time.sleep = sleep, and the item_loop module
+    attributes named gpu_health, time, gpu_for_item and research_ok set to the values passed (None leaves an
+    attribute unchanged); yields fake_home's temp dir path and restores every patched attribute in a finally
+    block (fake_home restores L.HOME). Shared here (#1260) so the stage-behavior tests that moved to test_stages.py
+    reuse it without forking it; test_item_loop.py imports it from here."""
+    old_run, old_run_cmd, old_sleep = L.subprocess.run, L.run_cmd, L.time.sleep
+    overrides = {"gpu_health": gpu_health, "time": time, "gpu_for_item": gpu_for_item, "research_ok": research_ok}
+    old = {name: getattr(L, name) for name, v in overrides.items() if v is not None}
+    with fake_home() as h:
+        if run is not None: L.subprocess.run = L.run_cmd = run
+        if sleep is not None: L.time.sleep = sleep
+        for name, v in overrides.items():
+            if v is not None: setattr(L, name, v)
+        try:
+            yield h
+        finally:
+            for name in reversed(old): setattr(L, name, old[name])
+            L.subprocess.run, L.run_cmd = old_run, old_run_cmd
+            L.time.sleep = old_sleep
+
+class Clock:  # fake time module: one sleep() jumps past GPU_WAIT_H so st_gpu's wait loop exits after one iteration
+    def __init__(self, t=1e9): self.t = float(t)
+    def time(self): return self.t
+    def sleep(self, s): self.t += L.GPU_WAIT_H * 3600 + 1
+
+class FakeTime:  # raw-advancing fake time module: sleep(s) just adds s to the clock
+    def __init__(self, t=1e9): self.t = t
+    def time(self): return self.t
+    def sleep(self, s): self.t += s
+
+def pi_stub(result, calls=None):
+    """Driver.pi replacement: returns a callable with the Driver.pi signature (name, prompt, timeout=L.PI_TASK_TIMEOUT_S, gpu=None)
+    that appends each call's name to calls (when given) and returns a PiRun whose .ok is result: a bool, or a callable
+    taking the calls list and returning a bool."""
+    def pi(name, prompt, timeout=L.PI_TASK_TIMEOUT_S, gpu=None):
+        if calls is not None: calls.append(name)
+        ok = result(calls) if callable(result) else result
+        return L.PiRun(result="PASS" if ok else "FAIL", gpu=None, rc=0 if ok else 1)
+    return pi
