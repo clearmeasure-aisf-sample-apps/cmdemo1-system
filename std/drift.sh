@@ -76,8 +76,18 @@ while IFS=$'\t' read -r repo std; do
     finding "$repo" "pipeline.json missing or not JSON on $branch"
   else
     lang=$(echo "$cfg" | jq -r '.language // ""')
-    for key in coverage.baselineFile crap.baselineFile qodana.baseline; do
-      val=$(echo "$cfg" | jq -r --arg k "$key" 'getpath($k | split(".")) // ""')
+    if [ "$lang" = "powershell" ]; then
+      # std-v1.3 profile: coverage, CRAP and Qodana are declared "n/a: <reason>"; G2 ratchets against the PSScriptAnalyzer baseline.
+      for key in coverage crap qodana; do
+        val=$(echo "$cfg" | jq -r --arg k "$key" '.[$k] | if type == "string" then . else "" end')
+        case "$val" in "n/a: "?*) ;; *) finding "$repo" "pipeline.json $key must be 'n/a: <reason>' in the powershell profile (found '${val:-not a string}')" ;; esac
+      done
+      keys="psscriptanalyzer.baselineFile"
+    else
+      keys="coverage.baselineFile crap.baselineFile qodana.baseline"
+    fi
+    for key in $keys; do
+      val=$(echo "$cfg" | jq -r --arg k "$key" 'try getpath($k | split(".")) catch "" | . // ""')
       if [ "$val" = "n/a" ] && [ "$key" = "qodana.baseline" ] && [ "$lang" = "none" ]; then continue; fi
       if [ -z "$val" ] || [ "$val" = "n/a" ]; then finding "$repo" "pipeline.json $key is '${val:-missing}' (the gate would be skipped)"; continue; fi
       raw "$repo" "$branch" "$val" >/dev/null || finding "$repo" "pipeline.json $key points at $val, which is not on $branch"
