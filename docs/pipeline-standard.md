@@ -221,7 +221,7 @@ Alternative: a new repo `cmdemo1-pipeline`. It gives a cleaner blast radius and 
 
 Findings go to one issue labelled `std-drift` (opened or commented while anything drifts, closed on the next clean run). Until every repository has finished its rollout step, the issue lists the repositories not yet on the standard; that list is the rollout's to-do list. Repair a finding by moving the repository forward, never by loosening the standard.
 
-**Report-only switch.** `system.json` `pipelineStandardDrift.reportOnly` is `true` during the rollout: the nightly run still updates the `std-drift` issue but does not fail main. Setting it to `false` (enforcing) is the final rollout step, after step 14 (org ruleset); from then on any drift fails the run.
+**Report-only switch.** `system.json` `pipelineStandardDrift.reportOnly` was `true` during the rollout (the nightly run updated the `std-drift` issue but did not fail). It is `false` since the final rollout step (16, after step 14's org ruleset `cmdemo1-deployables`): any drift updates the issue and fails the run.
 
 ## Red build (P1 and R6)
 
@@ -237,6 +237,9 @@ Decision, Jeffrey Palermo, Nov 29 2026: tags are immutable.
   1. A PR adds `std/std-vX.Y.json` with its `changes` list.
   2. std-selftest is green on main.
   3. Tag the merge commit `std-vX.Y`.
+- **std-release `release` (std-v1.4).** Optional in pipeline.json, for a deployable whose build job (not std-ci) makes its packages:
+  `"release": { "artifacts": [{"name": "...", "path": "packages"}], "prepare": "pwsh -File scripts/ci/release-prepare.ps1", "image": {"dockerfile": "Dockerfile", "context": ".", "repository": "<slug>/<deployable>"}, "packages": ["packages/X.Database.{version}.nupkg"], "channel": "Default" }`.
+  Order: R4 and R6, download, prepare (env VERSION, RUN_ID, RUN_URL, BUILT_AT, GH_TOKEN), packages, image (built, pushed, locked), push packages, release. Keep std-ci's `artifact.kind` at `n/a` with `release.image`.
 - **std-ref fails closed (std-v1.3).** std-ci and std-release check out only a released tag (`std-vX` or `std-vX.Y`), without credentials, into `.std`; `self` is accepted only in cmdemo1-system (std-selftest), which uses its own checkout. Any other value fails the job.
 - **Consumers pin exact tags.** `system.json` `pipelineStandard` names the tag for each deployable and pipeline repository. The repo's workflow uses `std-ci.yml@std-vX.Y` with `std-ref: std-vX.Y`. std-ci reads `std/<std-ref>.json`. std-drift reports any repo whose pin differs from system.json.
 - **Rolling forward:** first a system PR changes `pipelineStandard`, then each repo gets a PR that changes its pin. Drift shows the repos that are still behind.
@@ -247,3 +250,4 @@ Decision, Jeffrey Palermo, Nov 29 2026: tags are immutable.
 | std-v1.1 | (merge of this PR) | R6 red-build rule in std-release (#1314); std-ci reads `std/<std-ref>.json`; checkout v7.0.1 and qodana-action v2026.3 (Dependabot) |
 | std-v1.3 | (merge of this PR) | Language profile `powershell` (rollout step 13): PowerShell parse, Bicep build and Terraform validate (G1), PSScriptAnalyzer ratchet (G2), tests as given; coverage, CRAP, dependencies and Qodana declared n/a. dotnet unchanged |
 | std-v1.2 | (merge of this PR) | G5b CRAP gate compares compiler-generated members (async state machines, closures, local functions) without their ordinal numbers, so adding a method no longer makes baselined ones NEW; thresholds unchanged |
+| std-v1.4 | (merge of this PR) | std-release `release` block (rollout step 12, workorders): extra artifacts, a prepare hook (build facts), an image built from the build's binaries, extra Octopus packages, a channel; tags write- and delete-locked. Gates unchanged |

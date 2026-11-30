@@ -1,0 +1,26 @@
+# This repository's own CI on the pipeline standard (rollout step 13): std-ci, language powershell (pipeline.json).
+# G1 PowerShell parse, Bicep build and Terraform validate; G2 PSScriptAnalyzer against psscriptanalyzer-baseline.json
+# (only goes down); G3+G4 scripts/ci/std-tests.sh; G6 CodeQL for the workflows; G8 secret scan. env-checks keeps its
+# what-if preview and stays required until "ci / Pipeline result" joins the main ruleset.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: clearmeasure-aisf-sample-apps/cmdemo1-system/.github/workflows/std-ci.yml@std-v1.3
+    with:
+      std-ref: std-v1.3
+    permissions:
+      contents: read
+      security-events: write
+      actions: read

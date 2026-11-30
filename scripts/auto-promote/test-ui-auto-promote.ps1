@@ -1175,11 +1175,11 @@ Test-Case 'pipeline only, 59 minutes: hold with the promised time' @($d.Decision
 $d = Get-PromotionDecision -Facts (New-Pipe 60 'green')
 Test-Case 'pipeline only, 60 minutes, master green: promote by the override' @($d.Decision, $d.Reason, $d.Note) @('promote', 'pipeline-override')
 Test-Case 'override Sign-off note names the rule' ((Format-PromotionReason -Decision $d -Previous 'uat' -RunUrl 'r1') -like 'Auto-promoted after 60 minutes: pipeline change accepted (owner rule 2026-10-14), master green, no other flag;*run r1') $true
-$d = Get-PromotionDecision -Facts (New-Pipe 5 'green') -OverrideMinutes (Get-PipelineWindowMinutes -TargetName 'uat' -LastEnvironmentName 'prod')
+$d = Get-PromotionDecision -Facts (New-Pipe 5 'green') -OverrideMinutes (Get-PipelineWindowLength -TargetName 'uat' -LastEnvironmentName 'prod')
 Test-Case 'pipeline only before uat, 5 minutes, master green: promote (window holds only prod)' @($d.Decision, $d.Reason) @('promote', 'pipeline-override')
-$d = Get-PromotionDecision -Facts (New-Pipe 5 'pending') -OverrideMinutes (Get-PipelineWindowMinutes -TargetName 'uat' -LastEnvironmentName 'prod')
+$d = Get-PromotionDecision -Facts (New-Pipe 5 'pending') -OverrideMinutes (Get-PipelineWindowLength -TargetName 'uat' -LastEnvironmentName 'prod')
 Test-Case 'pipeline only before uat, master pending: still hold' $d.Decision 'hold'
-$d = Get-PromotionDecision -Facts (New-Pipe 5 'green') -OverrideMinutes (Get-PipelineWindowMinutes -TargetName 'prod' -LastEnvironmentName 'prod')
+$d = Get-PromotionDecision -Facts (New-Pipe 5 'green') -OverrideMinutes (Get-PipelineWindowLength -TargetName 'prod' -LastEnvironmentName 'prod')
 Test-Case 'pipeline only before prod, 5 minutes: hold for the window' $d.Decision 'hold'
 
 # Issue #688: a pipeline-change hold keeps its candidate; a newer tdd release must not restart the 60-minute clock.
@@ -1595,9 +1595,9 @@ Test-Case 'held before title unchanged when flags are not no-commit' (Get-HeldIs
 # --- Per-deployable settings (ui; dashboard and system 2026-11-10 #560; fworker and aisf excluded) ---
 Test-Case 'settings: covered deployables' @($DeployableSettings.Keys | Sort-Object) @('dashboard', 'digitaltwin', 'system', 'ui')
 Test-Case 'settings: promote order' $PromoteOrder @('ui', 'dashboard', 'system', 'digitaltwin')
-# The twin (pipeline standard step 10): its own repository, and prod paused while its database is full (twin #96).
+# The twin (pipeline standard step 10): its own repository; prod no longer paused (its database has room, twin #96).
 Test-Case 'settings: digitaltwin repository' $DeployableSettings.digitaltwin.Repository 'cmdemo1-digitaltwin'
-Test-Case 'settings: digitaltwin prod paused' @($DeployableSettings.digitaltwin.PausedEnvironments) @('prod')
+Test-Case 'settings: digitaltwin nothing paused' @($DeployableSettings.digitaltwin.PausedEnvironments) @()
 $pe = @(@{ Name = 'tdd' }, @{ Name = 'uat' }, @{ Name = 'prod' })
 Test-Case 'paused: none keeps every environment' @(Get-PromotableEnvironments -Environments $pe -Paused @() | ForEach-Object { $_.Name }) @('tdd', 'uat', 'prod')
 Test-Case 'paused: prod stops before prod' @(Get-PromotableEnvironments -Environments $pe -Paused @('prod') | ForEach-Object { $_.Name }) @('tdd', 'uat')
@@ -1605,9 +1605,9 @@ Test-Case 'paused: uat stops uat and everything after it' @(Get-PromotableEnviro
 Test-Case 'paused: none, wrapped in @() as the caller does, counts every environment' @(Get-PromotableEnvironments -Environments $pe -Paused @()).Count 3
 Test-Case 'paused: prod, wrapped in @(), counts tdd and uat' @(Get-PromotableEnvironments -Environments $pe -Paused @('prod')).Count 2
 Test-Case 'paused: tdd only, wrapped in @(), is one environment object' ([string] @(Get-PromotableEnvironments -Environments $pe -Paused @('uat'))[0].Name) 'tdd'
-Test-Case 'pipeline window: 60 minutes before prod' (Get-PipelineWindowMinutes -TargetName 'prod' -LastEnvironmentName 'prod') 60
-Test-Case 'pipeline window: none before uat' (Get-PipelineWindowMinutes -TargetName 'uat' -LastEnvironmentName 'prod') 0
-Test-Case 'pipeline window: unknown last environment keeps the full window' (Get-PipelineWindowMinutes -TargetName 'uat' -LastEnvironmentName '') 60
+Test-Case 'pipeline window: 60 minutes before prod' (Get-PipelineWindowLength -TargetName 'prod' -LastEnvironmentName 'prod') 60
+Test-Case 'pipeline window: none before uat' (Get-PipelineWindowLength -TargetName 'uat' -LastEnvironmentName 'prod') 0
+Test-Case 'pipeline window: unknown last environment keeps the full window' (Get-PipelineWindowLength -TargetName 'uat' -LastEnvironmentName '') 60
 foreach ($n in $DeployableSettings.Keys) {
     $s = $DeployableSettings[$n]
     Test-Case "settings: $n has every key" @(@('ApplicationPaths', 'UnflaggedFolders', 'HealthPath', 'HealthRead', 'BuildPath') | Where-Object { -not $s.ContainsKey($_) }) @()

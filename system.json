@@ -127,7 +127,7 @@
           "env": "AI_OpenAI_ApiKey"
         }
       ],
-      "pipelineStandard": "std-v1.2"
+      "pipelineStandard": "std-v1.4"
     },
     {
       "name": "aisf",
@@ -403,12 +403,12 @@
     },
     {
       "repository": "cmdemo1-system",
-      "pipelineStandard": "std-v1.2",
+      "pipelineStandard": "std-v1.3",
       "note": "This repository: the standard's home. Qodana n/a (no .NET/JS code outside std-fixture)."
     }
   ],
   "pipelineStandardDrift": {
-    "reportOnly": true,
-    "$comment": "std-drift.yml: while true, the nightly drift check updates the std-drift issue with its findings but does not fail. True until rollout step 14 (org ruleset) lands; flipping it to false is the final rollout step (DESIGN.md / docs/pipeline-standard.md), after which drift fails the run."
+    "reportOnly": false,
+    "$comment": "std-drift.yml: false since rollout step 16 (after the org ruleset cmdemo1-deployables, step 14): drift updates the std-drift issue and fails the run. true would only report (the rollout setting)."
   }
 }

@@ -1,0 +1,38 @@
+{
+  "deployable": "system",
+  "version": {
+    "major": 1,
+    "minor": 0
+  },
+  "language": "powershell",
+  "solution": "n/a",
+  "test": {
+    "command": "bash scripts/ci/std-tests.sh",
+    "acceptance": "n/a"
+  },
+  "coverage": "n/a: PowerShell and infrastructure code; no coverage tooling in the powershell profile",
+  "crap": "n/a: no coverage tooling in the powershell profile",
+  "dependencies": "n/a: no package manifest (the .NET code under std-fixture is the dotnet fixture, scanned by std-selftest)",
+  "qodana": "n/a: no free Qodana linter for PowerShell, Bicep or Terraform",
+  "psscriptanalyzer": {
+    "baselineFile": "psscriptanalyzer-baseline.json"
+  },
+  "terraform": {
+    "version": "1.16.4",
+    "dirs": [
+      "octopus",
+      "std-fixture-ps/terraform"
+    ]
+  },
+  "codeql": {
+    "languages": [
+      "actions"
+    ]
+  },
+  "artifact": {
+    "kind": "n/a"
+  },
+  "octopus": {
+    "project": "cmdemo1-system (released by system.yml job system-release)"
+  }
+}

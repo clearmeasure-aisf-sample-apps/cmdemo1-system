@@ -234,7 +234,7 @@ $DeployableSettings = @{
     # project is octopus/twin.tf of this repository, not a system.json deployable, so Repository names its repository.
     # Application: the service, its infrastructure and its deploy scripts. No HTTP health read: "Verify twin" (health
     # gate and replay checks) already ran in the previous environment. PausedEnvironments: never promoted there (and so
-    # nowhere after it) while the entry stands: prod waits until the prod database has room (cmdemo1-digitaltwin #96).
+    # nowhere after it) while the entry stands. Empty since the prod database has room again (cmdemo1-digitaltwin #96).
     digitaltwin = @{
         Repository         = 'cmdemo1-digitaltwin'
         ApplicationPaths   = @('src/**', 'infra/**', 'deploy/scripts/**', 'scripts/**', 'docs/platforms/**')
@@ -243,7 +243,7 @@ $DeployableSettings = @{
         HealthRead         = 'none'
         BuildPath          = ''
         SmokeStep          = ''
-        PausedEnvironments = @('prod')
+        PausedEnvironments = @()
     }
     # AISF and fworker (deprecated) are excluded (#560): do not add them.
 }
@@ -257,7 +257,7 @@ $PromoteOrder = @('ui', 'dashboard', 'system', 'digitaltwin')
 $PipelineOverrideMinutes = 60
 # Owner, Jeffrey Palermo 2026-11-29 10:36 PM PT: the pipeline-change window holds only the promotion to the last
 # environment (prod), right after a real pipeline change. Promotions to earlier environments (uat) with the pipeline flag
-# as the only flag go as soon as master is green and nothing waits (Get-PipelineWindowMinutes).
+# as the only flag go as soon as master is green and nothing waits (Get-PipelineWindowLength).
 # A ripe hold of another deployable is given the free slot first, but only while it is younger than this (no starvation).
 $RipeHoldYieldMaxMinutes = 240
 # GHSA id in a pull request title or body (GitHub Security Advisory).
@@ -771,7 +771,7 @@ function Get-PromotionDecision {
     @{ Decision = $decision; Reason = $reason; Note = $note; Flags = @($flags); Waiting = @($waiting); Passed = @($c.Passed | ForEach-Object Name) }
 }
 
-function Get-PipelineWindowMinutes {
+function Get-PipelineWindowLength {
     # The pipeline-change window before a target: $PipelineOverrideMinutes before the last environment (prod), 0 before
     # any earlier one (owner 2026-11-29). An unknown last environment keeps the full window (fail closed).
     param([string] $TargetName, [string] $LastEnvironmentName, [int] $Minutes = $PipelineOverrideMinutes)
@@ -2544,7 +2544,7 @@ function Get-Evaluation {
         }
         $facts['SecurityAdvisoryOverride'] = $sa
         $facts['PipelineOverride'] = @{ Minutes = ($facts.Now - $finished).TotalMinutes; MasterState = $m.State; MasterEvidence = $masterEvidence }
-        $window = Get-PipelineWindowMinutes -TargetName ([string] $Target.Name) -LastEnvironmentName ([string] (@($envs)[-1].Name))
+        $window = Get-PipelineWindowLength -TargetName ([string] $Target.Name) -LastEnvironmentName ([string] (@($envs)[-1].Name))
         if ($window -lt $PipelineOverrideMinutes) { Say "Pipeline-change window before $($Target.Name): $window minutes (only the promotion to $(@($envs)[-1].Name) waits $PipelineOverrideMinutes)." }
         $decision = Get-PromotionDecision -Facts $facts -OverrideMinutes $window
     }
