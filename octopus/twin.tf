@@ -13,9 +13,32 @@
 # environment, Octopus.Release.CurrentForEnvironment.Number) then "Verify revert" (the health gate on it). The failed
 # deployment stays Failed, so the deployments monitor and auto-promote report it.
 
+# Adopted, not recreated (Nov 29 2026): the project, its process, its four steps and their order as the twin's
+# Terraform made them; the twin's deploy/octopus/terraform forgets them (removed blocks, destroy = false).
 import {
   to = octopusdeploy_project.twin
   id = "Projects-1121"
+}
+
+import {
+  to = octopusdeploy_process.twin
+  id = "deploymentprocess-Projects-1121"
+}
+
+import {
+  for_each = {
+    preflight = "6e5bfeca-b8b5-41d6-a12c-2c1dba967d30"
+    deploy    = "6c184bbc-add8-410c-984a-c5934b6fe433"
+    hooks     = "80bd3fdc-5de0-4c36-94f0-0caf78348961"
+    verify    = "2a8bc0dc-e33e-4e03-84a7-9f2890ee4827"
+  }
+  to = octopusdeploy_process_step.twin[each.key]
+  id = "deploymentprocess-Projects-1121:${each.value}"
+}
+
+import {
+  to = octopusdeploy_process_steps_order.twin
+  id = "deploymentprocess-Projects-1121"
 }
 
 locals {
