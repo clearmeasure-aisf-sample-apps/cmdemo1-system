@@ -184,8 +184,15 @@ $MonitorWorkflowFiles = @('capabilities.yml', 'delivery.yml', 'deployments.yml',
 #                     else (another status code, no answer, a timeout) is retried like an unreachable read.
 #                     httpOk: an HTTP 2xx from HealthPath is Healthy; an answered other status is Unhealthy at once; no
 #                     answer or a timeout is retried like an unreachable read (static sites: dashboard).
+#                     version (static sites since pipeline standard step 7: dashboard): HealthPath is the site's
+#                     /version.json; a 2xx whose JSON names a "version" is Healthy; any other answer is Unhealthy at
+#                     once, including a 2xx HTML page (a static site answers its index.html for a missing file, so a
+#                     bare 2xx proves nothing); no answer or a timeout is retried like an unreachable read.
 #                     none: no HTTP health read (system infra apply: the Verify environment step already ran in the
 #                     previous deployment; Success and a clean task log are the gate).
+#   SmokeStep         the Octopus step that smoke-tests the deployable (pipeline standard P4); '' when it has none yet.
+#                     When the release's process runs that step in the previous environment, the step must have
+#                     ended Success there; a release whose process has no such step there is not asked for it.
 #   BuildPath         where the running app names its commit (ui /_build "commit"; dashboard /build-facts.json
 #                     "commit"). Empty: only the running release's notes name the base commit (system).
 $DeployableSettings = @{
@@ -197,15 +204,19 @@ $DeployableSettings = @{
         HealthPath       = '/_healthcheck/detailed'
         HealthRead       = 'overallStatus'
         BuildPath        = '/_build'
+        SmokeStep        = ''
     }
     # The health dashboard (cmdemo1-dashboard), Static Web Apps. Owner's decision 2026-11-10 (#560): same promotion
     # rules as ui. Application: the Blazor site under src/. Pipeline: the rest (.github/, scripts/, project files).
+    # Pipeline standard step 7 (P3, P4): health is the site's own /version.json, not a bare 2xx of /, and step Smoke
+    # (scripts/smoke-staticwebapp.ps1, step 6) must have passed in the previous environment.
     dashboard = @{
         ApplicationPaths = @('src/**')
         UnflaggedFolders = @()
-        HealthPath       = '/'
-        HealthRead       = 'httpOk'
+        HealthPath       = '/version.json'
+        HealthRead       = 'version'
         BuildPath        = '/build-facts.json'
+        SmokeStep        = 'Smoke'
     }
     # The system repository itself (cmdemo1-system project): environments, infra, Octopus. Owner's decision 2026-11-10
     # (#560). Application: the GitOps tree a system release applies. Pipeline: workflow and build files under .github/
@@ -217,6 +228,7 @@ $DeployableSettings = @{
         HealthPath       = ''
         HealthRead       = 'none'
         BuildPath        = ''
+        SmokeStep        = ''
     }
     # AISF and fworker (deprecated) are excluded (#560): do not add them.
 }
@@ -588,6 +600,36 @@ function ConvertTo-HttpOkStatus {
     ''
 }
 
+function ConvertTo-VersionStatus {
+    # HealthRead version (static site): a 2xx whose JSON names a non-empty "version" is Healthy; any other answered
+    # status or body is Unhealthy at once (a static site answers index.html, 200, for a file it lacks); 0 / no answer is
+    # '' (Invoke-HealthRead tries again).
+    param([int] $StatusCode, [string] $Body)
+    if ($StatusCode -le 0) { return '' }
+    if ($StatusCode -lt 200 -or $StatusCode -ge 300) { return 'Unhealthy' }
+    $j = try { $Body | ConvertFrom-Json -AsHashtable } catch { $null }
+    if ($j -is [Collections.IDictionary] -and $j.ContainsKey('version') -and ([string] $j['version']).Trim()) { return 'Healthy' }
+    'Unhealthy'
+}
+
+function Get-SmokeFacts {
+    # Pipeline standard P4. Process: the release's deployment process snapshot (Steps[].Name, Steps[].Actions[] with
+    # Environments, ExcludedEnvironments, IsDisabled). Children: the previous deployment's task activity (Name, Status).
+    # Required when a step named StepName has an enabled action that runs in EnvironmentId; Status is that step's
+    # activity status, or 'did not run'.
+    param($Process, [object[]] $Children, [string] $EnvironmentId, [string] $StepName)
+    if (-not $StepName -or -not $Process) { return @{ Required = $false; Status = '' } }
+    $runs = @(@($Process.Steps) | Where-Object { [string] $_.Name -eq $StepName } | ForEach-Object { @($_.Actions) } | Where-Object {
+            -not [bool] $_.IsDisabled -and
+            (@($_.Environments).Count -eq 0 -or @($_.Environments) -contains $EnvironmentId) -and
+            (@($_.ExcludedEnvironments) -notcontains $EnvironmentId)
+        })
+    if ($runs.Count -eq 0) { return @{ Required = $false; Status = '' } }
+    $pattern = '^(Step \d+: )?' + [regex]::Escape($StepName) + '$'
+    $activity = @($Children | Where-Object { [string] $_.Name -match $pattern }) | Select-Object -First 1
+    @{ Required = $true; Status = if ($activity) { [string] $activity.Status } else { 'did not run' } }
+}
+
 function Get-LogFindings {
     # The task's raw log: findings, or "task log unreadable" when it is empty, short or lacks the task's own header.
     param([string] $Raw, [string] $TaskId, [string[]] $WarnedSteps = @())
@@ -643,6 +685,9 @@ function Get-PromotionDecision {
     $d = [Collections.Generic.List[string]]::new()
     if ($Facts.PreviousState -ne 'Success') { $d.Add("the deployment to the previous environment ended $($Facts.PreviousState)") }
     foreach ($l in @($Facts.LogFindings)) { if ($l) { $d.Add("log: $l") } }
+    if ($Facts.ContainsKey('SmokeRequired') -and [bool] $Facts.SmokeRequired -and [string] $Facts.SmokeStatus -ne 'Success') {
+        $d.Add("smoke: step $($Facts.SmokeStep) in the previous environment ended $($Facts.SmokeStatus)")
+    }
     $healthRequired = -not ($Facts.ContainsKey('HealthRequired') -and -not [bool] $Facts.HealthRequired)
     if ($d.Count -eq 0 -and $healthRequired) {
         if (-not $Facts.HealthAddressKnown) { $waiting.Add("health address unknown: the address of $Name in the previous environment could not be read") }
@@ -2273,7 +2318,16 @@ function Get-Evaluation {
     $prevDeployment = (@(Get-ReleaseDeployments $Release.Id | Where-Object { $_.EnvironmentId -eq $Previous.Id } | Sort-Object { Get-Utc $_.Created } -Descending) | Select-Object -First 1)
     $prevTask = Invoke-Octopus "/api/tasks/$($prevDeployment.TaskId)"
     $finished = Get-Utc $prevTask.CompletedTime
-    $warned = @((Invoke-Octopus "/api/tasks/$($prevTask.Id)/details?verbose=false").ActivityLogs[0].Children | Where-Object { $_.Status -eq 'SuccessWithWarning' } | ForEach-Object Name)
+    $activity = @((Invoke-Octopus "/api/tasks/$($prevTask.Id)/details?verbose=false").ActivityLogs[0].Children)
+    $warned = @($activity | Where-Object { $_.Status -eq 'SuccessWithWarning' } | ForEach-Object Name)
+    $smokeStep = if ($Settings.ContainsKey('SmokeStep')) { [string] $Settings.SmokeStep } else { '' }
+    $smoke = @{ Required = $false; Status = '' }
+    if ($smokeStep) {
+        # The release's own process snapshot: a release made before its Smoke step existed is not asked for it.
+        $process = Invoke-Octopus "/api/$space/deploymentprocesses/$($Release.ProjectDeploymentProcessSnapshotId)"
+        $smoke = Get-SmokeFacts -Process $process -Children $activity -EnvironmentId ([string] $Previous.Id) -StepName $smokeStep
+    }
+    $facts += @{ SmokeRequired = $smoke.Required; SmokeStatus = $smoke.Status; SmokeStep = $smokeStep }
     $raw = try { [string] (Invoke-Octopus "/api/tasks/$($prevTask.Id)/raw") } catch { '' }
     $findings = @(Get-LogFindings -Raw $raw -TaskId $prevTask.Id -WarnedSteps $warned)
     $key = Get-StateKey ([string] $prevDeployment.Id)
@@ -2289,7 +2343,8 @@ function Get-Evaluation {
             # The function travels as a value: a closure does not see the script's own functions.
             'ready' { $toReady = ${function:ConvertTo-ReadyStatus}; { $w = Invoke-WebRequest -Uri $uri -TimeoutSec 30 -SkipHttpErrorCheck; & $toReady -StatusCode ([int] $w.StatusCode) -Body ([string] $w.Content) }.GetNewClosure() }
             'httpOk' { $toHttp = ${function:ConvertTo-HttpOkStatus}; { $w = Invoke-WebRequest -Uri $uri -TimeoutSec 30 -SkipHttpErrorCheck; & $toHttp -StatusCode ([int] $w.StatusCode) }.GetNewClosure() }
-            default { throw "HealthRead $($Settings.HealthRead) of $Deployable is not known (overallStatus, ready, httpOk or none)" }
+            'version' { $toVersion = ${function:ConvertTo-VersionStatus}; { $w = Invoke-WebRequest -Uri $uri -TimeoutSec 30 -SkipHttpErrorCheck -Headers @{ 'Cache-Control' = 'no-cache' }; $b = if ($w.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($w.Content) } else { [string] $w.Content }; & $toVersion -StatusCode ([int] $w.StatusCode) -Body $b }.GetNewClosure() }
+            default { throw "HealthRead $($Settings.HealthRead) of $Deployable is not known (overallStatus, ready, httpOk, version or none)" }
         }
         $r = Invoke-HealthRead -Reader $reader
         if ($r.Attempts -gt 1) { Say "Health read: $($r.Status) after $($r.Attempts) attempts." }
