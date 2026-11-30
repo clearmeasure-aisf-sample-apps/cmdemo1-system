@@ -3260,4 +3260,122 @@ class ParseJsonList(unittest.TestCase):   # item_loop.py: one module-level helpe
         self.assertEqual(L.parse_json_list("[1, 2"), [])   # truncated, not valid JSON
 
 
+class TestItemGithub(unittest.TestCase):
+    """cmdemo1-system#1135: ItemGithub is unit-testable in isolation with a fake runner and no network: comment
+    pacing (never two comments within a minute), issue vs PR target, board lookup caching item_id, missing board
+    item is a logged no-op, move records column, wake does unassign + assign."""
+
+    def fake_gh(self, stdout=""):
+        """A recorder standing in for Driver.gh: captures every call's argv and kwargs and answers with a
+        CompletedProcess carrying `stdout` (the last reply wins)."""
+        calls = []
+        def gh(*a, **k):
+            calls.append((list(a), dict(k)))
+            return L.subprocess.CompletedProcess(a, 0, stdout, "")
+        gh.calls = calls
+        return gh
+
+    def make(self, gh, s=None, dry=False):
+        """ObjectMother: an ItemGithub with the fakes injected, exactly as Driver.__init__ wires it."""
+        s = s if s is not None else {"repo": "cmdemo1-system"}
+        saved, logged, log_files = [], [], []
+        def save(**kw):
+            saved.append(kw); s.update(kw)   # the state dict is what lookup reads back, as with the store
+        return L.ItemGithub(gh, save, lambda m: logged.append(m), dry,
+                            f"{L.ORG}/cmdemo1-system", 42, s, lambda n, t: (log_files.append((n, t)), os.path.join("logs", n))[1],
+                            "cmdemo1-system"), {"saved": saved, "logged": logged, "log_files": log_files}
+
+    def test_comment_pacing_never_two_comments_within_a_minute(self):
+        gh = self.fake_gh()
+        s = {"last_comment_at": L.iso()}
+        ig, _ = self.make(gh, s)
+        slept = []
+        with mock.patch.object(L.time, "sleep", side_effect=lambda sec: slept.append(sec)):
+            ig.comment("a follow-up")
+        self.assertTrue(slept and 0 < slept[0] <= 65, f"a comment inside a minute of the last must pace: {slept}")
+        # an older last comment (more than a minute ago) does not sleep
+        gh2 = self.fake_gh()
+        s2 = {"last_comment_at": (L.now() - L.dt.timedelta(seconds=70)).isoformat()}
+        ig2, _ = self.make(gh2, s2)
+        slept2 = []
+        with mock.patch.object(L.time, "sleep", side_effect=lambda sec: slept2.append(sec)):
+            ig2.comment("later")
+        self.assertEqual(slept2, [])
+
+    def test_dry_run_comment_does_not_pace(self):
+        gh = self.fake_gh()
+        ig, rec = self.make(gh, {"last_comment_at": L.iso()}, dry=True)
+        slept = []
+        with mock.patch.object(L.time, "sleep", side_effect=lambda sec: slept.append(sec)):
+            ig.comment("drafted")
+        self.assertEqual(slept, [])
+        self.assertIn("drafted (dry-run)", " ".join(rec["logged"]))
+
+    def test_comment_targets_issue_and_pr(self):
+        gh = self.fake_gh()
+        s = {"pr": 7}
+        ig, rec = self.make(gh, s, dry=True)
+        ig.comment("on the issue")
+        ig.comment("on the pr", pr=True)
+        (a1, k1), (a2, k2) = gh.calls
+        self.assertEqual(a1[:3], ["issue", "comment", "42"]); self.assertIn("-R", a1); self.assertIn(f"{L.ORG}/cmdemo1-system", a1)
+        self.assertEqual(a2[:3], ["pr", "comment", "7"])
+        self.assertTrue(k1.get("write") and k2.get("write"))
+        self.assertEqual(k1.get("timeout"), L.TIMEOUTS["api"])   # the comment body is drafted to a log file before posting
+        self.assertEqual(len(rec["log_files"]), 2)
+        self.assertTrue(all(n.startswith("comment-") for n, _ in rec["log_files"]))
+        self.assertEqual([b for _, b in rec["log_files"]], ["on the issue", "on the pr"])
+
+    def test_board_lookup_caches_item_id(self):
+        gh = self.fake_gh(json.dumps({"data": {"repository": {"issue": {"projectItems": {"nodes": [
+            {"id": "other", "project": {"id": "not-the-project"}},
+            {"id": "ITEM_1", "project": {"id": L.PROJECT}},]}}}}}))
+        s = {}
+        ig, rec = self.make(gh, s)
+        self.assertEqual(ig.lookup_board_item(), "ITEM_1")
+        self.assertEqual(rec["saved"], [{"item_id": "ITEM_1"}])   # the id is saved so the next round does not look it up again
+        calls_before = len(gh.calls)
+        self.assertEqual(ig.lookup_board_item(), "ITEM_1")
+        self.assertEqual(len(gh.calls), calls_before, "a cached item_id must not hit gh again")
+        # an item_id already in state is served without any gh call at all
+        gh3 = self.fake_gh()
+        ig3, _ = self.make(gh3, {"item_id": "SEED"})
+        self.assertEqual(ig3.lookup_board_item(), "SEED"); self.assertEqual(gh3.calls, [])
+
+    def test_missing_board_item_is_a_logged_noop(self):
+        gh = self.fake_gh(json.dumps({"data": {"repository": {"issue": {"projectItems": {"nodes": [
+            {"id": "other", "project": {"id": "not-the-project"}}]}}}}}))
+        ig, rec = self.make(gh, {})
+        self.assertIsNone(ig.lookup_board_item())
+        self.assertEqual(rec["logged"], ["board item not found; skipping move"])
+        ig.move("Review")   # no item: move is a no-op, no item-edit is attempted
+        self.assertNotIn(["project", "item-edit"], [a[:2] for a, _ in gh.calls])
+        self.assertEqual(rec["saved"], [])
+
+    def test_move_records_column(self):
+        gh = self.fake_gh()
+        ig, rec = self.make(gh, {"item_id": "ITEM_1"})
+        ig.move("Review")
+        a, k = gh.calls[0]
+        self.assertEqual(a[:2], ["project", "item-edit"])
+        self.assertEqual(a[a.index("--id") + 1], "ITEM_1")
+        self.assertEqual(a[a.index("--project-id") + 1], L.PROJECT)
+        self.assertEqual(a[a.index("--single-select-option-id") + 1], L.STATUS["Review"])
+        self.assertTrue(k.get("write"))
+        self.assertEqual(rec["saved"], [{"column": "Review"}])
+        self.assertEqual(rec["logged"], ["board -> Review"])
+
+    def test_wake_does_unassign_plus_assign(self):
+        gh = self.fake_gh()
+        ig, rec = self.make(gh, {})
+        ig.wake_bot("re-check after a green build")
+        self.assertEqual(rec["saved"], [{"wake_reason": "re-check after a green build"}])
+        (a1, _), (a2, _) = gh.calls
+        full = f"{L.ORG}/cmdemo1-system"
+        self.assertEqual(a1[0:3], ["api", "-X", "DELETE"]); self.assertIn(f"repos/{full}/issues/42/assignees", a1)
+        self.assertEqual(a2[0:3], ["api", "-X", "POST"]); self.assertIn(f"repos/{full}/issues/42/assignees", a2)
+        self.assertEqual(a1[a1.index("-f") + 1], f"assignees[]={L.BOT}")
+        self.assertIn("woke the bot", rec["logged"][0])
+
+
 if __name__ == "__main__": unittest.main()
