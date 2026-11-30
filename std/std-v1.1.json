@@ -1,0 +1,93 @@
+{
+  "$comment": "cmdemo1 pipeline standard v1.1: the gates and thresholds every deployable's pipeline enforces. std-ci and std-release read this file from the exact tag a repository pins (std-vX.Y, immutable; system.json pipelineStandard names it and std-drift checks the pin). Never edit a released std-vX.Y.json: add std-vX.(Y+1).json for a compatible change, std-v(X+1).0.json for a breaking one (docs/pipeline-standard.md, Versioning).",
+  "version": "std-v1.1",
+  "gates": {
+    "build": {
+      "warningsAsErrors": true
+    },
+    "integrationBuild": {
+      "timeoutMinutes": 10,
+      "breachFails": true,
+      "$comment": "Owner, Jeffrey Palermo, Nov 29 2026: integration builds take 10 minutes max for every application. Never raise."
+    },
+    "format": {
+      "required": true
+    },
+    "coverage": {
+      "ratchet": true,
+      "minimumLineRate": 0.0
+    },
+    "crap": {
+      "maxThreshold": 30,
+      "thresholdMayOnlyGoDown": true,
+      "noNewMethodsOverThreshold": true
+    },
+    "qodana": {
+      "required": true,
+      "linters": {
+        "dotnet": "jetbrains/qodana-cdnet:latest"
+      },
+      "failThreshold": 0,
+      "baselineRequired": true
+    },
+    "codeql": {
+      "querySuite": "security-extended",
+      "failOnSeverity": [
+        "critical",
+        "high"
+      ]
+    },
+    "dependencies": {
+      "failOnSeverity": [
+        "critical",
+        "high"
+      ]
+    },
+    "secrets": {
+      "tool": "gitleaks",
+      "version": "8.30.1"
+    },
+    "acceptance": {
+      "requiredWhenSuiteExists": true
+    },
+    "smoke": {
+      "requiredIn": [
+        "tdd",
+        "uat",
+        "prod"
+      ],
+      "readOnlyIn": [
+        "uat",
+        "prod"
+      ]
+    },
+    "promotion": {
+      "healthReads": 2,
+      "minutesApart": 5,
+      "minutesAfterDeploy": 10,
+      "redBuild": {
+        "branches": "default",
+        "completedConclusions": [
+          "failure",
+          "timed_out",
+          "startup_failure",
+          "action_required"
+        ],
+        "ignore": [
+          "cancelled",
+          "runs of other branches on the same commit",
+          "scheduled and dispatched (monitoring) runs"
+        ],
+        "$comment": "Nov 29 2026 (#1310): only a completed failure of a default-branch run is a red build. Used by ui-auto-promote flag 1 and std-release R6.",
+        "events": [
+          "push",
+          "merge_group"
+        ]
+      }
+    }
+  },
+  "changes": [
+    "R6 in std-release: a red build is a completed failure of a default-branch push/merge-queue run (gates.promotion.redBuild, #1310, #1314)",
+    "actions/checkout v7.0.1 and JetBrains/qodana-action v2026.3 in std-ci and std-release (Dependabot #1304, #1305)"
+  ]
+}

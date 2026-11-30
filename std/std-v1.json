@@ -64,26 +64,7 @@
     "promotion": {
       "healthReads": 2,
       "minutesApart": 5,
-      "minutesAfterDeploy": 10,
-      "redBuild": {
-        "branches": "default",
-        "completedConclusions": [
-          "failure",
-          "timed_out",
-          "startup_failure",
-          "action_required"
-        ],
-        "ignore": [
-          "cancelled",
-          "runs of other branches on the same commit",
-          "scheduled and dispatched (monitoring) runs"
-        ],
-        "$comment": "Nov 29 2026 (#1310): only a completed failure of a default-branch run is a red build. Used by ui-auto-promote flag 1 and std-release R6.",
-        "events": [
-          "push",
-          "merge_group"
-        ]
-      }
+      "minutesAfterDeploy": 10
     }
   }
 }
