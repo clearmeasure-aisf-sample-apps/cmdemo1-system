@@ -426,6 +426,17 @@ function Test-PromoterCheckRun {
     ($WorkflowName -eq 'ui-auto-promote') -or ($WorkflowPath -eq '.github/workflows/ui-auto-promote.yml')
 }
 
+function Test-NotABuildOfTheReleaseRun {
+    # Flag 1 counts only builds of the default branch that ended (Nov 29 2026, issue #1310): an Actions run of another
+    # branch that happens to share the commit (a branch created at master's head, its PR-environment run) is not the
+    # release's build, and a cancelled run (superseded or stopped) is not a failure. A check run whose Actions run could
+    # not be read (empty branch) still counts: fail closed. Commit statuses and non-Actions check runs are unaffected.
+    param([string] $Conclusion, [string] $RunBranch, [string] $DefaultBranch)
+    if ($Conclusion -eq 'cancelled') { return $true }
+    if (-not $RunBranch -or -not $DefaultBranch) { return $false }
+    $RunBranch -ne $DefaultBranch
+}
+
 function Test-MonitorCheckRun {
     # A check run of a monitoring workflow (owner 2026-11-21, $MonitorWorkflowFiles) is not a build or test of the commit:
     # left out of flag 1 and of master's state, like the promoter's own runs. By workflow file only; an unreadable
@@ -2203,6 +2214,7 @@ function Get-CommitChecks([string] $Sha) {
     # workflow name, so each Actions run id is read once. A read that fails is counted, not ignored.
     $checks = [Collections.Generic.List[object]]::new(); $page = 1; $ignored = 0
     $workflowByRun = @{}
+    $defaultBranch = ''
     do {
         $r = Invoke-Gh @("repos/$appRepo/commits/$Sha/check-runs?per_page=100&page=$page")
         foreach ($c in @($r.check_runs)) {
@@ -2212,10 +2224,10 @@ function Get-CommitChecks([string] $Sha) {
             $workflowPath = ''
             if ($runId) {
                 if (-not $workflowByRun.ContainsKey($runId)) {
-                    $workflowByRun[$runId] = @{ Name = ''; Path = '' }
+                    $workflowByRun[$runId] = @{ Name = ''; Path = ''; Branch = '' }
                     try {
                         $run = Invoke-Gh @("repos/$appRepo/actions/runs/$runId")
-                        $workflowByRun[$runId] = @{ Name = [string] $run.name; Path = [string] $run.path }
+                        $workflowByRun[$runId] = @{ Name = [string] $run.name; Path = [string] $run.path; Branch = [string] $run.head_branch }
                     }
                     catch {
                         # Fail closed: an unreadable workflow is not treated as the promoter.
@@ -2226,6 +2238,11 @@ function Get-CommitChecks([string] $Sha) {
             }
             if (Test-PromoterCheckRun -WorkflowName $workflowName -WorkflowPath $workflowPath) { $ignored++; continue }
             if (Test-MonitorCheckRun -WorkflowPath $workflowPath) { $ignored++; continue }
+            $runBranch = if ($runId) { [string] $workflowByRun[$runId].Branch } else { '' }
+            if ($runId -and -not $defaultBranch) {
+                try { $defaultBranch = [string] (Invoke-Gh @("repos/$appRepo")).default_branch } catch { $defaultBranch = '' }
+            }
+            if ($runId -and (Test-NotABuildOfTheReleaseRun -Conclusion ([string] $c.conclusion) -RunBranch $runBranch -DefaultBranch $defaultBranch)) { $ignored++; continue }
             $checks.Add(@{ Name = $c.name; State = ConvertTo-CheckState $c.status $c.conclusion; Url = $c.html_url })
         }
         $page++

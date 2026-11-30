@@ -87,6 +87,15 @@ foreach ($wf in 'capabilities', 'deployments', 'delivery', 'workitems', 'drift',
 foreach ($wf in 'system', 'env-checks', 'build', 'release', 'refactoring-rationale', 'ui-auto-promote') {
     Test-Case "workflow $wf is not a monitor" (Test-MonitorCheckRun -WorkflowPath ".github/workflows/$wf.yml") $false
 }
+# Flag 1 counts only ended builds of the default branch (issue #1310): other branches' runs and cancelled runs are not.
+Test-Case 'cancelled run of master is not a red build' (Test-NotABuildOfTheReleaseRun -Conclusion 'cancelled' -RunBranch 'master' -DefaultBranch 'master') $true
+Test-Case 'cancelled run of a branch is not a red build' (Test-NotABuildOfTheReleaseRun -Conclusion 'cancelled' -RunBranch 'cursor/std-step2-dependabot' -DefaultBranch 'master') $true
+Test-Case 'failed run of another branch on the same commit is not the release build' (Test-NotABuildOfTheReleaseRun -Conclusion 'failure' -RunBranch 'cursor/std-step2-dependabot' -DefaultBranch 'master') $true
+Test-Case 'failed run of master is a red build' (Test-NotABuildOfTheReleaseRun -Conclusion 'failure' -RunBranch 'master' -DefaultBranch 'master') $false
+Test-Case 'timed-out run of main is a red build' (Test-NotABuildOfTheReleaseRun -Conclusion 'timed_out' -RunBranch 'main' -DefaultBranch 'main') $false
+Test-Case 'pending run of master still counts' (Test-NotABuildOfTheReleaseRun -Conclusion '' -RunBranch 'master' -DefaultBranch 'master') $false
+Test-Case 'unreadable run branch still counts (fail closed)' (Test-NotABuildOfTheReleaseRun -Conclusion 'failure' -RunBranch '' -DefaultBranch 'master') $false
+Test-Case 'unknown default branch still counts (fail closed)' (Test-NotABuildOfTheReleaseRun -Conclusion 'failure' -RunBranch 'feature' -DefaultBranch '') $false
 Test-Case 'unreadable workflow is not a monitor' (Test-MonitorCheckRun -WorkflowPath '') $false
 Test-Case 'monitor file name outside .github/workflows is not a monitor' (Test-MonitorCheckRun -WorkflowPath 'other/deployments.yml') $false
 $monitorsRedAndPending = Select-ReleaseChecks @(
