@@ -958,6 +958,68 @@ class PiReviewDefault(unittest.TestCase):
         self.assertTrue(v.is_infra)
         self.assertFalse(v.is_fail)
 
+    def test_json_body_reaches_the_prompt(self):
+        """The pr/issue bodies read via `--json body` reach the review prompt (the JSON "body" field, not raw stdout)."""
+        prompts = []
+        def runner(cmd, **kw):
+            prompts.append(open(cmd[cmd.index("--prompt-file") + 1]).read())
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "PASS", "gpu": "ts3"}) + "\n", "")
+        gh = FakeGh(pr_body="the PR body from json\n", issue_body="the issue body from json\n", diff="")
+        W.pi_review("cmdemo1-workorders", 100, 99, "ts3", gh=gh, runner=runner)
+        # the view calls must ask for `--json body` (not, say, a `-q .body` query)
+        views = [c for c in gh.calls if c[1] == "view"]   # the two `pr view` / `issue view` calls
+        self.assertEqual(len(views), 2)
+        for args in views:
+            self.assertIn("--json", args)
+            self.assertEqual(args[args.index("--json") + 1], "body")
+        prompt = prompts[0]
+        self.assertIn("the PR body from json", prompt)
+        self.assertIn("the issue body from json", prompt)
+
+    def test_error_output_never_reaches_the_prompt(self):
+        """A failed pr/issue view (non-zero rc) contributes an empty body; its error output never reaches the prompt."""
+        err = "gh: could not resolve pr (token expired: SECRET-TOKEN-VALUE)"
+        prompts = []
+        def runner(cmd, **kw):
+            prompts.append(open(cmd[cmd.index("--prompt-file") + 1]).read())
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "PASS", "gpu": "ts3"}) + "\n", "")
+        def gh(args):
+            if args[:2] == ["pr", "view"]: return subprocess.CompletedProcess(args, 1, err, "")
+            if args[:2] == ["issue", "view"]: return subprocess.CompletedProcess(args, 1, err, "")
+            if args[:2] == ["pr", "diff"]: return subprocess.CompletedProcess(args, 0, "", "")
+            raise AssertionError("unexpected gh args: %s" % (args,))
+        W.pi_review("cmdemo1-workorders", 100, 99, "ts3", gh=gh, runner=runner)
+        prompt = prompts[0]
+        self.assertNotIn(err, prompt)
+        self.assertNotIn("SECRET-TOKEN-VALUE", prompt)
+
+    def test_truncated_diff_names_the_left_out_files(self):
+        """When the diff is cut at REVIEW_DIFF_LIMIT, the prompt itself carries a note that the diff is
+        truncated at that limit and names the file(s) whose content lies past the cut -- never a file whose
+        hunks are fully within the kept prefix."""
+        limit = W.REVIEW_DIFF_LIMIT
+        # the first file fits entirely in the kept prefix; the cut lands mid-second-file; the third is whole past it
+        sec_a = "diff --git a/a.py b/a.py\n@@ -1 +1 @@\n+kept line\n" + "x" * (limit // 2)
+        sec_b = "diff --git a/b.py b/b.py\n@@ -1 +1 @@\n+" + "y" * (limit // 2)
+        sec_c = "diff --git a/c.py b/c.py\n@@ -1 +1 @@\n+gone line\n"
+        diff = sec_a + "\n" + sec_b + "\n" + sec_c
+        self.assertGreater(len(diff), limit)
+        self.assertLess(len(sec_a), limit)   # a.py's section is fully kept
+        self.assertGreater(len(sec_a) + 1 + len(sec_b), limit)   # the cut is mid-second-file
+        prompts = []
+        def runner(cmd, **kw):
+            prompts.append(open(cmd[cmd.index("--prompt-file") + 1]).read())
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "PASS", "gpu": "ts3"}) + "\n", "")
+        W.pi_review("cmdemo1-workorders", 100, 99, "ts3", gh=FakeGh(diff=diff), runner=runner)
+        prompt = prompts[0]
+        self.assertIn("truncat", prompt.lower())   # the prompt says the diff is truncated
+        self.assertIn(str(limit), prompt)          # ... at REVIEW_DIFF_LIMIT
+        # the kept prefix names a.py in the diff itself, so judge the note's line, not the whole prompt
+        note = "\n".join(l for l in prompt.splitlines() if "truncat" in l.lower())
+        self.assertIn("b.py", note)   # its content lies past the cut
+        self.assertIn("c.py", note)   # entirely past the cut
+        self.assertNotIn("a.py", note)   # its hunks are fully within the kept prefix
+
 
 SYS = "cmdemo1-system"
 SYS_KEY = "cmdemo1-system main"
@@ -1002,8 +1064,8 @@ class FakeGh:
     def __call__(self, args):
         self.calls.append(args)
         ok = lambda out: subprocess.CompletedProcess(args, 0, out, "")
-        if args[:2] == ["pr", "view"]: return ok(self.pr_body)
-        if args[:2] == ["issue", "view"]: return ok(self.issue_body)
+        if args[:2] == ["pr", "view"]: return ok(json.dumps({"body": self.pr_body}))
+        if args[:2] == ["issue", "view"]: return ok(json.dumps({"body": self.issue_body}))
         if args[:2] == ["pr", "diff"]: return ok(self.diff)
         if args[:2] == ["pr", "list"]:
             if self.fail_pr_list: return subprocess.CompletedProcess(args, 1, "gh: pr list failed", "")
