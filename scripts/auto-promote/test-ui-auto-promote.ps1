@@ -241,6 +241,11 @@ Test-Case 'a runbook run to the target blocks' ([bool] (Get-BusyReason @(@{ Kind
 Test-Case 'ui in uat blocks a prod promotion' ([bool] (Get-BusyReason @(@{ Kind = 'deployment'; ProjectId = 'P-ui'; EnvironmentId = 'E-uat' }) 'E-prod' 'E-tdd' 'P-ui')) $true
 Test-Case 'ui in tdd does not block' ([bool] (Get-BusyReason @(@{ Kind = 'deployment'; ProjectId = 'P-ui'; EnvironmentId = 'E-tdd' }) 'E-uat' 'E-tdd' 'P-ui')) $false
 Test-Case 'another project elsewhere does not block' ([bool] (Get-BusyReason @($busyA) 'E-uat' 'E-tdd' 'P-ui')) $false
+$er0 = @(@{ At = [datetime] '2026-11-30T01:00:00Z'; Status = 'Healthy'; Commit = 'a' })
+Test-Case 'environment read with a stable commit is kept' (@(Add-EnvironmentRead -Reads $er0 -At ([datetime] '2026-11-30T02:00:00Z') -Status 'Healthy' -Before 'b' -After 'b').Count) 2
+Test-Case 'environment read names the commit' ([string] @(Add-EnvironmentRead -Reads @() -At ([datetime] '2026-11-30T02:00:00Z') -Status 'Unhealthy' -Before 'b' -After 'b')[0].Commit) 'b'
+Test-Case 'unhealthy read during a swap is not kept' (@(Add-EnvironmentRead -Reads $er0 -At ([datetime] '2026-11-30T02:00:00Z') -Status 'Unreachable' -Before 'b' -After 'c').Count) 1
+Test-Case 'healthy read during a swap is kept without a commit' ([string] @(Add-EnvironmentRead -Reads $er0 -At ([datetime] '2026-11-30T02:00:00Z') -Status 'Healthy' -Before 'b' -After 'c')[1].Commit) ''
 $twinBusy = @{ Kind = 'deployment'; ProjectId = 'P-twin'; EnvironmentId = 'E-uat'; Independent = $true }
 Test-Case 'an independent project (digital twin) in the target does not block' ([bool] (Get-BusyReason @($twinBusy) 'E-uat' 'E-tdd' 'P-dash')) $false
 Test-Case 'an independent project is not the blocking item' ($null -eq (Get-BlockingBusyItem @($twinBusy) 'E-uat' 'E-tdd' 'P-dash')) $true
