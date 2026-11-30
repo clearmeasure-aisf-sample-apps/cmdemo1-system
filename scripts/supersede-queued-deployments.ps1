@@ -105,6 +105,12 @@ $report.Add("Recent $first deployments (queue wait / run, minutes):")
 foreach ($t in @($done | Sort-Object Completed -Descending | Select-Object -First 15)) {
     $report.Add("- $($t.Project) $($t.Version) $($t.State): waited $(Get-MinuteSpan $t.Queued $t.Started), ran $(Get-MinuteSpan $t.Started $t.Completed)")
 }
+foreach ($t in @($done | Where-Object { $_.State -ne 'Success' } | Sort-Object Completed -Descending | Select-Object -First 3)) {
+    # Step outcomes of a recent failed tdd deployment (e.g. the rollback drill: Smoke failed, Revert deployable and Verify revert ran).
+    $details = Invoke-Octopus "/api/$space/tasks/$($t.TaskId)/details?verbose=false"
+    $steps = @(@($details.ActivityLogs)[0].Children | ForEach-Object { "$($_.Name)=$($_.Status)" })
+    $report.Add("- steps of $($t.Project) $($t.Version) ($($t.TaskId), $($t.State)): $($steps -join '; ')")
+}
 foreach ($t in $executing) { $report.Add("- executing: $($t.Project) $($t.Version) in $($t.Environment) since $($t.Started) (waited $(Get-MinuteSpan $t.Queued $t.Started))") }
 
 $cancel = @(Select-SupersededTask -Queued $queued -EnvironmentId $tdd.Id)
