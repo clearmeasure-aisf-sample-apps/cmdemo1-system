@@ -30,20 +30,11 @@ import gpu as G
 import store as S
 from scrub import SECRET_RE, scrub, add_secret_source   # the one scrub rule set lives in scrub.py (#838), re-exported here so watchdog, run-task and the tests keep importing it from item_loop
 from runner import run_cmd   # the one runner with a deadline lives in runner.py (#839), re-exported here for the same reason: run-task uses it without importing this driver
+import github as GH   # the gh chokepoint (cmdemo1-system#1134): the Command, the App-token block, the rate-limit block and the GhRunner, moved out of Driver (github never imports item_loop)
 
-
-class Command(NamedTuple):
-    """A command the driver will run, with the policy that sh() used to sniff out of argv (cmdemo1-system#947):
-    `argv` is the command (a list of words or a shell string), `is_gh` says it is a `gh` call (the App-token
-    first-try and the rate-limit retry apply), `app_ok` says the App token may be used for it (False for
-    `pr create` / `issue create`, which stay on the user login), and `write` marks a GitHub- or remote-changing
-    step (skipped, logged, in dry-run). Built by `Driver.gh()`; a bare list or string passed to `Driver.sh()`
-    is a non-gh command with no App token and no rate-limit retry, and its `write` flag comes from the `write=`
-    keyword."""
-    argv: object
-    is_gh: bool = False
-    app_ok: bool = False
-    write: bool = False
+# The Command value object is the ONE from github (cmdemo1-system#1134): the same class, re-exported, so an
+# isinstance against item_loop.Command is the same test as one against github.Command (the Driver builds both).
+Command = GH.Command
 
 # String enums for check states and failure types (values are string literals for JSON compatibility).
 class CheckState(StrEnum):
@@ -150,12 +141,6 @@ GPU_WAIT_S = 300          # a driver waiting for a free GPU re-checks this often
 GPU_WAIT_H = 24
 QUALITY_WAIT_MIN = 120    # Qodana / Refactoring rationale still pending after required checks are green
 REVIEWER_WAIT_H = 2       # no second GPU up for the independent review
-# Waits for a rate-limited gh reply - backoff first, then a fixed wait until the limit resets.
-GH_RETRY_BACKOFF = (60, 120, 240)
-GH_RETRY_RESET_WAIT = 600
-GH_RETRY_MAX_ATTEMPTS = 8      # retries after the first try; then the gh call fails like any other
-GH_RETRY_MAX_WAIT_S = 3600     # total sleep across those retries; a retry that would pass this is not made
-GH_RETRY_TICK_S = 60           # while waiting, state.json is re-saved this often so the driver still looks alive
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
 
@@ -277,47 +262,35 @@ def iso(t=None): return (t or now()).isoformat(timespec="seconds")
 
 # ---------------------------------------------------------------- pure helpers (unit-tested)
 
-# ---- GitHub App token for gh (own API quota). Opt-in: set GH_APP_TOKEN_CMD to a command that prints an installation token.
-GH_APP_TOKEN_TTL_S = 50 * 60   # installation tokens last 1h; refresh before that
-_APP_DENIED_RE = re.compile(r"HTTP 40[13]\b|Resource not accessible|Forbidden|Bad credentials|API rate limit|Repository rule violations|not authorized to push|protected branch", re.I)   # clear authorization refusals only
-GH_APP_MINT_RETRY_S = 5 * 60   # a failed mint is not retried on every gh call
-_app_tok = {"v": None, "at": 0.0}
-# The token itself stays here (scrub.py never imports item_loop, so there is no cycle): it registers as a caller-owned
-# secret source, so scrub() asks this cache for its value before the environment pass.
-add_secret_source(lambda: _app_tok["v"])
-
-def app_denied(output):
-    """True when gh's output says the App token was refused (401/403, missing permission, branch rule, App rate limit)."""
-    return bool(_APP_DENIED_RE.search("\n".join((output or "").splitlines()[-8:])))
-
-def app_token(env=None, clock=time.time, runner=run_cmd):
-    """Cached App installation token from $GH_APP_TOKEN_CMD, or None when unset / the command fails (callers then use the user login).
-    Never logged: scrub() redacts it (ghs_ pattern and its exact value) and it is only passed to gh through GH_TOKEN.
-    The mint command runs through run_cmd (#839), so on its 60 s timeout everything it started is killed with it."""
-    env = os.environ if env is None else env
-    cmd = env.get("GH_APP_TOKEN_CMD")
-    if not cmd: return None
-    age = clock() - _app_tok["at"]
-    if _app_tok["v"] and age < GH_APP_TOKEN_TTL_S: return _app_tok["v"]
-    if not _app_tok["v"] and _app_tok["at"] and age < GH_APP_MINT_RETRY_S: return None   # recent failed mint: negative cache
-    try:
-        r = runner(cmd, shell=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
-        tok = (r.stdout or "").strip() if r.returncode == 0 else ""
-    except Exception: tok = ""
-    _app_tok.update(v=tok or None, at=clock())
-    return tok or None
-# gh's own error line for a GitHub rate-limit reply, e.g. "GraphQL: API rate limit already exceeded for user ID 1.",
-# "HTTP 403: API rate limit exceeded for ...", "HTTP 403: You have exceeded a secondary rate limit ...". Anchored at a
-# line start and only looked for in the last lines gh printed, so a log dump that merely mentions a rate limit is not one.
-RATE_LIMIT_RE = re.compile(r"(?i)^(?:graphql|http 403|http 429)\b[^:\n]*:\s.*\b(?:api rate limit (?:already )?exceeded|secondary rate limit)")
-RATE_LIMIT_TAIL_LINES = 3
-def is_rate_limit(text):
-    """True when gh's closing error line(s) are a GitHub rate-limit reply (primary, GraphQL or secondary)."""
-    lines = [l.strip() for l in (text or "").splitlines() if l.strip()][-RATE_LIMIT_TAIL_LINES:]
-    return any(RATE_LIMIT_RE.search(l) for l in lines)
-
+# ---- GitHub App token for gh (own API quota), re-exported from github (cmdemo1-system#1134). The block itself
+# (the cache, the minter, the refusal/expiry predicates, the secret-source registration) now lives in github.py;
+# these names are re-exported so watchdog, run-task and the tests keep importing them from item_loop, and the
+# driver's gh calls reach them through the GhRunner token resolver (resolved at call time, the Driver._sh seam).
+_app_tok = GH._app_tok
+add_secret_source(lambda: GH._app_tok["v"])
+app_denied = GH.app_denied
+app_expired = GH.app_expired
+app_token = GH.app_token
+GH_APP_TOKEN_TTL_S = GH.GH_APP_TOKEN_TTL_S
+GH_APP_MINT_RETRY_S = GH.GH_APP_MINT_RETRY_S
+# gh rate-limit reply detection and backoff, likewise moved to github and re-exported here: the predicates, the
+# wait curve and the retry / tick knobs, so the tests and the rest of the driver read them through item_loop as
+# before.
+RATE_LIMIT_RE = GH.RATE_LIMIT_RE
+RATE_LIMIT_TAIL_LINES = GH.RATE_LIMIT_TAIL_LINES
+is_rate_limit = GH.is_rate_limit
+# gh_retry_wait stays a local function reading the item_loop module globals (GH_RETRY_MAX_ATTEMPTS /
+# GH_RETRY_MAX_WAIT_S / GH_RETRY_BACKOFF / GH_RETRY_RESET_WAIT, defined above), so a test's
+# `L.GH_RETRY_MAX_ATTEMPTS = ...` rebind is honored at call time, the way the pre-move item_loop did.
+GH_RETRY_BACKOFF = GH.GH_RETRY_BACKOFF
+GH_RETRY_RESET_WAIT = GH.GH_RETRY_RESET_WAIT
+GH_RETRY_TICK_S = GH.GH_RETRY_TICK_S
+GH_RETRY_MAX_ATTEMPTS = GH.GH_RETRY_MAX_ATTEMPTS
+GH_RETRY_MAX_WAIT_S = GH.GH_RETRY_MAX_WAIT_S
 def gh_retry_wait(attempt, waited):
-    """Seconds to wait before retry number `attempt` (0-based) after `waited` seconds so far, or None to give up."""
+    """Seconds to wait before retry number `attempt` (0-based) after `waited` seconds so far, or None to give up.
+    Reads the item_loop module globals (GH_RETRY_MAX_ATTEMPTS / GH_RETRY_MAX_WAIT_S) so a test's rebind is
+    honored at call time, the way the pre-move item_loop.gh_retry_wait did (cmdemo1-system#1134)."""
     if attempt >= GH_RETRY_MAX_ATTEMPTS: return None
     wait = GH_RETRY_BACKOFF[attempt] if attempt < len(GH_RETRY_BACKOFF) else GH_RETRY_RESET_WAIT
     return wait if waited + wait <= GH_RETRY_MAX_WAIT_S else None
@@ -1292,6 +1265,21 @@ class Driver(Stages):
         # (worktree_path("wt"), exactly what setup_worktree records into self.s["wt"]), and the _sh seam resolves
         # self.sh at call time, so a test's `d.sh = ...` replacement is honored although this is built once here.
         self.git = GitRepo(self._sh, self.worktree_path("wt"), timeout=TIMEOUTS["git"])
+        # The gh chokepoint (cmdemo1-system#1134): the gh policy, the App-token first-try and the rate-limit
+        # backoff, moved out of Driver into github.GhRunner. Its runner / token resolvers are lambdas defined here
+        # (item_loop), so run_cmd / app_token resolve to item_loop's module globals at CALL time (the patch_run
+        # seam): a test's patch_run (a rebind of item_loop.run_cmd) and a direct app_token(..., runner=...) keep
+        # intercepting although this is built once here. wait resolves the driver's own wait_alive at call time,
+        # so a test's `d.wait_alive = ...` replacement is honored the same way.
+        # log / save are passed as adapters that read the driver's own attributes at CALL time, so a test's
+        # `d.log = ...` / `d.save = ...` reassignment (done after make_driver) is honored, the same seam as the
+        # runner / token / wait resolvers above. retry_wait is the item_loop gh_retry_wait, which reads the
+        # item_loop GH_RETRY_* globals at call time, so a test's `L.GH_RETRY_MAX_ATTEMPTS = ...` rebind is
+        # honored too.
+        self.runner = GH.GhRunner(lambda m: self.log(m), lambda **kw: self.save(**kw), self.dry,
+                                  api_timeout=TIMEOUTS["api"], git_timeout=TIMEOUTS["git"],
+                                  runner=lambda: run_cmd, token=lambda: app_token(),
+                                  wait=lambda: self.wait_alive, retry_wait=gh_retry_wait)
 
     # state / log -- the store is the one owner of state.json: a resume rebind goes through store.apply (it re-points
     # the store's own .s and the caller re-syncs self.s from it), never a re-point of the store at self.s.
@@ -1334,89 +1322,51 @@ class Driver(Stages):
             return cmd.write
         return write if write is not self._WRITE_SENTINEL else False
 
-    def _dry_skip(self, argv, write):
-        """The dry-run write-skip, its own helper: when this driver is dry and the call is a write, log it and
-        return a neutral CompletedProcess instead of running. Returns None when the call should run."""
-        if write and self.dry:
-            self.log(f"DRY-RUN skip: {self._shown(argv)[:300]}")
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        return None
+    def _dry_skip(self, c):
+        """The dry-run skip before the run step: a write `Command` in dry-run is logged and skipped (True), every
+        other command runs (False). Kept as its own helper on Driver -- sh owns the skip, the runner only runs."""
+        if c.write and self.dry:
+            self.log(f"DRY-RUN skip: {self.runner.shown(c.argv)[:300]}")
+            return True
+        return False
 
     def sh(self, cmd, cwd=None, check=True, timeout=None, write=_WRITE_SENTINEL):
         """Run `cmd` and return its CompletedProcess. `cmd` is a `Command` value object (built by `Driver.gh()`,
         which decides `is_gh`, `app_ok` and `write`), or a bare list / shell string (a non-gh command: no App
         token, no rate-limit retry; its `write` flag comes from the `write=` keyword, defaulting to False).
         A `Command` fully owns its `write` flag: passing a conflicting `write=` keyword raises ValueError.
-        Between the dry-run skip (_dry_skip) and check, sh does exactly two things: one subprocess of the command
-        (_run_logged, a gh call first on the App token) and the gh rate-limit backoff on a rate-limited reply
-        (_retry_rate_limit)."""
-        argv = cmd.argv if isinstance(cmd, Command) else cmd
-        is_gh = cmd.is_gh if isinstance(cmd, Command) else False
-        use_app = cmd.app_ok if isinstance(cmd, Command) else False
+        sh resolves the write flag (_write_flag), does the dry-run write skip (_dry_skip) and then delegates the
+        subprocess (run_one) and the rate-limit backoff (retry_rate_limit) to self.runner (github.GhRunner,
+        cmdemo1-system#1134), and owns the check / gh_wait bookkeeping. The api budget is resolved in
+        build_command (gh), never here; the `timeout` kwarg is the resolved budget for a Command and the
+        caller's for a bare list."""
         write = self._write_flag(cmd, write)
-        if (skip := self._dry_skip(argv, write)) is not None:
-            return skip
-        shown = self._shown(argv)
-        r = self._run_logged(argv, use_app=use_app, cwd=cwd, timeout=timeout)
-        r = self._retry_rate_limit(r, argv, is_gh=is_gh, use_app=use_app, cwd=cwd, timeout=timeout)
-        if is_gh and "gh_wait" in self.s: self.store.clear("gh_wait"); self.save()
+        c = cmd if isinstance(cmd, Command) else Command(cmd, is_gh=False, app_ok=False, write=write)
+        if self._dry_skip(c):
+            return subprocess.CompletedProcess(c.argv, 0, "", "")
+        r = self.runner.run_one(c.argv, use_app=c.app_ok, cwd=cwd, timeout=timeout)
+        r = self.runner.retry_rate_limit(r, c.argv, is_gh=c.is_gh, use_app=c.app_ok, cwd=cwd, timeout=timeout)
+        if c.is_gh and "gh_wait" in self.s: self.store.clear("gh_wait"); self.store.save()
         if check and r.returncode:
-            raise RuntimeError(f"failed ({r.returncode}): {shown[:300]}\n{scrub(r.stdout)[-2000:]}")
+            raise RuntimeError(f"failed ({r.returncode}): {self.runner.shown(c.argv)[:300]}\n{scrub(r.stdout)[-2000:]}")
         return r
-
-    @staticmethod
-    def _shown(argv):
-        """The one-line display form of `argv` for logs and error text: a str stays a str, a list is shlex-quoted."""
-        return argv if isinstance(argv, str) else " ".join(shlex.quote(c) for c in argv)
-    def _run_logged(self, cmd, use_app=False, cwd=None, timeout=None):
-        """One subprocess of cmd through the shared runner (run_cmd owns the deadline and the process-group kill).
-        A gh call goes out first on the App installation token when `use_app` (its own API quota); any refusal
-        (403 / permission / branch rule) re-runs the same call on the user login, and a 401 drops the cached token
-        (at=0: no negative cache) so the next call re-mints it."""
-        tok = app_token() if use_app else None
-        if tok:
-            r = run_cmd(cmd, cwd=cwd, shell=isinstance(cmd, str), text=True, timeout=timeout, env={**os.environ, "GH_TOKEN": tok},
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            if not (r.returncode and app_denied(r.stdout)): return r
-            if re.search(r"HTTP 401|Bad credentials", r.stdout): _app_tok.update(v=None, at=0.0)   # expired: re-mint next call
-            self.log("gh: App token refused; retrying this call with the user login")
-        return run_cmd(cmd, cwd=cwd, shell=isinstance(cmd, str), text=True, timeout=timeout,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    def _retry_rate_limit(self, r, cmd, is_gh=False, use_app=False, cwd=None, timeout=None):
-        """The gh rate-limit backoff, the wait loop on its own: while the reply's closing line is a rate limit, wait
-        (gh_retry_wait: backoff first, then a fixed wait until the limit resets; GH_RETRY_MAX_ATTEMPTS retries,
-        GH_RETRY_MAX_WAIT_S of sleep in total) and re-run the call through _run_logged (App token first again).
-        Returns the reply that counts: the first non-rate-limited one, or the last one when the budget runs out."""
-        attempt = waited = 0
-        while is_gh and r.returncode and is_rate_limit(r.stdout):
-            wait = gh_retry_wait(attempt, waited)
-            if wait is None:
-                self.log(f"gh rate-limited (exit {r.returncode}); giving up after {attempt} retries / {waited}s")
-                return r
-            self.log(f"gh rate-limited (exit {r.returncode}); retry {attempt + 1} in {wait}s")
-            self.wait_alive(wait, f"gh rate limit, retry {attempt + 1}")
-            waited += wait; attempt += 1
-            r = self._run_logged(cmd, use_app=use_app, cwd=cwd, timeout=timeout)
-        return r
-    # Authored objects stay the bot user's: the merge gate requires PR author == BOT (cmdemo1-system#947: the
-    # exclusion lives here, next to gh(), not at module level -- gh() already knows what it is building).
-    GH_APP_USER_ONLY = {("pr", "create"), ("issue", "create")}
-    # gh subcommands that get the api budget when the caller passes no timeout (cmdemo1-system#968): `gh api` and
-    # `gh issue ...` (ensure_issue's list + create, whose exact gh kwargs are pinned). Every other gh call site
-    # passes its budget itself; `gh pr list` with no timeout still reaches sh with None (GhChokepoint).
-    GH_API_BUDGET = {"api", "issue"}
 
     def gh(self, *a, write=False, check=True, timeout=None):
         """Build a `Command` for a `gh` call and run it through sh(). `app_ok` is False for the subcommands in
         GH_APP_USER_ONLY (pr create / issue create stay on the user login); every other gh call tries the App
-        token first. A GH_API_BUDGET subcommand with no caller timeout gets TIMEOUTS["api"] here, never in sh."""
-        argv = ["gh", *a]
-        app_ok = not (len(argv) >= 3 and tuple(argv[1:3]) in self.GH_APP_USER_ONLY)
-        if timeout is None and len(argv) >= 2 and argv[1] in self.GH_API_BUDGET: timeout = TIMEOUTS["api"]
-        return self.sh(Command(argv, is_gh=True, app_ok=app_ok, write=write), check=check, timeout=timeout)
+        token first. A GH_API_BUDGET subcommand with no caller timeout gets the api budget in build_command,
+        resolved onto the Command here, never in sh. The Command build and the api budget both live in
+        self.runner (github.GhRunner)."""
+        cmd, timeout = self.runner.build_command(*a, write=write, timeout=timeout)
+        return self.sh(cmd, check=check, timeout=timeout)
+
     def wait_alive(self, seconds, why):
-        """Sleep in GH_RETRY_TICK_S steps, re-saving state.json each step (pid, `updated`, `gh_wait`) so a driver waiting
-        out a rate limit stays visibly alive. No comment here: that would itself be a rate-limited gh call."""
+        """Sleep in GH_RETRY_TICK_S steps, re-saving state.json each step (`gh_wait`) so a driver waiting out a
+        rate limit stays visibly alive. Reads the item_loop module global (not github's) so a test's
+        `L.GH_RETRY_TICK_S = ...` rebind is honored at call time, the way the pre-move Driver.wait_alive read it.
+        Kept as an instance method -- the runner's wait resolver reads self.wait_alive at call time, so a test's
+        `d.wait_alive = ...` replacement is honored. No comment here: that would itself be a rate-limited gh
+        call."""
         left = seconds
         while left > 0:
             step = min(GH_RETRY_TICK_S, left)

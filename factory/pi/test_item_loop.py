@@ -13,6 +13,7 @@ from test_scrub import ScrubEnvValues, Scrubbing, SharedScrubModule, ScrubRuleGa
 from test_refactoring_research import RefactoringResearch, ResearchInnerH2, ResearchBodyInnerH2, ResearchHeadingLine   # #1027: the refactoring-research tests moved out; re-exported the same way
 from test_ensure import EnsureIssueTests, EnsurePrTests, EnsurePrNumberParse
 from test_claim_gate import BoardRead, ClaimWip, DriverGate   # #1295: the claim gate tests; re-exported so the CI command that names this file runs them
+from test_github import BuildCommand, RunOne, RetryRateLimit, WaitAlive, Shown   # #1134: the GhRunner isolation tests moved out; re-exported so the CI command that names this file runs them
 
 @contextlib.contextmanager
 def patched_driver_env(run=None, sleep=None, gpu_health=None, time=None, gpu_for_item=None, research_ok=None):
@@ -2054,6 +2055,9 @@ class GhChokepoint(unittest.TestCase):   # cmdemo1-system#828: every gh call is 
     def test_no_direct_sh_gh_call_sites(self):
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "item_loop.py")).read()
         self.assertIsNone(re.search(r'sh\(\[\s*"gh"', src))
+        self.assertIsNone(re.search(r'Command\(\s*\[[^\]]*\]\s*,\s*[^)]*is_gh\s*=\s*True', src),
+                          "item_loop.py must not build an is_gh=True Command from a raw list literal at a call site; "
+                          "go through Driver.gh or an explicit Command(...) built from a variable")
 
 
 class StageRegistry(unittest.TestCase):   # cmdemo1-system#829: stage name -> handler is one registry, not a "st_" + name formula
