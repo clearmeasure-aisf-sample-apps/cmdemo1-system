@@ -623,7 +623,8 @@ function Get-TaskStepActivities {
     # compliance policies" activity first (2026-11-29), so ActivityLogs[0] is no longer the deployment and its children
     # are not the steps: Smoke read 'did not run' and SuccessWithWarning steps went unseen.
     param($Details)
-    @(@($Details.ActivityLogs) | Where-Object { $_ } | ForEach-Object { @($_.Children) } | Where-Object { $_ })
+    # Get-BusyItemProperty: a leaf activity (Invoke-RestMethod object) may carry no Children at all under StrictMode.
+    @(@(Get-BusyItemProperty $Details 'ActivityLogs') | Where-Object { $_ } | ForEach-Object { @(Get-BusyItemProperty $_ 'Children') } | Where-Object { $_ })
 }
 
 function Get-SmokeFacts {
