@@ -64,21 +64,24 @@ class Comments(unittest.TestCase):
 
     def test_no_action_posts_no_comment(self):
         def gh(args): raise AssertionError("a no-op check must not call gh")
-        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "", states=[], gh=gh))
-        self.assertIsNone(W.post_comment(L.Item("cmdemo1-system", 652), "hi", states=[], gh=gh))   # excluded item: left alone
-        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 1672), "hi", states=[], gh=gh))
+        ctx = W.WatchdogContext(gh=gh)
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "", states=[], ctx=ctx))
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-system", 652), "hi", states=[], ctx=ctx))   # excluded item: left alone
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 1672), "hi", states=[], ctx=ctx))
 
     def test_alive_progressing_item_is_left_alone(self):
         def gh(args): raise AssertionError("must not call gh")
         at = L.now()
         s = {"repo": "cmdemo1-workorders", "issue": 7, "pid": os.getpid(),
              "progress_at": (at - dt.timedelta(seconds=10)).isoformat()}
-        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "acted", [("x", s)], gh=gh))
+        ctx = W.WatchdogContext(gh=gh)
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "acted", [("x", s)], ctx=ctx))
 
     def test_comment_body_is_scrubbed(self):
         url = "https://fake-pro5000.trycloudflare.com/v1"
         gh = FakeGh()
-        out = W.post_comment(L.Item("cmdemo1-workorders", 7), "done with " + url, states=[], gh=gh)
+        ctx = W.WatchdogContext(gh=gh)
+        out = W.post_comment(L.Item("cmdemo1-workorders", 7), "done with " + url, states=[], ctx=ctx)
         self.assertEqual([b for _, b in gh.posted], [out])
         self.assertNotIn(url, out)
         self.assertNotIn("trycloudflare", out)
@@ -220,7 +223,7 @@ class CommentGapper(unittest.TestCase):
         """A failed post_comment (gh returns non-zero) never calls record: the gapper's map stays clean."""
         logs = []
         def gh(args): return subprocess.CompletedProcess(args, 1, "gh: no such issue", "")
-        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "acted", states=[], gh=gh, log=logs.append))
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 7), "acted", states=[], ctx=W.WatchdogContext(gh=gh, log=logs.append)))
         self.assertIsNone(W._gapper.last(("cmdemo1-workorders", 7)))
         self.assertTrue(any("watchdog comment on cmdemo1-workorders#7 failed: gh: no such issue" in s for s in logs))
 
@@ -261,7 +264,7 @@ class GpuHealthCheck(unittest.TestCase):
 
     def test_check_failure_is_caught_logged_and_in_the_result(self):
         logs = []
-        def boom(repos, gh, health, clock, log):
+        def boom(repos, ctx, health):
             raise RuntimeError("token ghp_" + "a" * 30 + " leaked")
         with fake_modules({(W, "CHECKS"): [boom]}):
             r = W.run_checks(log=logs.append)
@@ -418,8 +421,8 @@ class FixHandoffCheck(unittest.TestCase):
     def _run(self, prs, comments):
         gh = FakeGh(prs=prs, comments=comments, assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
-            r = W.fix_handoff_check(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40),
-                                    log=lambda s: None)
+            ctx = W.WatchdogContext(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40), log=lambda s: None)
+            r = W.fix_handoff_check(ctx=ctx)
         return r, gh.posted
 
     PR = {"number": 1311, "body": "Closes #1309\n\n" + L.DRIVER_MARK, "closingIssuesReferences": [{"number": 1309}],
@@ -445,7 +448,8 @@ class FixHandoffCheck(unittest.TestCase):
             states = [("run", {"repo": "cmdemo1-dashboard", "issue": 1309, "pid": os.getpid(), "stage": "ci",
                                "progress_at": (T0 - dt.timedelta(minutes=60)).isoformat()})]
             with mock.patch.object(L, "all_states", lambda: states):
-                r = W.fix_handoff_check(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40), log=lambda s: None)
+                ctx = W.WatchdogContext(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40), log=lambda s: None)
+                r = W.fix_handoff_check(ctx=ctx)
         self.assertEqual((r, gh.posted), ("ok", []))
         self.assertTrue(W.driver_alive(states, L.Item("cmdemo1-dashboard", 1309)))
         self.assertFalse(W.driver_alive([("run", dict(states[0][1], pid=2 ** 22))], L.Item("cmdemo1-dashboard", 1309)))
@@ -460,7 +464,8 @@ class FixHandoffCheck(unittest.TestCase):
                     comments=[c(FAIL, 5)], bad_comment_for={'1309'},
                     assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
-            r = W.fix_handoff_check(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40), log=logs.append)
+            ctx = W.WatchdogContext(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40), log=logs.append)
+            r = W.fix_handoff_check(ctx=ctx)
         self.assertEqual(r, "stalled: cmdemo1-dashboard#1398")
         self.assertTrue(any("PR #1311 skipped" in l for l in logs))
 
@@ -469,13 +474,15 @@ class FixHandoffCheck(unittest.TestCase):
                     heads={"bbb": (T0 + dt.timedelta(minutes=10)).isoformat().replace("+00:00", "Z")},
                     assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
-            r = W.fix_handoff_check(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40), log=lambda s: None)
+            ctx = W.WatchdogContext(gh=gh, clock=lambda: T0 + dt.timedelta(minutes=40), log=lambda s: None)
+            r = W.fix_handoff_check(ctx=ctx)
         self.assertEqual((r, gh.posted), ("ok", []))
 
     def test_failed_pr_list_is_in_the_result(self):
         gh = FakeGh(fail_pr_list=True, assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
-            r = W.fix_handoff_check(repos=("cmdemo1-dashboard",), gh=gh, clock=lambda: T0, log=lambda s: None)
+            ctx = W.WatchdogContext(gh=gh, clock=lambda: T0, log=lambda s: None)
+            r = W.fix_handoff_check(repos=("cmdemo1-dashboard",), ctx=ctx)
         self.assertEqual(r, "ok; list failed: cmdemo1-dashboard")
 
 class SharedEntry(unittest.TestCase):
@@ -687,9 +694,10 @@ class OwnGreenPrsCheck(unittest.TestCase):
             if states is not None:
                 rd = os.path.join(home, "factory-runs", "run1"); os.makedirs(rd)
                 with open(os.path.join(rd, "state.json"), "w") as f: json.dump(states, f)
-            r = W.own_green_prs_check(repos=("cmdemo1-workorders",), gh=gh,
-                                      health=lambda: health or dict(HEALTHY), review=fake_review,
-                                      clock=lambda: T0, log=logs.append if logs is not None else (lambda s: None))
+            ctx = W.WatchdogContext(gh=gh, clock=lambda: T0,
+                                   log=logs.append if logs is not None else (lambda s: None))
+            r = W.own_green_prs_check(repos=("cmdemo1-workorders",), ctx=ctx,
+                                      health=lambda: health or dict(HEALTHY), review=fake_review)
         return r, gh.posted, gh.merged, reviews
 
     def test_green_mergeable_bot_pr_is_reviewed_off_author_gpu_and_merged(self):
@@ -785,8 +793,9 @@ class OwnGreenPrsCheck(unittest.TestCase):
         logs = []
         gh = FakeGh(prs=[bad, self.PR], checks=GREEN_CHECKS, bad_checks_for={'200'})
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
-            r = W.own_green_prs_check(repos=("cmdemo1-workorders",), gh=gh, health=lambda: dict(HEALTHY),
-                                      review=review, clock=lambda: T0, log=logs.append)
+            ctx = W.WatchdogContext(gh=gh, clock=lambda: T0, log=logs.append)
+            r = W.own_green_prs_check(repos=("cmdemo1-workorders",), ctx=ctx, health=lambda: dict(HEALTHY),
+                                      review=review)
         self.assertEqual(gh.merged, [L.merge_args("clearmeasure-aisf-sample-apps/cmdemo1-workorders", 100, "abc123def456")])
         self.assertTrue(any("PR #200 skipped" in l for l in logs))
         self.assertIn("PR #100", r)
@@ -794,8 +803,9 @@ class OwnGreenPrsCheck(unittest.TestCase):
     def test_failed_pr_list_is_in_the_result(self):
         gh = FakeGh(fail_pr_list=True)
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
-            r = W.own_green_prs_check(repos=("cmdemo1-workorders",), gh=gh, health=lambda: dict(HEALTHY),
-                                      review=lambda *a: None, clock=lambda: T0, log=lambda s: None)
+            ctx = W.WatchdogContext(gh=gh, clock=lambda: T0, log=lambda s: None)
+            r = W.own_green_prs_check(repos=("cmdemo1-workorders",), ctx=ctx, health=lambda: dict(HEALTHY),
+                                      review=lambda *a: None)
         self.assertEqual(r, "ok; list failed: cmdemo1-workorders")
 
 class OwnGreenPrsEntry(unittest.TestCase):
@@ -1124,7 +1134,8 @@ class RedMainCheck(unittest.TestCase):
         self.logs = []
 
     def check(self, gh, repos=(SYS,)):
-        return W.red_main_check(repos=repos, gh=gh, health=all_healthy, log=self.logs.append)
+        ctx = W.WatchdogContext(gh=gh, log=self.logs.append)
+        return W.red_main_check(repos=repos, ctx=ctx, health=all_healthy)
 
     def test_red_head_sets_the_flag_and_files_one_issue_once(self):
         gh = FakeGh(runs=[run(1, "Build", "success"), run(2, "Integration", "failure")], no_comments=True,
@@ -1235,10 +1246,9 @@ class OwnPrRedCheck(unittest.TestCase):
             if states is not None:
                 rd = os.path.join(home, "factory-runs", "run1"); os.makedirs(rd)
                 with open(os.path.join(rd, "state.json"), "w") as f: json.dump(states, f)
-            r = W.own_pr_red_check(repos=("cmdemo1-workorders",),
-                                   gh=gh,
-                                   clock=lambda: T0,
+            ctx = W.WatchdogContext(gh=gh, clock=lambda: T0,
                                    log=logs.append if logs is not None else (lambda s: None))
+            r = W.own_pr_red_check(repos=("cmdemo1-workorders",), ctx=ctx)
         return r, gh.posted
 
     def test_red_bot_pr_gets_one_flag_comment(self):
@@ -1296,7 +1306,8 @@ class OwnPrRedCheck(unittest.TestCase):
         logs = []
         gh = FakeGh(prs=[bad, good], checks=RED_CHECKS, bad_checks_for={'200'})
         with tempfile.TemporaryDirectory() as home, fake_modules({(L, "HOME"): home}):
-            r = W.own_pr_red_check(repos=("cmdemo1-workorders",), gh=gh, clock=lambda: T0, log=logs.append)
+            ctx = W.WatchdogContext(gh=gh, clock=lambda: T0, log=logs.append)
+            r = W.own_pr_red_check(repos=("cmdemo1-workorders",), ctx=ctx)
         self.assertIn("PR #101", r)   # the good PR was still flagged
         self.assertTrue(any("PR #200 skipped" in l for l in logs))
 
@@ -1307,9 +1318,9 @@ class OwnPrRedCheck(unittest.TestCase):
                                   "progress_at": (T0 - dt.timedelta(seconds=60)).isoformat()})
                        for i in range(3)]
         with fake_modules({(L, "all_states"): lambda: live_states, (L, "HOME"): "nonexistent"}):
-            r = W.own_pr_red_check(repos=("cmdemo1-workorders",),
-                                   gh=FakeGh(prs=[self.PR], checks=RED_CHECKS),
+            ctx = W.WatchdogContext(gh=FakeGh(prs=[self.PR], checks=RED_CHECKS),
                                    clock=lambda: T0, log=lambda s: None)
+            r = W.own_pr_red_check(repos=("cmdemo1-workorders",), ctx=ctx)
         self.assertEqual(r, "ok")
 
 
@@ -1385,8 +1396,8 @@ class BotEnhancementsCheck(unittest.TestCase):
         if now is not None:
             swaps[(L, "now")] = lambda: now
         with fake_modules(swaps):
-            r = W.bot_enhancements_check(repos=W.REPOS, gh=cli, health=lambda: dict(HEALTHY),
-                                         clock=lambda: now or T0, log=logs.append)
+            ctx = W.WatchdogContext(gh=cli, clock=lambda: now or T0, log=logs.append)
+            r = W.bot_enhancements_check(repos=W.REPOS, ctx=ctx, health=lambda: dict(HEALTHY))
         return r, logs
 
     def test_files_to_reach_floor(self):
@@ -1487,8 +1498,8 @@ class BotEnhancementsCheck(unittest.TestCase):
         self.assertTrue(W.alive_progressing(states[0][1], at))   # the fixture really is live and progressing
         cli = FakeEnhCli({"cmdemo1-workorders": 3, "cmdemo1-system": 0, "cmdemo1-dashboard": 0})
         with fake_modules({(L, "all_states"): lambda: states, (L, "now"): lambda: at}):
-            r = W.bot_enhancements_check(repos=W.REPOS, gh=cli, health=lambda: dict(HEALTHY),
-                                         clock=lambda: at, log=lambda s: None)
+            ctx = W.WatchdogContext(gh=cli, clock=lambda: at, log=lambda s: None)
+            r = W.bot_enhancements_check(repos=W.REPOS, ctx=ctx, health=lambda: dict(HEALTHY))
         self.assertEqual(len(cli.creates), 1)   # 3 open minus the in-flight one: counts 2, files one to the floor
         touched = [a for a in cli.calls if f"issues/{in_flight}" in " ".join(a)]
         self.assertEqual(touched, [])           # no comment on, create for or board item of the in-flight issue
@@ -1562,8 +1573,8 @@ class BotEnhancementsDedupe(unittest.TestCase):
         cli, calls = self._cli(issues)
         logs = []
         with fake_modules({(L, "all_states"): lambda: []}):
-            r = W.bot_enhancements_check(repos=W.REPOS, gh=cli, health=lambda: dict(HEALTHY),
-                                         clock=lambda: T0, log=logs.append)
+            ctx = W.WatchdogContext(gh=cli, clock=lambda: T0, log=logs.append)
+            r = W.bot_enhancements_check(repos=W.REPOS, ctx=ctx, health=lambda: dict(HEALTHY))
         return r, calls, logs
 
     def test_pool_title_already_open_is_not_refiled(self):
@@ -1622,3 +1633,59 @@ class OwnPrRedEntry(unittest.TestCase):
         names = [n for n, _ in r]
         self.assertNotIn("own_pr_red_check", names)
         self.assertNotIn("own_green_prs_check", names)
+
+
+class WatchdogContext(unittest.TestCase):
+    """Pins the shared WatchdogContext value object: a dataclass with exactly the fields gh, clock, log,
+    gapper and states, every field optional (default None), and a construction with all five values
+    round-trips them unchanged."""
+
+    def test_is_a_dataclass_with_exactly_the_five_fields_all_optional(self):
+        import dataclasses
+        self.assertTrue(dataclasses.is_dataclass(W.WatchdogContext))
+        fields = [f.name for f in dataclasses.fields(W.WatchdogContext)]
+        self.assertEqual(fields, ["gh", "clock", "log", "gapper", "states"])
+        for f in dataclasses.fields(W.WatchdogContext):
+            self.assertIs(f.default, None)
+
+    def test_round_trips_the_five_fields(self):
+        gh = lambda *a: None
+        clock = lambda: T0
+        log = print
+        gapper = W._gapper
+        states = []
+        ctx = W.WatchdogContext(gh=gh, clock=clock, log=log, gapper=gapper, states=states)
+        self.assertIs(ctx.gh, gh)
+        self.assertIs(ctx.clock, clock)
+        self.assertIs(ctx.log, log)
+        self.assertIs(ctx.gapper, gapper)
+        self.assertIs(ctx.states, states)
+
+
+class PostCommentCtx(unittest.TestCase):
+    """post_comment's ctx form: the single WatchdogContext argument bundles gh, clock, log, gapper
+    and states in place of the loose keyword args; item and body remain the call's own arguments.
+    Modeled on the Comments tests: a FakeGh records the `issue comment` call and the posted body."""
+
+    def setUp(self):
+        W._gapper.clear()      # the watchdog's own comment tracking is per process: start each test clean
+
+    def test_single_ctx_posts_on_a_non_excluded_item(self):
+        gh = FakeGh()
+        ctx = W.WatchdogContext(gh=gh, clock=lambda: T0, log=lambda s: None)
+        body = "watchdog ctx comment"
+        out = W.post_comment(L.Item("cmdemo1-workorders", 7), body, ctx)
+        self.assertEqual(out, body)   # the returned body is the posted (scrubbed) body
+        self.assertEqual(len(gh.calls), 1)
+        self.assertEqual(gh.calls[0][:2], ["issue", "comment"])
+        self.assertIn("7", gh.calls[0])
+        self.assertIn("-R", gh.calls[0])
+        self.assertIn("cmdemo1-workorders", " ".join(gh.calls[0]))
+        self.assertEqual([b for _, b in gh.posted], [out])
+
+    def test_single_ctx_posts_nothing_on_an_excluded_item(self):
+        gh = FakeGh()
+        ctx = W.WatchdogContext(gh=gh, clock=lambda: T0, log=lambda s: None)
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-system", 652), "hi", ctx))   # excluded: left alone
+        self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 1672), "hi", ctx))
+        self.assertEqual(gh.calls, [])   # an excluded item posts nothing: no github call at all
