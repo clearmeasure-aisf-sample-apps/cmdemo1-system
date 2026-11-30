@@ -230,10 +230,25 @@ $DeployableSettings = @{
         BuildPath        = ''
         SmokeStep        = ''
     }
+    # The DevOps Digital Twin (cmdemo1-digitaltwin), pipeline standard step 10 (owner's approval 2026-11-29): its Octopus
+    # project is octopus/twin.tf of this repository, not a system.json deployable, so Repository names its repository.
+    # Application: the service, its infrastructure and its deploy scripts. No HTTP health read: "Verify twin" (health
+    # gate and replay checks) already ran in the previous environment. PausedEnvironments: never promoted there (and so
+    # nowhere after it) while the entry stands: prod waits until the prod database has room (cmdemo1-digitaltwin #96).
+    digitaltwin = @{
+        Repository         = 'cmdemo1-digitaltwin'
+        ApplicationPaths   = @('src/**', 'infra/**', 'deploy/scripts/**', 'scripts/**', 'docs/platforms/**')
+        UnflaggedFolders   = @()
+        HealthPath         = ''
+        HealthRead         = 'none'
+        BuildPath          = ''
+        SmokeStep          = ''
+        PausedEnvironments = @('prod')
+    }
     # AISF and fworker (deprecated) are excluded (#560): do not add them.
 }
 # Order the workflow runs when deployable=all (one after the other; never two promotions to one environment at once).
-$PromoteOrder = @('ui', 'dashboard', 'system')
+$PromoteOrder = @('ui', 'dashboard', 'system', 'digitaltwin')
 # Pipeline-only override (owner's decision, Jeffrey Palermo 2026-10-14): a release whose only flag is a pipeline or infra
 # change is promoted anyway this many minutes after its deployment to the previous environment finished, when master of
 # the application repository is green. Security-advisory exemption (owner, Jeffrey Palermo 2026-11-11): the same case
@@ -2168,6 +2183,18 @@ function Read-MasterState {
     $result
 }
 
+function Get-PromotableEnvironments {
+    # The environments, in order, up to (not including) the first paused one: a paused environment gets no promotion,
+    # and neither does any after it, since a release reaches those only through it.
+    param([object[]] $Environments, [string[]] $Paused = @())
+    $out = [Collections.Generic.List[object]]::new()
+    foreach ($e in @($Environments)) {
+        if (@($Paused) -contains [string] $e.Name) { break }
+        $out.Add($e)
+    }
+    , $out.ToArray()
+}
+
 function Complete-AutoPromoteSuccess {
     # Said as an exit code: GitHub Actions' pwsh shell appends `exit $LASTEXITCODE` to every step
     # (ScriptHandlerHelpers). A native gh/git call whose non-zero was expected and handled
@@ -2199,6 +2226,7 @@ $app = (@($system.deployables | Where-Object { $_.name -eq $Deployable }) | Sele
 # system is the system repository's own Octopus project (write-delivery.ps1 treats it the same way); every other
 # name is a deployables[] entry.
 if ($Deployable -eq 'system') { $appRepo = $ownRepo }
+elseif ($Settings.ContainsKey('Repository')) { $appRepo = "$($system.system.githubOrg)/$($Settings.Repository)" }
 elseif (-not $app) { throw "deployable $Deployable is not in system.json deployables" }
 else { $appRepo = "$($system.system.githubOrg)/$($app.repository)" }
 $appClone = Join-Path ($env:RUNNER_TEMP ? $env:RUNNER_TEMP : [IO.Path]::GetTempPath()) "ui-auto-promote-$Deployable-$PID"
@@ -2731,7 +2759,10 @@ $retryBlocker = {
     try { Get-RetryBlocker -Deployment $d -Interruptions @((Invoke-Octopus "/api/$script:space/interruptions?regarding=$($d.TaskId)").Items) }
     catch { "the interruptions of $($d.TaskId) could not be read: $($_.Exception.Message)" }
 }
-$candidate = Select-Candidate -Environments $envs -Releases $releases -GetDeployments { param($id) Get-ReleaseDeployments $id } -GetTaskState { param($d) Get-TaskState $d } -GetRunningOutside { param($t) Get-RunningOutsideList $t } -PreferHeld $preferHeld -GetWindowComplete $windowComplete -GetRetryBlocker $retryBlocker -GetLiveHealthSeen $liveHealthSeen
+# PausedEnvironments (a deployable's settings): no candidate for a paused environment or any after it.
+$candidateEnvs = @(Get-PromotableEnvironments -Environments $envs -Paused @($Settings.ContainsKey('PausedEnvironments') ? $Settings.PausedEnvironments : @()))
+if ($candidateEnvs.Count -lt $envs.Count) { Say "Paused for $($Deployable): $(@($envs | Select-Object -Skip $candidateEnvs.Count | ForEach-Object Name) -join ', ') (settings PausedEnvironments)." }
+$candidate = Select-Candidate -Environments $candidateEnvs -Releases $releases -GetDeployments { param($id) Get-ReleaseDeployments $id } -GetTaskState { param($d) Get-TaskState $d } -GetRunningOutside { param($t) Get-RunningOutsideList $t } -PreferHeld $preferHeld -GetWindowComplete $windowComplete -GetRetryBlocker $retryBlocker -GetLiveHealthSeen $liveHealthSeen
 $candidate.Notes | ForEach-Object { Say $_ }
 if (-not $candidate.Release) {
     # No new promotion candidate: still cancel an older Sign-off/MI when a newer deployment is already Queued (#733).
