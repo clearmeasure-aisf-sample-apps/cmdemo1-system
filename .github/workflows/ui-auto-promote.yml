@@ -82,9 +82,9 @@ on:
   workflow_dispatch:
     inputs:
       deployable:
-        description: "Which deployable to evaluate (all: ui, dashboard, then system)"
+        description: "Which deployable to evaluate (all: ui, dashboard, system, then digitaltwin)"
         type: choice
-        options: [all, ui, dashboard, system]
+        options: [all, ui, dashboard, system, digitaltwin]
         default: all
       dry_run:
         description: "Decide and print, change nothing"
@@ -119,7 +119,7 @@ jobs:
     steps:
       - name: Check the request
         run: |
-          case "$DEPLOYABLE" in all|ui|dashboard|system) echo "Deployable: $DEPLOYABLE; dry run: $DRY_RUN; event: ${{ github.event_name }}" ;;
+          case "$DEPLOYABLE" in all|ui|dashboard|system|digitaltwin) echo "Deployable: $DEPLOYABLE; dry run: $DRY_RUN; event: ${{ github.event_name }}" ;;
             *) echo "::error::deployable '$DEPLOYABLE' is not all, ui, dashboard or system"; exit 1 ;; esac
           # Shared start for the master-pending wait budget (scripts/auto-promote/ui-auto-promote.ps1): deadline =
           # this instant + 55m − reserve (Sign-off + health pause + runbook). Each Promote-or-hold step waits at most
@@ -180,6 +180,16 @@ jobs:
         run: |
           $run = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           ./scripts/auto-promote/ui-auto-promote.ps1 -Deployable system -StatePath "$env:RUNNER_TEMP/ui-auto-promote.json" -RunUrl $run -DryRun:($env:DRY_RUN -eq 'true')
+
+      # The digital twin (pipeline standard step 10): tdd -> uat only while prod is paused (settings PausedEnvironments).
+      - name: Promote or hold digitaltwin
+        if: ${{ !cancelled() && steps.rules.outcome == 'success' && steps.login.outcome == 'success' && steps.fetch.outcome == 'success' && (env.DEPLOYABLE == 'all' || env.DEPLOYABLE == 'digitaltwin') }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          ./scripts/auto-promote/ui-auto-promote.ps1 -Deployable digitaltwin -StatePath "$env:RUNNER_TEMP/ui-auto-promote.json" -RunUrl $run -DryRun:($env:DRY_RUN -eq 'true')
 
       - name: Keep the health reads for the next job
         if: ${{ always() }}
