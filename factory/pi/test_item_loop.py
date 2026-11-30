@@ -7,7 +7,7 @@ import item_loop as L
 import gpu as G
 import contextlib
 import item_loop_test_fakes as fakes   # #1021: shared fakes (PLAN, fake_home, ...) in item_loop_test_fakes.py
-from item_loop_test_fakes import PLAN, PromptMentions, fake_home, fake_modules, make_driver, scripted_sh, patch_run, HDR, USER, ASSISTANT, GhCall, item_state
+from item_loop_test_fakes import PLAN, PromptMentions, fake_home, fake_modules, fake_gh, make_driver, scripted_sh, patch_run, HDR, USER, ASSISTANT, GhCall, item_state
 from test_item_loop_process_group import RunTaskTimeout, SharedTaskTimeout, RunCmdGroupKill, DriverShGroupKill, VerifyEvidenceRunCmd, GpuGate, SharedRunCmd   # #1021: the process-group kill family moved out; re-exported so the CI command that names this file still runs them
 from test_scrub import ScrubEnvValues, Scrubbing, SharedScrubModule, ScrubRuleGaps   # #1022: the scrub rule tests moved out; re-exported the same way
 from test_refactoring_research import RefactoringResearch, ResearchInnerH2, ResearchBodyInnerH2, ResearchHeadingLine   # #1027: the refactoring-research tests moved out; re-exported the same way
@@ -1407,6 +1407,131 @@ class UsageReport(unittest.TestCase):
                                  capture_output=True, text=True, check=True).stdout
             for s in ("`grok-a`, `grok-b`", "`drv1`", "`pi-1`", "1,000 + 5,000", "1m01s", "Total (1 Pi session)"): self.assertIn(s, out)
             self.assertNotIn("(progress)", out)
+
+class RefreshPrHead(unittest.TestCase):   # Driver.refresh_pr_head: the PR's current head sha saved as state['head']
+    SHA = "0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b"
+    RESOURCE = f"repos/{L.ORG}/cmdemo1-workorders/pulls/7"   # make_driver's default repo, pr=7 below
+
+    def test_refresh_pr_head_saves_and_returns_the_oid(self):
+        with fake_home() as h:
+            d = make_driver(issue=101)
+            d.s.update(pr=7)
+            d.sh = scripted_sh({f"api {self.RESOURCE}": self.SHA})
+            head = d.refresh_pr_head()
+            self.assertEqual(head, self.SHA)
+            self.assertEqual(d.s["head"], self.SHA)
+            pull = [c for c in d.sh.calls if ".head.sha" in c]
+            self.assertTrue(pull, f"a REST pull-request read was expected, got {d.sh.calls}")
+            self.assertEqual(pull[0][:3], ["gh", "api", self.RESOURCE])
+
+    def test_refresh_pr_head_none_without_pr(self):
+        with fake_home() as h:
+            d = make_driver(issue=102)
+            d.sh = scripted_sh({"api": self.SHA})
+            self.assertIsNone(d.refresh_pr_head())
+            self.assertNotIn("head", d.s)
+            self.assertEqual(d.sh.calls, [], "no gh call when the item has no PR")
+
+class RefreshPrHeadOnResume(unittest.TestCase):   # cmdemo1-system#1208: a resume re-reads the PR's real head via REST before ci/review/merge
+    # An item paused with a stale saved head (the PR moved under it while it was blocked, e.g. an external fix push)
+    # must resume against the PR's current head: both resume paths (`item-loop start --resume`, the hold_blocked wake)
+    # re-read the REST pull-request resource repos/<full>/pulls/<pr> (field head.sha, not the GraphQL pr view) and
+    # save it as the state's head, so st_ci/st_review/st_merge and the merge gate compare against the real PR head.
+    STALE = "549aefb1" * 5   # the head saved before the external push
+    FRESH = "1009a96d" * 5   # the PR's real head after it
+    GREEN = [{"name": "Build result", "bucket": "pass"}, {"name": "secret-scan", "bucket": "pass"}]
+    RESOURCE = f"repos/{L.ORG}/cmdemo1-workorders/pulls/5"   # both helpers below resume an item with pr=5
+
+    def paused(self, **kw):
+        """A blocked item with the limits burnt out, as a Blocker leaves it; `kw` overrides any field."""
+        s = {"status": "blocked", "stage": "blocked", "resume_stage": "ci", "pr": 5, "gpu": "obs",
+             "blocker": "required checks still red after 3 Pi fix passes.", "counts": {k: 5 for k in L.LIMITS}}
+        s.update(kw); return s
+
+    class PrHeadRunner:   # the process-runner stand-in for the start path: cmd_start builds its own Driver, so d.gh can't be preset
+        """Records every command and answers the REST pull-request head read (the pulls/<pr> resource asking for
+        head.sha) with `pr_head` at rc `pull_rc`; the other gh reads answer '[]' (the labels read) and a non-gh
+        command (the App-token mint, unset in the test env) answers empty, so no token is minted."""
+        def __init__(self, resource, pr_head="", pull_rc=0):
+            self.resource, self.pr_head, self.pull_rc, self.calls = resource, pr_head, pull_rc, []
+        def __call__(self, cmd, *a, **k):
+            argv = cmd.argv if isinstance(cmd, L.Command) else (list(cmd) if isinstance(cmd, (list, tuple)) else str(cmd).split())
+            argv = [str(x) for x in argv]
+            self.calls.append(argv)
+            if argv[:3] == ["gh", "api", self.resource] and ".head.sha" in argv:
+                return L.subprocess.CompletedProcess(argv, self.pull_rc, self.pr_head, "")
+            if argv[:1] == ["gh"]: return L.subprocess.CompletedProcess(argv, 0, "[]", "")
+            return L.subprocess.CompletedProcess(argv, 0, "", "")
+
+    def pull_reads(self, calls):
+        """The REST pull-request head reads among `calls` (recorded argv lists, with or without the leading 'gh')."""
+        out = []
+        for argv in calls:
+            argv = [str(x) for x in argv]
+            if argv[:1] == ["gh"]: argv = argv[1:]
+            if len(argv) >= 2 and argv[0] == "api" and argv[1] == self.RESOURCE and ".head.sha" in argv: out.append(argv)
+        return out
+
+    def start(self, state, runner):
+        """`item-loop start --resume` on a run dir whose state.json holds `state`, with the process runner and the
+        detached launch faked out; returns (the state.json the command left, the commands the runner saw)."""
+        launched = []
+        class Proc: pid = 4242
+        def fake_popen(*c, **k): launched.append(c); return Proc()
+        a = argparse.Namespace(repo="cmdemo1-workorders", issue=31, top_session=None, dry_run=False, resume=True)
+        with fake_home():
+            d = L.Driver("cmdemo1-workorders", 31, dry_run=False)
+            json.dump(dict(PLAN, repo="cmdemo1-workorders", issue=31), open(os.path.join(d.run_dir, "plan.json"), "w"))
+            d.s.update(state); d.save()
+            with patch_run(runner), fake_modules({(L.subprocess, "Popen"): fake_popen}):
+                L.cmd_start(a)
+            self.assertEqual(len(launched), 1, "start still launches the driver exactly once")
+            return json.load(open(d.state_p)), runner.calls
+
+    def hold(self, gh, **kw):
+        """A blocked driver holding for its PR to turn clean (its own checks answer GREEN, nothing is posted), its gh
+        replaced by `gh`; `kw` overrides state fields."""
+        d = make_driver(issue=33, dry_run=False)
+        d.s.update(self.paused(resume_stage="review")); d.s.update(kw)
+        d.pr_checks = lambda: ("GREEN", self.GREEN)
+        d.comment = lambda *a, **k: None
+        d.gh = gh
+        return d
+
+    def test_refresh_pr_head_on_start_resume_replaces_stale_head(self):
+        for resume_stage in ("ci", "review", "merge"):   # any resume target past the pause refreshes the head
+            s, calls = self.start(self.paused(resume_stage=resume_stage, head=self.STALE),
+                                  self.PrHeadRunner(self.RESOURCE, pr_head=self.FRESH))
+            self.assertEqual(s["head"], self.FRESH, f"resume_stage={resume_stage}: the stale saved head is replaced by the PR's real head")
+            self.assertEqual(s["stage"], resume_stage, resume_stage)
+            self.assertNotIn("blocker", s)
+            self.assertEqual(len(self.pull_reads(calls)), 1, f"resume_stage={resume_stage}: one REST pull read, never a GraphQL pr view")
+
+    def test_refresh_pr_head_on_hold_blocked_wake_replaces_stale_head(self):
+        with patched_driver_env(sleep=lambda s: None):
+            gh = fake_gh({("api",): self.FRESH})
+            d = self.hold(gh, head=self.STALE)
+            self.assertTrue(d.hold_blocked())
+            self.assertEqual(d.s["head"], self.FRESH, "the wake resume refreshes the head before the review stage runs")
+            self.assertEqual((d.s["stage"], d.s["status"]), ("review", "running"))
+            self.assertNotIn("blocker", d.s)
+            self.assertEqual(len(self.pull_reads([c.args for c in gh.calls])), 1)
+
+    def test_refresh_pr_head_is_a_no_op_without_a_pr(self):
+        s, calls = self.start(self.paused(resume_stage=None, pr=None, head=self.STALE),
+                              self.PrHeadRunner(self.RESOURCE, pr_head=self.FRESH))
+        self.assertEqual(s["stage"], "implement")
+        self.assertEqual(s["head"], self.STALE, "no PR: the saved head is untouched")
+        self.assertEqual(self.pull_reads(calls), [], "no PR: no REST pull read is made")
+
+    def test_refresh_pr_head_is_a_no_op_when_the_read_fails(self):
+        with patched_driver_env(sleep=lambda s: None):
+            gh = fake_gh({("api",): (1, "")})   # the REST pull read fails
+            d = self.hold(gh, head=self.STALE)
+            self.assertTrue(d.hold_blocked())
+            self.assertEqual(d.s["head"], self.STALE, "a failed read keeps the saved head")
+            self.assertEqual((d.s["stage"], d.s["status"]), ("review", "running"), "a failed read does not block the resume")
+            self.assertEqual(len(self.pull_reads([c.args for c in gh.calls])), 1, "the read was attempted")
 
 class ResumeTarget(unittest.TestCase):   # the paused-item resume rule, pure: resume_target(state) -> (stage, clear_gpu)
     def test_blocked_with_resume_stage(self):
