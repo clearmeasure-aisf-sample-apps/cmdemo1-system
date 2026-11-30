@@ -22,6 +22,7 @@ on:
       - "environments/*/versions.json"
       - "environments/*/nodes.json"
       - "environments/*/database.json"
+      - "environments/*/drill.json"
       - "**/*.md"
       - "docs/**"
       - "factory/**"

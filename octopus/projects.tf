@@ -751,6 +751,82 @@ resource "octopusdeploy_process_step" "verify" {
   }
 }
 
+# Smoke and rollback of static sites run in the first environment (tdd) only until the rollback drill there has
+# put a previous version back (pipeline standard rollout step 6); then this list widens to every environment.
+locals {
+  static_rollback_environments = [octopusdeploy_environment.this[local.first_environment].id]
+}
+
+# Static deployables (pipeline standard D6 + D8): after "Verify deployable", the read-only smoke test of the site
+# (scripts/smoke-staticwebapp.ps1): home page, version.json equal to the release, build-facts.json, topology.json. On
+# tdd only, environments/tdd/drill.json can make it fail on purpose (rollback drill).
+resource "octopusdeploy_process_step" "smoke_staticwebapp" {
+  for_each = local.static_deployables
+
+  process_id     = octopusdeploy_process.deployable[each.key].id
+  name           = "Smoke"
+  type           = "Octopus.AzurePowerShell"
+  worker_pool_id = local.worker_pool_id
+  container      = local.container
+  environments   = local.static_rollback_environments
+
+  execution_properties = {
+    "Octopus.Action.Azure.AccountId"     = "#{Azure.Account}"
+    "Octopus.Action.RunOnServer"         = "true"
+    "Octopus.Action.Script.ScriptSource" = "Inline"
+    "Octopus.Action.Script.Syntax"       = "PowerShell"
+    "Octopus.Action.Script.ScriptBody"   = file("${path.module}/../scripts/smoke-staticwebapp.ps1")
+    "OctopusUseBundledTooling"           = "False"
+  }
+}
+
+# Static deployables (D10): on failure only, before "Revert pin", deploy the previous version's site again: its build's
+# artifact, fetched with the step's GitHub App token (scripts/revert-staticwebapp.ps1), deployed by the same script as
+# "Update deployable". Revert pin alone would leave the failed site serving while versions.json names the one before.
+resource "octopusdeploy_process_step" "revert_staticwebapp" {
+  for_each = local.static_deployables
+
+  process_id     = octopusdeploy_process.deployable[each.key].id
+  name           = "Revert deployable"
+  type           = "Octopus.AzurePowerShell"
+  condition      = "Failure"
+  worker_pool_id = local.worker_pool_id
+  container      = local.container
+  environments   = local.static_rollback_environments
+
+  execution_properties = {
+    "Octopus.Action.Azure.AccountId"     = "#{Azure.Account}"
+    "Octopus.Action.RunOnServer"         = "true"
+    "Octopus.Action.Script.ScriptSource" = "Inline"
+    "Octopus.Action.Script.Syntax"       = "PowerShell"
+    "Octopus.Action.Script.ScriptBody"   = join("\n", [local.github_token_functions, file("${path.module}/../scripts/revert-staticwebapp.ps1"), file("${path.module}/../scripts/deploy-staticwebapp.ps1")])
+    "OctopusUseBundledTooling"           = "False"
+  }
+}
+
+# Static deployables: right after "Revert deployable", on failure only (decision 0018 slug verify-revert): the smoke
+# test again, expecting the previous version (scripts/smoke-staticwebapp.ps1 in its "Verify revert" mode).
+resource "octopusdeploy_process_step" "verify_static_revert" {
+  for_each = local.static_deployables
+
+  process_id     = octopusdeploy_process.deployable[each.key].id
+  name           = "Verify revert"
+  type           = "Octopus.AzurePowerShell"
+  condition      = "Failure"
+  worker_pool_id = local.worker_pool_id
+  container      = local.container
+  environments   = local.static_rollback_environments
+
+  execution_properties = {
+    "Octopus.Action.Azure.AccountId"     = "#{Azure.Account}"
+    "Octopus.Action.RunOnServer"         = "true"
+    "Octopus.Action.Script.ScriptSource" = "Inline"
+    "Octopus.Action.Script.Syntax"       = "PowerShell"
+    "Octopus.Action.Script.ScriptBody"   = file("${path.module}/../scripts/smoke-staticwebapp.ps1")
+    "OctopusUseBundledTooling"           = "False"
+  }
+}
+
 # Runs only when an earlier step failed: puts the previous version back into versions.json (scripts/revert-pin.ps1).
 resource "octopusdeploy_process_step" "revert_pin" {
   for_each = local.deployables
@@ -791,6 +867,7 @@ resource "octopusdeploy_process_steps_order" "deployable" {
       octopusdeploy_process_step.verify_own[each.key].id,
       octopusdeploy_process_step.record_nodes[each.key].id,
     ] : [octopusdeploy_process_step.verify[each.key].id],
+    contains(keys(local.static_deployables), each.key) ? [octopusdeploy_process_step.smoke_staticwebapp[each.key].id] : [],
     # Before the rollback, so a failed acceptance test triggers it. "Close test database" still runs after a failed
     # test (its condition is the variable set when the database was opened). The rollback steps run on failure of any
     # earlier step, including one before the tests.
@@ -811,6 +888,10 @@ resource "octopusdeploy_process_steps_order" "deployable" {
       octopusdeploy_process_step.revert_own[each.key].id,
       octopusdeploy_process_step.verify_revert[each.key].id,
       octopusdeploy_process_step.record_reverted_nodes[each.key].id,
+    ] : [],
+    contains(keys(local.static_deployables), each.key) ? [
+      octopusdeploy_process_step.revert_staticwebapp[each.key].id,
+      octopusdeploy_process_step.verify_static_revert[each.key].id,
     ] : [],
     [octopusdeploy_process_step.revert_pin[each.key].id],
   )
