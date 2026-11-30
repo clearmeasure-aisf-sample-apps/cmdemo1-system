@@ -751,10 +751,11 @@ resource "octopusdeploy_process_step" "verify" {
   }
 }
 
-# Smoke and rollback of static sites run in the first environment (tdd) only until the rollback drill there has
-# put a previous version back (pipeline standard rollout step 6); then this list widens to every environment.
+# Smoke and rollback of static sites run in every environment. The rollback was proven in tdd first (pipeline standard
+# rollout step 6, Nov 29 2026: dashboard 1.0.2303, ServerTasks-12392133: Smoke failed on purpose, Revert deployable put
+# 1.0.2240 back, Verify revert passed, Revert pin restored environments/tdd/versions.json).
 locals {
-  static_rollback_environments = [octopusdeploy_environment.this[local.first_environment].id]
+  static_rollback_environments = [for e in octopusdeploy_environment.this : e.id]
 }
 
 # Static deployables (pipeline standard D6 + D8): after "Verify deployable", the read-only smoke test of the site

@@ -49,12 +49,12 @@ foreach ($case in @(
         @('revert_staticwebapp', 'Revert deployable', 'Failure', @('revert-staticwebapp.ps1', 'deploy-staticwebapp.ps1')),
         @('verify_static_revert', 'Verify revert', 'Failure', @('smoke-staticwebapp.ps1')))) {
     $s = $steps[$case[0]]
-    Test-Case "$($case[0]) is '$($case[1])' on $($case[2]) for static_deployables, tdd only" `
+    Test-Case "$($case[0]) is '$($case[1])' on $($case[2]) for static_deployables, scoped by static_rollback_environments" `
         ([object[]]@(($null -ne $s), [string] $s.Name, [string] $s.Condition, [string] $s.Set, [bool] $s.TddOnly, @($s.Scripts))) `
         ([object[]]@($true, $case[1], $case[2], 'static_deployables', $true, $case[3]))
 }
-Test-Case 'the rollback steps run in the first environment only' `
-    ($projects -match 'static_rollback_environments = \[octopusdeploy_environment\.this\[local\.first_environment\]\.id\]') $true
+Test-Case 'the rollback steps run in every environment (proven in tdd first, rollout step 6)' `
+    ($projects -match 'static_rollback_environments = \[for e in octopusdeploy_environment\.this : e\.id\]') $true
 Test-Case 'Revert deployable gets the GitHub App token' `
     ($variables -match 'revert_staticwebapp\[name\]\.action_id') $true
 
