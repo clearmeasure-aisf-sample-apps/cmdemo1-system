@@ -1251,12 +1251,18 @@ class ItemGithub:
     (one-line delegates onto this value object); these own the exact argv / save / log behavior the tests pin."""
 
     def __init__(self, gh, save, log, dry, full, issue, s, log_file, repo):
-        # save / log / s are call-time resolvers (the same seam as gh): the Driver passes lambdas that read its own
-        # attributes at CALL time, so a test's `d.save = ...` / `d.log = ...` reassignment and a resume rebind
+        # gh / save / log / dry / s are call-time seams: the Driver passes lambdas that read its own attributes at
+        # CALL time, so a test's `d.save = ...` / `d.log = ...` / `d.dry = False` reassignment and a resume rebind
         # (`self.s = self.store.apply(...)` re-pointing the Driver's dict) are honored although this is built once.
-        self.gh, self.save, self.log, self.dry = gh, save, log, dry
+        # dry and s also accept a plain value (a bool / a dict) for isolated tests. full / issue / repo / log_file
+        # are fixed for the item's life (the Driver never rebinds them), so they are stored as given.
+        self.gh, self.save, self.log = gh, save, log
         self.full, self.issue, self.log_file, self.repo = full, issue, log_file, repo
-        self._s = s
+        self._dry, self._s = dry, s
+
+    @property
+    def dry(self):
+        return bool(self._dry()) if callable(self._dry) else bool(self._dry)
 
     @property
     def s(self):
@@ -1361,11 +1367,11 @@ class Driver(Stages):
 
         # The item's GitHub actions as an ItemGithub value object (cmdemo1-system#1135): the _gh seam resolves
         # self.gh at call time (the Driver._sh idiom), so a test's `d.gh = ...` replacement after construction
-        # is honored. save / log / s are the same call-time seam (lambdas reading the Driver's own attributes at
-        # call time): a test's `d.save = ...` / `d.log = ...` reassignment and a resume rebind (self.s re-pointed
-        # at store.apply's dict) are honored although ItemGithub is built once here.
+        # is honored. save / log / dry / s are the same call-time seam (lambdas reading the Driver's own attributes
+        # at call time): a test's `d.save = ...` / `d.log = ...` / `d.dry = False` reassignment and a resume rebind
+        # (self.s re-pointed at store.apply's dict) are honored although ItemGithub is built once here.
         def _gh(*a, **k): return self.gh(*a, **k)
-        self.item_gh = ItemGithub(_gh, lambda **kw: self.save(**kw), lambda m: self.log(m), self.dry,
+        self.item_gh = ItemGithub(_gh, lambda **kw: self.save(**kw), lambda m: self.log(m), lambda: self.dry,
                                   self.full, self.issue, lambda: self.s, self.log_file, self.repo)
 
     # state / log -- the store is the one owner of state.json: a resume rebind goes through store.apply (it re-points
@@ -1462,6 +1468,7 @@ class Driver(Stages):
 
     # GitHub actions (all deterministic) -- delegates to self.item_gh (ItemGithub, cmdemo1-system#1135)
     def comment(self, body, pr=False):
+        """Post body on the issue (or the PR), paced; see ItemGithub.comment."""
         return self.item_gh.comment(body, pr)
 
     def review_fail_comment(self, body):
@@ -1473,21 +1480,27 @@ class Driver(Stages):
         if self.s.get("pr"): self.comment(body, pr=True)
 
     def pr_body(self, check=True):
+        """The PR body as GitHub has it now; see ItemGithub.pr_body."""
         return self.item_gh.pr_body(check=check)
 
     def edit_pr_body(self, body, name):
+        """Replace the PR body; see ItemGithub.edit_pr_body."""
         return self.item_gh.edit_pr_body(body, name)
 
     def lookup_board_item(self):
+        """The board item id (cached in state); see ItemGithub.lookup_board_item."""
         return self.item_gh.lookup_board_item()
 
     def move_board_item(self, item_id, col):
+        """Move the board item to col; see ItemGithub.move_board_item."""
         return self.item_gh.move_board_item(item_id, col)
 
     def move(self, col):
+        """Move the item to board column col; see ItemGithub.move."""
         return self.item_gh.move(col)
 
     def wake_bot(self, reason):
+        """Fire the bot's issue-assigned listener; see ItemGithub.wake_bot."""
         return self.item_gh.wake_bot(reason)
 
     def blocker(self, what, who="Jeffrey"):

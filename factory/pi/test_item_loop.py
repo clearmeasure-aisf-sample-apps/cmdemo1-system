@@ -3378,4 +3378,76 @@ class TestItemGithub(unittest.TestCase):
         self.assertIn("woke the bot", rec["logged"][0])
 
 
+class DriverItemGithubSeams(unittest.TestCase):
+    """cmdemo1-system#1135 re-review: the Driver builds ItemGithub once, so every seam it hands over must be read at
+    CALL time. These go through the real Driver (make_driver), never a hand-built ItemGithub: a resume rebind of
+    d.s, a d.save / d.log replacement and a d.dry flip after construction must all reach the extracted verbs."""
+
+    def board_gh(self):
+        """d.gh stand-in: records every call, answers rc 0 with no output (no network, no writes)."""
+        return fake_gh({})
+
+    def driver_log(self, d):
+        p = os.path.join(d.run_dir, "driver.log")
+        if not os.path.exists(p): return ""
+        with open(p) as f: return f.read()
+
+    def test_state_rebind_reaches_comment_pacing_board_item_and_saved_column(self):
+        with fake_home():
+            d = make_driver(issue=1135, repo="cmdemo1-system", dry_run=False)
+            d.gh = self.board_gh()
+            old = d.s
+            self.assertNotIn("last_comment_at", old); self.assertNotIn("item_id", old)
+            # the resume rebind as the driver does it: store.apply re-points the store's dict, the Driver re-syncs
+            d.s = d.store.apply(dict(old, last_comment_at=L.iso(), item_id="ITEM_NEW"))
+            self.assertIsNot(d.s, old)
+            slept = []
+            with mock.patch.object(L.time, "sleep", side_effect=lambda sec: slept.append(sec)):
+                d.comment("after the resume")
+            self.assertTrue(slept and 0 < slept[0] <= 65, f"the rebound dict's last_comment_at must pace the comment: {slept}")
+            self.assertEqual(d.lookup_board_item(), "ITEM_NEW")
+            self.assertEqual([c for c in d.gh.calls if c.args[:2] == ["api", "graphql"]], [],
+                             "the rebound dict's cached item_id must be served without a board lookup")
+            d.move("Review")
+            edit = [c for c in d.gh.calls if c.args[:2] == ["project", "item-edit"]]
+            self.assertEqual(len(edit), 1); self.assertEqual(edit[0].arg_value("--id"), "ITEM_NEW")
+            self.assertEqual(d.s["column"], "Review", "the saved column lands in the rebound dict")
+            self.assertNotIn("column", old, "the pre-resume dict must not be written")
+
+    def test_save_and_log_replaced_after_construction_are_used(self):
+        with fake_home():
+            d = make_driver(issue=1135, repo="cmdemo1-system")
+            d.gh = self.board_gh()
+            d.s["item_id"] = "ITEM_1"
+            saved, logged = [], []
+            d.save = lambda **kw: saved.append(kw)
+            d.log = lambda m: logged.append(m)
+            d.move("Review")
+            d.wake_bot("re-check")
+            d.comment("a note")
+            self.assertEqual([list(kw) for kw in saved], [["column"], ["wake_reason"], ["last_comment_at"]])
+            self.assertEqual(saved[0], {"column": "Review"}); self.assertEqual(saved[1], {"wake_reason": "re-check"})
+            self.assertEqual(logged[0], "board -> Review"); self.assertIn("woke the bot: re-check", logged[1])
+            self.assertIn("comment drafted (dry-run)", logged[2])
+            self.assertNotIn("column", d.store.s, "the replaced save must be the only writer")
+            self.assertNotIn("board -> Review", self.driver_log(d), "the replaced log must be the only logger")
+
+    def test_dry_run_turned_off_after_construction_paces_comments(self):
+        with fake_home():
+            d = make_driver(issue=1135, repo="cmdemo1-system")   # built dry
+            d.gh = self.board_gh()
+            d.s["last_comment_at"] = L.iso()
+            slept = []
+            with mock.patch.object(L.time, "sleep", side_effect=lambda sec: slept.append(sec)):
+                d.comment("still dry")
+            self.assertEqual(slept, [], "a dry driver never paces")
+            d.dry = False
+            d.s["last_comment_at"] = L.iso()
+            with mock.patch.object(L.time, "sleep", side_effect=lambda sec: slept.append(sec)):
+                d.comment("live now")
+            self.assertTrue(slept and 0 < slept[0] <= 65, f"d.dry = False after construction must pace: {slept}")
+            self.assertFalse(d.item_gh.dry)
+            self.assertIn("comment posted", self.driver_log(d))
+
+
 if __name__ == "__main__": unittest.main()
