@@ -40,4 +40,8 @@ runs:
           echo "deployable=$(jq -r .deployable "$CONFIG")"
           echo "solution=$(jq -r .solution "$CONFIG")"
         } >> "$GITHUB_OUTPUT"
+        # std-v1.4: release.image builds the image in std-release, so std-ci must not package one too.
+        if jq -e '.release.image' "$CONFIG" >/dev/null && [ "$(jq -r .artifact.kind "$CONFIG")" != "n/a" ]; then
+          echo "::error::$CONFIG has release.image and artifact.kind $(jq -r .artifact.kind "$CONFIG"): use one (artifact.kind n/a with release.image)"; exit 1
+        fi
         echo "Pipeline config: $(jq -c '{deployable, language, solution, artifact: .artifact.kind, octopus: .octopus.project}' "$CONFIG"), version ${VERSION}"
