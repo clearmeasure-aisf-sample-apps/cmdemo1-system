@@ -1518,6 +1518,29 @@ function Test-LiveHealthSeen {
     [bool] ($Commit -and @(@($Environment) | Where-Object { (& $since $_) -and [string] $_.Commit -eq $Commit }).Count -gt 0)
 }
 
+function Add-EnvironmentRead {
+    <# One environment read added to the kept reads (the rule of Get-Evaluation's Add-Read): kept when the live commit was
+       the same before and after the read (it names the commit), or when Healthy (commit unknown, e.g. during a swap). An
+       Unreachable read during a swap must not fail every older release. Returns the reads. #>
+    param([object[]] $Reads, [datetime] $At, [string] $Status, [string] $Before, [string] $After)
+    $commit = if ($Before -eq $After) { $After } else { '' }
+    if ($commit -or $Status -eq 'Healthy') { return @(@($Reads | Where-Object { $_ }) + @(@{ At = $At; Status = $Status; Commit = $commit })) }
+    @($Reads | Where-Object { $_ })
+}
+
+function Get-HealthReader {
+    # The health reader of a deployable's HealthRead kind for one URI. The functions travel as values: a closure does not
+    # see the script's own functions.
+    param([string] $Kind, [string] $Uri)
+    switch ($Kind) {
+        'overallStatus' { { (Invoke-RestMethod -Uri $Uri -TimeoutSec 30 -SkipHttpErrorCheck).overallStatus }.GetNewClosure() }
+        'ready' { $toReady = ${function:ConvertTo-ReadyStatus}; { $w = Invoke-WebRequest -Uri $Uri -TimeoutSec 30 -SkipHttpErrorCheck; & $toReady -StatusCode ([int] $w.StatusCode) -Body ([string] $w.Content) }.GetNewClosure() }
+        'httpOk' { $toHttp = ${function:ConvertTo-HttpOkStatus}; { $w = Invoke-WebRequest -Uri $Uri -TimeoutSec 30 -SkipHttpErrorCheck; & $toHttp -StatusCode ([int] $w.StatusCode) }.GetNewClosure() }
+        'version' { $toVersion = ${function:ConvertTo-VersionStatus}; { $w = Invoke-WebRequest -Uri $Uri -TimeoutSec 30 -SkipHttpErrorCheck -Headers @{ 'Cache-Control' = 'no-cache' }; $b = if ($w.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($w.Content) } else { [string] $w.Content }; & $toVersion -StatusCode ([int] $w.StatusCode) -Body $b }.GetNewClosure() }
+        default { throw "HealthRead $Kind of $Deployable is not known (overallStatus, ready, httpOk, version or none)" }
+    }
+}
+
 function Limit-EnvironmentReads {
     # Environment reads kept in the state file: the last day (a release older than that is never a candidate).
     param([object[]] $Reads, [datetime] $Now, [int] $Hours = 24)
@@ -2350,15 +2373,7 @@ function Get-Evaluation {
     $healthRequired = [string] $Settings.HealthRead -ne 'none'
     $addressKnown = [bool] $prevAddress
     function Read-Health {
-        $uri = "$prevAddress$($Settings.HealthPath)"
-        $reader = switch ($Settings.HealthRead) {
-            'overallStatus' { { (Invoke-RestMethod -Uri $uri -TimeoutSec 30 -SkipHttpErrorCheck).overallStatus }.GetNewClosure() }
-            # The function travels as a value: a closure does not see the script's own functions.
-            'ready' { $toReady = ${function:ConvertTo-ReadyStatus}; { $w = Invoke-WebRequest -Uri $uri -TimeoutSec 30 -SkipHttpErrorCheck; & $toReady -StatusCode ([int] $w.StatusCode) -Body ([string] $w.Content) }.GetNewClosure() }
-            'httpOk' { $toHttp = ${function:ConvertTo-HttpOkStatus}; { $w = Invoke-WebRequest -Uri $uri -TimeoutSec 30 -SkipHttpErrorCheck; & $toHttp -StatusCode ([int] $w.StatusCode) }.GetNewClosure() }
-            'version' { $toVersion = ${function:ConvertTo-VersionStatus}; { $w = Invoke-WebRequest -Uri $uri -TimeoutSec 30 -SkipHttpErrorCheck -Headers @{ 'Cache-Control' = 'no-cache' }; $b = if ($w.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($w.Content) } else { [string] $w.Content }; & $toVersion -StatusCode ([int] $w.StatusCode) -Body $b }.GetNewClosure() }
-            default { throw "HealthRead $($Settings.HealthRead) of $Deployable is not known (overallStatus, ready, httpOk, version or none)" }
-        }
+        $reader = Get-HealthReader -Kind ([string] $Settings.HealthRead) -Uri "$prevAddress$($Settings.HealthPath)"
         $r = Invoke-HealthRead -Reader $reader
         if ($r.Attempts -gt 1) { Say "Health read: $($r.Status) after $($r.Attempts) attempts." }
         @{ At = [datetime]::UtcNow; Status = $r.Status }
@@ -2378,9 +2393,7 @@ function Get-Evaluation {
         $h = Read-Health
         $after = Read-LiveCommit
         $commit = if ($before -eq $after) { $after } else { '' }
-        # A read during a swap (commit unknown) is kept for the environment only when Healthy: an Unreachable read while
-        # tdd swaps to a newer release must not fail every older release (review of this change).
-        if ($commit -or $h.Status -eq 'Healthy') { Set-Variable -Name envReads -Scope 1 -Value (@($envReads) + @(@{ At = $h.At; Status = $h.Status; Commit = $commit })) }
+        Set-Variable -Name envReads -Scope 1 -Value @(Add-EnvironmentRead -Reads $envReads -At $h.At -Status $h.Status -Before $before -After $after)
         if (Test-LiveCommitMatches -BuildPath ([string] $Settings.BuildPath) -LiveCommit $commit -ReleaseCommit $sha) {
             Set-Variable -Name reads -Scope 1 -Value (@($reads) + @($h))
         } else { Say "Health read $($h.Status) of $($Previous.Name) at commit '$commit': kept for the environment, not as a read of $($Release.Version)." }
@@ -2637,6 +2650,30 @@ if ($recoveryCanceled -and -not $DryRun) {
 $preferHeld = @(Get-HeldPipelinePrefer -HeldIssues $heldIssues)
 # Newest release whose health window in the previous environment is already complete (stored reads only, no new read),
 # so a steady stream of newer tdd releases cannot keep restarting the 10-minute window (2026-11-24, dashboard).
+# Every run reads the health of each environment but the last, whatever the candidate (2026-11-29). Reads used to be
+# taken only while a candidate was evaluated, so while every run stopped earlier (busy, yielding to a hold) no
+# environment read was kept for hours: no newer release could close its window, and the candidate fell back to the
+# newest release whose window had closed before then (dashboard 1.0.2221, ui 2.4.2926 and 2.4.2936 hours behind tdd).
+function Update-EnvironmentReads {
+    if ([string] $Settings.HealthRead -eq 'none' -or -not [string] $Settings.BuildPath) { return }
+    $changed = $false
+    foreach ($e in @($envs | Select-Object -SkipLast 1)) {
+        $address = Get-ContainerAddress $addresses ([string] $e.Name) $Deployable
+        if (-not $address) { continue }
+        $commitOf = { try { [string] (Invoke-RestMethod "$address$($Settings.BuildPath)" -TimeoutSec 30).commit } catch { '' } }
+        $before = & $commitOf
+        $r = Invoke-HealthRead -Reader (Get-HealthReader -Kind ([string] $Settings.HealthRead) -Uri "$address$($Settings.HealthPath)")
+        $after = & $commitOf
+        $name = "env-$($e.Name)"
+        $kept = @(Read-StateReads $state $name | ForEach-Object { @{ At = Get-Utc $_.at; Status = [string] $_.status; Commit = [string] $_.commit } })
+        $kept = @(Add-EnvironmentRead -Reads $kept -At ([datetime]::UtcNow) -Status $r.Status -Before $before -After $after)
+        $state[(Get-StateKey $name)] = @(Limit-EnvironmentReads -Reads $kept -Now ([datetime]::UtcNow) | ForEach-Object { @{ at = $_.At.ToString('o'); status = $_.Status; commit = $_.Commit } })
+        Say "Environment read of $($e.Name): $($r.Status) at commit '$(if ($before -eq $after) { $after } else { 'unknown (swap)' })'."
+        $changed = $true
+    }
+    if ($changed) { Save-State }
+}
+try { Update-EnvironmentReads } catch { Say "Environment reads skipped: $($_.Exception.Message)" }
 $healthRequiredHere = [string] $Settings.HealthRead -ne 'none'
 $windowComplete = {
     # Script-scope names: the block runs inside Select-Candidate, whose own $state (a task state) would shadow the reads.
