@@ -127,6 +127,7 @@ foreach ($t in @($done | Sort-Object Completed -Descending | Select-Object -Firs
 }
 $inspect = @($done | Where-Object { $_.State -eq 'Failed' } | Sort-Object Completed -Descending | Select-Object -First 3)
 if ($InspectTask) { $inspect = @(Get-TaskDeployment (Invoke-Octopus "/api/$space/tasks/$InspectTask")) + $inspect }
+$inspect = @($inspect | Group-Object { $_.TaskId } | ForEach-Object { $_.Group[0] })
 foreach ($t in $inspect) {
     # Step outcomes of a recent failed tdd deployment (e.g. the rollback drill: Smoke failed, Revert deployable and Verify revert ran).
     $details = Invoke-Octopus "/api/$space/tasks/$($t.TaskId)/details?verbose=true"
