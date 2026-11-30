@@ -552,3 +552,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # Smoke test and rollback of static sites (pipeline standard rollout step 6): same reason as above.
 & (Join-Path $PSScriptRoot 'test-static-revert.ps1')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Superseded queued tdd deployments (tdd queue throughput, pipeline standard rollout): same reason as above.
+& (Join-Path $PSScriptRoot 'test-supersede-queued-deployments.ps1')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
