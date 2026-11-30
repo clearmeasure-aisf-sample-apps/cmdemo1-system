@@ -234,7 +234,7 @@ $DeployableSettings = @{
     # project is octopus/twin.tf of this repository, not a system.json deployable, so Repository names its repository.
     # Application: the service, its infrastructure and its deploy scripts. No HTTP health read: "Verify twin" (health
     # gate and replay checks) already ran in the previous environment. PausedEnvironments: never promoted there (and so
-    # nowhere after it) while the entry stands: prod waits until the prod database has room (cmdemo1-digitaltwin #96).
+    # nowhere after it) while the entry stands. Empty since the prod database has room again (cmdemo1-digitaltwin #96).
     digitaltwin = @{
         Repository         = 'cmdemo1-digitaltwin'
         ApplicationPaths   = @('src/**', 'infra/**', 'deploy/scripts/**', 'scripts/**', 'docs/platforms/**')
@@ -243,7 +243,7 @@ $DeployableSettings = @{
         HealthRead         = 'none'
         BuildPath          = ''
         SmokeStep          = ''
-        PausedEnvironments = @('prod')
+        PausedEnvironments = @()
     }
     # AISF and fworker (deprecated) are excluded (#560): do not add them.
 }
