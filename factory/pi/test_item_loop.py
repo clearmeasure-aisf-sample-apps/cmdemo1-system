@@ -7,13 +7,33 @@ import item_loop as L
 import gpu as G
 import contextlib
 import item_loop_test_fakes as fakes   # #1021: shared fakes (PLAN, fake_home, ...) in item_loop_test_fakes.py
-from item_loop_test_fakes import PLAN, PromptMentions, fake_home, fake_modules, make_driver, scripted_sh, patch_run, HDR, USER, ASSISTANT, GhCall, patched_driver_env, Clock, FakeTime, pi_stub   # #1260: patched_driver_env/Clock/FakeTime/pi_stub moved to the shared fakes (test_stages.py reuses them); imported here so the CI command that names this file still runs them
+from item_loop_test_fakes import PLAN, PromptMentions, fake_home, fake_modules, make_driver, scripted_sh, patch_run, HDR, USER, ASSISTANT, GhCall
 from test_item_loop_process_group import RunTaskTimeout, SharedTaskTimeout, RunCmdGroupKill, DriverShGroupKill, VerifyEvidenceRunCmd, GpuGate, SharedRunCmd   # #1021: the process-group kill family moved out; re-exported so the CI command that names this file still runs them
 from test_scrub import ScrubEnvValues, Scrubbing, SharedScrubModule, ScrubRuleGaps   # #1022: the scrub rule tests moved out; re-exported the same way
 from test_refactoring_research import RefactoringResearch, ResearchInnerH2, ResearchBodyInnerH2, ResearchHeadingLine   # #1027: the refactoring-research tests moved out; re-exported the same way
 from test_ensure import EnsureIssueTests, EnsurePrTests, EnsurePrNumberParse
 from test_claim_gate import BoardRead, ClaimWip, DriverGate   # #1295: the claim gate tests; re-exported so the CI command that names this file runs them
-from test_stages import GpuWaitDryRun, TaskRetry, StPrBehavior, ResearchOnlyFixPath, StGpuInjectedCache   # #1260: the moved-handler behavior tests moved to test_stages.py; re-exported so the CI command that names this file runs them
+
+@contextlib.contextmanager
+def patched_driver_env(run=None, sleep=None, gpu_health=None, time=None, gpu_for_item=None, research_ok=None):
+    """fake_home() plus, when given, L.subprocess.run and L.run_cmd = run (Driver.sh calls the latter) and L.time.sleep = sleep, and the item_loop module
+    attributes named gpu_health, time, gpu_for_item and research_ok set to the values passed (None leaves an
+    attribute unchanged); yields fake_home's temp dir path and restores every patched attribute in a finally
+    block (fake_home restores L.HOME)."""
+    old_run, old_run_cmd, old_sleep = L.subprocess.run, L.run_cmd, L.time.sleep
+    overrides = {"gpu_health": gpu_health, "time": time, "gpu_for_item": gpu_for_item, "research_ok": research_ok}
+    old = {name: getattr(L, name) for name, v in overrides.items() if v is not None}
+    with fake_home() as h:
+        if run is not None: L.subprocess.run = L.run_cmd = run
+        if sleep is not None: L.time.sleep = sleep
+        for name, v in overrides.items():
+            if v is not None: setattr(L, name, v)
+        try:
+            yield h
+        finally:
+            for name in reversed(old): setattr(L, name, old[name])
+            L.subprocess.run, L.run_cmd = old_run, old_run_cmd
+            L.time.sleep = old_sleep
 
 class FakeGhProcess:   # scripted subprocess for Driver.gh() (#936): one query/command object the gh test classes share
     def __init__(self, replies, capture=None):
@@ -28,6 +48,26 @@ class FakeGhProcess:   # scripted subprocess for Driver.gh() (#936): one query/c
         rc, out = self.replies[min(self.calls, len(self.replies) - 1)]
         self.calls += 1
         return L.subprocess.CompletedProcess(a, rc, out, "")
+
+class Clock:  # fake time module: one sleep() jumps past GPU_WAIT_H so st_gpu's wait loop exits after one iteration
+    def __init__(self, t=1e9): self.t = float(t)
+    def time(self): return self.t
+    def sleep(self, s): self.t += L.GPU_WAIT_H * 3600 + 1
+
+class FakeTime:  # raw-advancing fake time module: sleep(s) just adds s to the clock
+    def __init__(self, t=1e9): self.t = t
+    def time(self): return self.t
+    def sleep(self, s): self.t += s
+
+def pi_stub(result, calls=None):
+    """Driver.pi replacement: returns a callable with the Driver.pi signature (name, prompt, timeout=L.PI_TASK_TIMEOUT_S, gpu=None)
+    that appends each call's name to calls (when given) and returns a PiRun whose .ok is result: a bool, or a callable
+    taking the calls list and returning a bool."""
+    def pi(name, prompt, timeout=L.PI_TASK_TIMEOUT_S, gpu=None):
+        if calls is not None: calls.append(name)
+        ok = result(calls) if callable(result) else result
+        return L.PiRun(result="PASS" if ok else "FAIL", gpu=None, rc=0 if ok else 1)
+    return pi
 
 class PiRunValue(unittest.TestCase):   # cmdemo1-system#894: PiRun distinguishes timeout from FAIL
     def test_timeout_is_distinguishable_from_fail(self):
@@ -803,6 +843,77 @@ class GpuResume(unittest.TestCase):   # bug (a): a resumed item keeps the GPU re
             self.assertIn("--gpu", capture[0])
             self.assertEqual(capture[0][capture[0].index("--gpu") + 1], "ts3")
 
+class GpuWaitDryRun(unittest.TestCase):   # pins st_gpu's dry-run short-circuit before the refactor: a dry driver never waits, it takes the recorded GPU or the LARGE_GPU default
+    def test_dry_run_intake_red_takes_default_gpu(self):
+        with patched_driver_env(gpu_health=lambda max_age=600: {g: ("HEALTHY", "") for g in G.GPUS}) as h:
+            runs = os.path.join(h, "factory-runs"); os.makedirs(runs, exist_ok=True)
+            with open(os.path.join(runs, "red.json"), "w") as f:
+                f.write(json.dumps({"intake": {"what": "red", "at": "2026-01-01T00:00:00+00:00"}}))
+            d = make_driver(issue=28, dry_run=True)
+            d.s["plan"] = dict(PLAN, size="large")
+            d.st_gpu()
+            self.assertEqual(d.s["stage"], "pickup")
+            self.assertEqual(d.s["gpu"], G.LARGE_GPU)
+            self.assertTrue(d.s.get("size"))
+
+    def test_dry_run_wip_full_takes_recorded_gpu(self):
+        with patched_driver_env(time=Clock(),
+                                gpu_health=lambda max_age=600: {g: ("UNREACHABLE", "down") for g in G.GPUS}) as h:
+            runs = os.path.join(h, "factory-runs"); os.makedirs(runs, exist_ok=True)
+            for g in G.GPUS:
+                s = os.path.join(runs, f"cmdemo1-workorders-{g}"); os.makedirs(s)
+                with open(os.path.join(s, "state.json"), "w") as f:
+                    f.write(json.dumps({"gpu": g, "stage": "implement", "pid": 99}))
+            d = make_driver(issue=29, dry_run=True)
+            d.s["plan"] = dict(PLAN); d.s["gpu"] = "ts3"
+            d.st_gpu()
+            self.assertEqual(d.s["gpu"], "ts3")
+
+class TaskRetry(unittest.TestCase):   # bug (b): a failed Pi task must not be marked done: retry it under distinct names, then a Blocker
+    def test_failed_pi_task_not_done_retried_then_blocked(self):
+        with fake_home() as h:
+            d = make_driver(issue=25)
+            d.s["plan"] = dict(PLAN, tasks=[{"name": "t1", "prompt": "p"}])
+            d.s["stage"] = "implement"
+            d.s["wt"] = tempfile.mkdtemp(dir=h)
+            calls = []
+            d.pi = pi_stub(False, calls)
+            d.st_implement()
+            self.assertEqual(d.s.get("tasks_done", []), [])   # a failed task is never recorded done
+            self.assertEqual(len(calls), L.LIMITS["local_fix"] + 1)   # retried up to the limit
+            self.assertEqual(d.s["stage"], "blocked")
+            self.assertNotEqual(d.s["stage"], "local-verify")
+            self.assertIn("t1", d.s["blocker"])
+            self.assertEqual(calls[0], "t1")
+            self.assertTrue(all(n != "t1" for n in calls[1:]) and any("retry" in n.lower() for n in calls[1:]),
+                            "retries run under distinct retry names")
+
+    def test_passing_pi_task_done_and_advances(self):
+        with fake_home() as h:
+            d = make_driver(issue=26)
+            d.s["plan"] = dict(PLAN, tasks=[{"name": "t1", "prompt": "p"}])
+            d.s["stage"] = "implement"
+            d.s["wt"] = tempfile.mkdtemp(dir=h)
+            d.pi = pi_stub(True)
+            d.st_implement()
+            self.assertEqual(d.s["tasks_done"], ["t1"])   # a passing task lands in tasks_done
+            self.assertEqual(d.s["stage"], "local-verify")   # and the stage advances as before
+
+    def test_pi_task_retried_until_pass(self):
+        with fake_home() as h:
+            d = make_driver(issue=27)
+            d.s["plan"] = dict(PLAN, tasks=[{"name": "t1", "prompt": "p"}])
+            d.s["stage"] = "implement"
+            d.s["wt"] = tempfile.mkdtemp(dir=h)
+            calls = []
+            d.pi = pi_stub(lambda cs: len(cs) > 1, calls)   # fails exactly once
+            d.st_implement()
+            self.assertEqual(d.s["tasks_done"], ["t1"])
+            self.assertEqual(d.s["stage"], "local-verify")
+            self.assertEqual(len(calls), 2)
+            self.assertNotEqual(calls[1], "t1")
+            self.assertIn("retry", calls[1].lower())
+
 class Concurrency(unittest.TestCase):
     def test_one_active_item_per_gpu_and_wip_three_per_repo(self):
         alive = lambda pid: pid != 9
@@ -1097,6 +1208,28 @@ class GhRateLimit(unittest.TestCase):
         self.assertEqual(L.pr_number("42"), 42)
         self.assertEqual(L.pr_number(" 42 "), 42)
 
+    def test_st_pr_survives_non_numeric_pr_list_and_creates(self):
+        with fake_home() as h:
+            d = make_driver(issue=30)
+            d.s["plan"] = PLAN
+            d.s["wt"] = tempfile.mkdtemp(dir=h)
+            d.s["default"] = "main"
+            d.s["gpu"] = "obs"
+            d.s["run_id"] = "run30"
+            d.sh = scripted_sh({
+                "list": "no open PR for that head",   # gh pr list printed a non-numeric, non-rate-limit message
+                "create": "https://github.com/x/cmdemo1-workorders/pull/42",
+                "graphql": "{\"data\": null}",
+                "rev-parse": "abc123def",
+            })
+            calls = d.sh.calls
+            d.usage = lambda final=False: "usage"
+            d.st_pr()                       # no ValueError from the non-numeric list output
+            self.assertEqual(d.s["pr"], 42)  # it went on to creating the PR
+            self.assertEqual(d.s["stage"], "ci")
+        self.assertTrue(any("list" in c for c in calls))
+        self.assertTrue(any("create" in c for c in calls))
+
 class ReviewFailOnPr(unittest.TestCase):   # cmdemo1-dashboard#1311: a review FAIL must be visible on the PR too
     def _driver(self, h, pr):
         d = make_driver(issue=9); d.s["pr"] = pr; sent = []
@@ -1116,6 +1249,14 @@ class ReviewFailOnPr(unittest.TestCase):   # cmdemo1-dashboard#1311: a review FA
             d.review_fail_comment("Review: FAIL")
             self.assertEqual([p for p, _ in sent], [False])
 
+    def test_research_only_fix_path_leaves_journal_activity(self):   # no commit on this path: check 2 must see activity
+        import inspect
+        # The research-redo path lives in the verdict-FAIL helper (cmdemo1-system#918): sync_pr_research() and the
+        # journal comment must stay adjacent, no commit on this path.
+        src = inspect.getsource(L.Driver._st_review_verdict_fail)
+        i = src.index("self.sync_pr_research()")
+        self.assertIn('self.comment("Research re-done after the review FAIL', src[i:i + 300])
+
     def test_st_review_fail_comments_use_the_mirror(self):   # both FAIL branches go through review_fail_comment
         import inspect
         # The two review_fail_comment calls now live in the two FAIL-outcome helpers (cmdemo1-system#918): the
@@ -1126,6 +1267,107 @@ class ReviewFailOnPr(unittest.TestCase):   # cmdemo1-dashboard#1311: a review FA
         self.assertEqual(src.count("self.review_fail_comment("), 2)
         self.assertNotIn('self.comment("Review → In Progress', src)
         self.assertNotIn('self.comment(f"Review → In Progress', src)
+
+class StagedFilesGate(unittest.TestCase):
+    """The protected-file gate: item_loop.staged_files(sh, wt, default) (the files staged in the worktree's index
+    relative to the merge base of HEAD and origin/<default>, with protected_files() applied to the result) and the
+    `st_pr` enhancement gate that reads it. The staged_files tests run on a real temporary git repo: a bare origin
+    remote, a main branch, and a worktree branched from an older main commit after main has advanced with a commit
+    touching environments/prod/versions.json."""
+
+    def build_merge_base_repo(self, tmp):
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+        def git(*a, cwd):
+            r = subprocess.run(["git", *a], cwd=cwd, env=env, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual(r.returncode, 0, f"git {' '.join(a)} failed: {r.stdout.strip()}")
+        origin, work, wt = os.path.join(tmp, "origin.git"), os.path.join(tmp, "work"), os.path.join(tmp, "wt")
+        git("init", "--bare", origin, cwd=tmp)
+        git("init", "-b", "main", work, cwd=tmp)
+        git("remote", "add", "origin", origin, cwd=work)
+        def write(rel, text):
+            p = os.path.join(work, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").write(text)
+        write("environments/prod/versions.json", '{"v": 1}\n')
+        write("factory/pi/sample.txt", "one\n")
+        git("add", "-A", cwd=work)
+        git("commit", "-m", "main A", cwd=work)
+        a = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, env=env, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True).stdout.strip()
+        git("push", "origin", "main", cwd=work)
+        # main advances past the fork point with a commit touching the protected production file
+        write("environments/prod/versions.json", '{"v": 2}\n')
+        git("add", "environments/prod/versions.json", cwd=work)
+        git("commit", "-m", "main B (prod bump)", cwd=work)
+        git("push", "origin", "main", cwd=work)
+        # the worktree branches from the older main commit A
+        git("worktree", "add", wt, "-b", "branch", a, cwd=work)
+        def sh(cmd, cwd=None, check=True):
+            r = subprocess.run(cmd, cwd=cwd, shell=isinstance(cmd, str), text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if check and r.returncode:
+                raise RuntimeError(f"failed ({r.returncode}): {cmd}\n{r.stdout}")
+            return r
+        return sh, wt
+
+    def stage(self, wt, rel, text):
+        open(os.path.join(wt, rel), "a").write(text)
+        subprocess.run(["git", "add", rel], cwd=wt, check=True)
+
+    def test_staged_files_merge_base_protected_empty_for_factory_pi_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sh, wt = self.build_merge_base_repo(tmp)
+            self.stage(wt, "factory/pi/sample.txt", "two\n")
+            staged = L.staged_files(sh, wt, "main")
+            self.assertEqual(sorted(staged), ["factory/pi/sample.txt"])   # only what the worktree staged; not main's prod bump
+            self.assertEqual(L.protected_files(staged), [])
+
+    def test_staged_files_merge_base_protected_nonempty_for_prod_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sh, wt = self.build_merge_base_repo(tmp)
+            self.stage(wt, "factory/pi/sample.txt", "two\n")
+            self.stage(wt, "environments/prod/versions.json", '{"v": 3}\n')
+            staged = L.staged_files(sh, wt, "main")
+            self.assertIn("environments/prod/versions.json", staged)
+            self.assertNotEqual(L.protected_files(staged), [])
+
+    def st_pr_driver(self, h, issue, base_reply, staged="src/A.cs\n"):
+        """Dry-run enhancement Driver whose sh is the shared scripted fixture: `base_reply` is git merge-base's
+        (returncode, stdout), `staged` the paths its index holds relative to that base."""
+        d = make_driver(issue=issue)
+        d.s["plan"] = dict(PLAN, kind="enhancement")
+        d.s["wt"] = tempfile.mkdtemp(dir=h)
+        d.s["default"] = "main"; d.s["gpu"] = "obs"; d.s["run_id"] = f"run{issue}"
+        d.sh = scripted_sh({"merge-base": base_reply, "--name-only": staged,
+                            "create": "https://github.com/x/cmdemo1-workorders/pull/43"})
+        d.usage = lambda final=False: "usage"
+        return d
+
+    def name_only_diffs(self, d):
+        return [c for c in d.sh.calls if c[:3] == ["git", "diff", "--cached"] and "--name-only" in c]
+
+    def test_st_pr_protected_file_gate_diffs_against_the_merge_base(self):
+        """The enhancement gate compares the index with merge-base(HEAD, origin/<default>), not main's tip."""
+        with fake_home() as h:
+            d = self.st_pr_driver(h, 31, (0, "0f5e8d2c1a4b6973\n"))
+            d.st_pr()
+            diffs = self.name_only_diffs(d)
+            self.assertEqual([c[-1] for c in diffs], ["0f5e8d2c1a4b6973"])   # the merge base, never origin/main
+            self.assertNotIn("origin/main", diffs[0])
+            self.assertLess(d.sh.calls.index(["git", "add", "-A"]), d.sh.calls.index(diffs[0]))   # the add still comes first
+            self.assertEqual(d.s["stage"], "ci")                                # clean files: on to the PR
+
+            d2 = self.st_pr_driver(h, 32, (0, "0f5e8d2c1a4b6973\n"), staged="infra/main.bicep\n")
+            d2.st_pr()
+            self.assertEqual(d2.s["stage"], "blocked")                           # the gate still bites
+            self.assertIn("credentials, secrets or production setup", d2.s["blocker"])
+            self.assertEqual([c[-1] for c in self.name_only_diffs(d2)], ["0f5e8d2c1a4b6973"])
+
+            # an unresolvable merge base falls back to origin/<default>: the gate never widens
+            self.assertEqual(self.st_pr_driver(h, 33, (128, "")).merge_base(), "origin/main")
+            self.assertEqual(self.st_pr_driver(h, 34, (0, "   \n")).merge_base(), "origin/main")
 
 class UsageReport(unittest.TestCase):
     def test_report_lists_grok_sessions_driver_and_pi(self):
@@ -1460,6 +1702,39 @@ class GpuHealthCacheDi(unittest.TestCase):   # cmdemo1-system#868: the GPU healt
         with fake_modules({(L, "gpu_health"): fake}):
             with fake_home():
                 self.assertIs(make_driver(issue=102).gpu_health, fake)   # a patch before construction is honored
+
+    def test_injected_cache_fakes_st_gpu_with_no_network(self):
+        seen = []
+        def health():
+            seen.append(1)
+            return {g: ("HEALTHY", "") for g in G.GPUS}
+        cache = L.GpuHealthCache(now=lambda: 1e9, health=health)
+        with patched_driver_env(time=Clock()) as h:
+            d = make_driver(issue=104, health=cache)
+            self.assertIs(d.gpu_health, cache)
+            d.s["plan"] = dict(PLAN); d.save()
+            d.comment = lambda *a, **k: None; d.wake_bot = lambda reason: None
+            d.st_gpu()
+        self.assertEqual(d.s["stage"], "pickup")
+        self.assertEqual(d.s["gpu"], G.pick_gpu(G.classify_size(PLAN), list(G.GPUS), set()))
+        self.assertEqual(seen, [1], "probed exactly once, through the injected cache")
+
+    def test_default_driver_uses_the_shared_cache_without_network(self):
+        fake = {g: ("HEALTHY", "") for g in G.GPUS}
+        def no_probe(**kw):
+            raise AssertionError("no network: the shared cache is fresh, nothing may probe")
+        old = (L._HEALTH.now, L._HEALTH.health, L._HEALTH.at, L._HEALTH.h)
+        L._HEALTH.now, L._HEALTH.health, L._HEALTH.at, L._HEALTH.h = (lambda: 1e9, no_probe, 1e9, fake)
+        try:
+            with patched_driver_env(time=Clock()) as h:
+                d = L.Driver("cmdemo1-workorders", 103)   # dry_run=False, default health = the shared module probe
+                d.s["plan"] = dict(PLAN); d.s["stage"] = "gpu"; d.save()
+                d.comment = lambda *a, **k: None; d.wake_bot = lambda reason: None
+                d.st_gpu()
+        finally:
+            L._HEALTH.now, L._HEALTH.health, L._HEALTH.at, L._HEALTH.h = old
+        self.assertEqual(d.s["stage"], "pickup")
+        self.assertEqual(d.s["gpu"], G.pick_gpu(G.classify_size(PLAN), list(G.GPUS), set()))
 
     def test_independent_review_uses_the_injected_cache(self):
         seen = []
