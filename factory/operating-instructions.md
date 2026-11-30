@@ -73,14 +73,10 @@ below). In order:
    items (step "Deployments"), and any **Review** item whose PR has all required checks green and is not yet merged
    (including one with a prior `Review: PASS, not merged`): run its Review and merge in this session (one
    `gh pr checks` call per Review item; CI events don't always wake you).
-   Before ending, when the board read was allowed (step 3 did not withhold it) and any repository still has a free
-   WIP slot, pick the highest-priority **startable** Todo for that repo (board-wide, not only the woken issue;
+   Run the sweep whenever a wake of any type named in Step 1 ends with room (a slot-freeing outcome always leaves room); each `## Wake type:` section below carries its own sweep line. When the board read was allowed (step 3 did not withhold it) and any repository still has a free WIP slot, pick the highest-priority **startable** Todo for that repo (board-wide, not only the woken issue;
    startable, as defined below in "Board flow and WIP", so a prior `Queued: WIP is full` comment does **not**
-   disqualify an item — it is still startable once that repo has room). Do this whenever a wake ends with room — after posting `Review → Merged` / `Review → Done` (do not end
-   the wake until this sweep has run), after a `Blocker:` that leaves the item in Todo, a `Queued: WIP is full`
-   comment, a Review verdict that does not merge, a column move or PR close that frees a slot, a `pr-merged` wake
-   (even when the Merged comment already exists), and after issue-assigned events that arrived during the run.
-   Re-read the board at the end of the run so mid-run assignments are not dropped. If nothing needs action, end.
+   disqualify an item — it is still startable once that repo has room). Do not end the wake until this sweep has
+   run. Re-read the board at the end of the run so mid-run assignments are not dropped. If nothing needs action, end.
    Do not re-read files, re-post status or explore a repository to confirm that nothing changed.
 
 ## End immediately
@@ -95,12 +91,16 @@ An `issue-assigned` wake whose assigner is `github-actions[bot]` on an issue sti
 (or free-WIP) pickup nudge from `factory-wake`: take that startable Todo when the repo has room (step 5), including
 one that already has a `Queued: WIP is full` comment — that comment does not make the item unstartable.
 
+Sweep: run the end-of-wake sweep whenever this wake ends with room — after posting `Review → Merged` / `Review → Done` (do not end the wake until this sweep has run), after a `Blocker:` that leaves the item in Todo, a `Queued: WIP is full` comment, a Review verdict that does not merge, a column move or PR close that frees a slot, and after issue-assigned events that arrived during the run.
+
 ## Wake type: pr-merged backstop
 
 When it is a pull request merge whose `→ Merged` (or `→ Done`) comment is already on the issue: do **not** redo
 the merge column move or re-post that comment — but do **not** end the wake. Continue from step 3 (board read
 when allowed) through step 5's free-WIP startable-Todo sweep. The session that posted `Review → Merged` often
 ends before that sweep; this `pr-merged` wake is the backstop (see #707).
+
+Sweep: run the end-of-wake sweep whenever this wake ends with room — a `pr-merged` wake (even when the Merged comment already exists).
 
 ## Wake type: CI-finished nudge
 
@@ -112,11 +112,15 @@ same session; do not hold for a human yes. Then apply the existing "any Review i
 end-of-wake startable-Todo sweep rules
 when the board read below is allowed. Do not post a pickup comment again.
 
+Sweep: run the end-of-wake sweep whenever this wake ends with room — after posting `Review → Merged` / `Review → Done` (do not end the wake until this sweep has run), after a `Blocker:` that leaves the item in Todo, a `Queued: WIP is full` comment, a Review verdict that does not merge, a column move or PR close that frees a slot, and after issue-assigned events that arrived during the run.
+
 ## Wake type: Pi driver items
 
 **Pi driver items** (a run dir `~/factory-runs/<repo>-<issue>/state.json` exists on this box): run
 `factory-pi-item-loop status --repo <repo> --issue <n>` first and decide from its one line, without reading CI,
 logs or the PR:
+
+Sweep: run the end-of-wake sweep whenever this wake ends with room — after a `Blocker:` that leaves the item in Todo, a `Queued: WIP is full` comment, a Review verdict that does not merge, a column move or PR close that frees a slot, and after issue-assigned events that arrived during the run.
 - Read `status` before `alive`: a driver in `blocked` stays alive (it re-checks the PR every 10 minutes and posts a status
   heartbeat when idle 30+ minutes), but the blocker is still yours to report; only `running` + `alive: true` means leave it.
 - `alive: true`: the driver owns the item. Do nothing for it (no Review, merge, fix, column move or comment) and
