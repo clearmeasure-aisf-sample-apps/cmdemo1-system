@@ -1,0 +1,104 @@
+{
+  "$comment": "cmdemo1 pipeline standard v1.3: the gates and thresholds every deployable's pipeline enforces. std-ci and std-release read this file from the exact tag a repository pins (std-vX.Y, immutable; system.json pipelineStandard names it and std-drift checks the pin). Never edit a released std-vX.Y.json: add std-vX.(Y+1).json for a compatible change, std-v(X+1).0.json for a breaking one (docs/pipeline-standard.md, Versioning).",
+  "version": "std-v1.3",
+  "gates": {
+    "build": {
+      "warningsAsErrors": true
+    },
+    "integrationBuild": {
+      "timeoutMinutes": 10,
+      "breachFails": true,
+      "$comment": "Owner, Jeffrey Palermo, Nov 29 2026: integration builds take 10 minutes max for every application. Never raise."
+    },
+    "format": {
+      "required": true,
+      "powershell": {
+        "psscriptanalyzerVersion": "1.24.0",
+        "severity": [
+          "Error",
+          "Warning"
+        ],
+        "baselineMayOnlyGoDown": true
+      }
+    },
+    "coverage": {
+      "ratchet": true,
+      "minimumLineRate": 0.0
+    },
+    "crap": {
+      "maxThreshold": 30,
+      "thresholdMayOnlyGoDown": true,
+      "noNewMethodsOverThreshold": true
+    },
+    "qodana": {
+      "required": true,
+      "linters": {
+        "dotnet": "jetbrains/qodana-cdnet:latest"
+      },
+      "failThreshold": 0,
+      "baselineRequired": true
+    },
+    "codeql": {
+      "querySuite": "security-extended",
+      "failOnSeverity": [
+        "critical",
+        "high"
+      ]
+    },
+    "dependencies": {
+      "failOnSeverity": [
+        "critical",
+        "high"
+      ]
+    },
+    "secrets": {
+      "tool": "gitleaks",
+      "version": "8.30.1"
+    },
+    "acceptance": {
+      "requiredWhenSuiteExists": true
+    },
+    "smoke": {
+      "requiredIn": [
+        "tdd",
+        "uat",
+        "prod"
+      ],
+      "readOnlyIn": [
+        "uat",
+        "prod"
+      ]
+    },
+    "promotion": {
+      "healthReads": 2,
+      "minutesApart": 5,
+      "minutesAfterDeploy": 10,
+      "redBuild": {
+        "branches": "default",
+        "completedConclusions": [
+          "failure",
+          "timed_out",
+          "startup_failure",
+          "action_required"
+        ],
+        "ignore": [
+          "cancelled",
+          "runs of other branches on the same commit",
+          "scheduled and dispatched (monitoring) runs"
+        ],
+        "$comment": "Nov 29 2026 (#1310): only a completed failure of a default-branch run is a red build. Used by ui-auto-promote flag 1 and std-release R6.",
+        "events": [
+          "push",
+          "merge_group"
+        ]
+      }
+    },
+    "languages": {
+      "dotnet": "G1 dotnet build -warnaserror, G2 dotnet format, G3+G4 test command with trx and Cobertura, G5, G5b, G7, G10",
+      "powershell": "G1 PowerShell parse, Bicep build (warnings fail), Terraform fmt/validate; G2 PSScriptAnalyzer ratchet; G3+G4 test command; G5, G5b, G7 and G10 declared n/a with a reason"
+    }
+  },
+  "changes": [
+    "Language profile powershell for a repository of scripts and infrastructure code (rollout step 13, cmdemo1-system): G1 parses every PowerShell script, builds every Bicep file (warnings fail) and validates every Terraform directory, G2 is PSScriptAnalyzer (Error, Warning) against the repository's per-rule, per-file baseline, which only goes down; coverage, CRAP, dependencies and Qodana must be declared n/a with a reason. The dotnet profile is unchanged."
+  ]
+}

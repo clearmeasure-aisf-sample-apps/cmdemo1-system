@@ -45,6 +45,28 @@ threshold at most the standard's `gates.crap.maxThreshold`, may only go down, no
 `qodana.baseline` (default `qodana.sarif.json`, required; `qodana: "n/a: <reason>"` only where the standard names no free
 linter for the language). The integration build (build, tests, coverage, CRAP) has a hard 10-minute cap (G12).
 
+**`language: "powershell"` (std-v1.3)**, for a repository of scripts and infrastructure code (cmdemo1-system):
+
+```json
+{
+  "language": "powershell", "solution": "n/a",
+  "test": { "command": "pwsh -NoProfile -File scripts/test-ci.ps1", "acceptance": "n/a" },
+  "coverage": "n/a: <reason>", "crap": "n/a: <reason>", "dependencies": "n/a: <reason>", "qodana": "n/a: <reason>",
+  "psscriptanalyzer": { "baselineFile": "psscriptanalyzer-baseline.json" },
+  "powershell": { "paths": ["."] },
+  "terraform": { "dirs": ["octopus"], "version": "1.16.4" },
+  "codeql": { "languages": ["actions"] },
+  "artifact": { "kind": "n/a" }
+}
+```
+
+G1 parses every PowerShell script under `powershell.paths`, builds every Bicep file there (a warning fails) and runs
+`terraform fmt -check`, `init -backend=false` and `validate` in each `terraform.dirs`. G2 is PSScriptAnalyzer
+(the standard's pinned version, Error and Warning) against `psscriptanalyzer.baselineFile`
+(`{"allowed": {"<Rule> <path>": count}}`): no rule and file may have more findings than its baseline count, and counts
+only go down. `test.command` runs as given. Coverage, CRAP, dependencies and Qodana have no tooling for scripts and must
+be declared `n/a` with the reason; artifact.kind is `n/a` (the repository releases itself).
+
 ## The standard
 
 ### 2.1 Principle
@@ -222,4 +244,5 @@ Decision, Jeffrey Palermo, Nov 29 2026: tags are immutable.
 |---|---|---|
 | std-v1 | 1cb4019 | First standard: G1–G12 (Qodana G10, CRAP G5b, 10-minute cap G12) and R1–R5 |
 | std-v1.1 | (merge of this PR) | R6 red-build rule in std-release (#1314); std-ci reads `std/<std-ref>.json`; checkout v7.0.1 and qodana-action v2026.3 (Dependabot) |
+| std-v1.3 | (merge of this PR) | Language profile `powershell` (rollout step 13): PowerShell parse, Bicep build and Terraform validate (G1), PSScriptAnalyzer ratchet (G2), tests as given; coverage, CRAP, dependencies and Qodana declared n/a. dotnet unchanged |
 | std-v1.2 | (merge of this PR) | G5b CRAP gate compares compiler-generated members (async state machines, closures, local functions) without their ordinal numbers, so adding a method no longer makes baselined ones NEW; thresholds unchanged |

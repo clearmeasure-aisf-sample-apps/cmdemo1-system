@@ -1,0 +1,6 @@
+{
+  "$comment": "PSScriptAnalyzer findings allowed today, per rule and file (std-ci G2, powershell profile). Counts only go down.",
+  "allowed": {
+    "PSAvoidUsingWriteHost std-fixture-ps/scripts/Get-Greeting.ps1": 1
+  }
+}
