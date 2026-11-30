@@ -161,7 +161,8 @@ jobs:
           PREPARE: ${{ fromJSON(steps.cfg.outputs.json).release.prepare }}
         run: |
           set -euo pipefail
-          export BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export BUILT_AT
           echo "Prepare: $PREPARE"
           bash -c "$PREPARE"
 
