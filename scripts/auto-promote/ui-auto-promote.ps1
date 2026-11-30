@@ -2192,7 +2192,9 @@ function Get-PromotableEnvironments {
         if (@($Paused) -contains [string] $e.Name) { break }
         $out.Add($e)
     }
-    , $out.ToArray()
+    # No leading comma: the caller wraps the result in @(); ", array" there became one element (the whole array), so
+    # every deployable read as "Paused for <name>: uat, prod" and nothing was promoted (2026-11-30 06:17 UTC).
+    $out.ToArray()
 }
 
 function Complete-AutoPromoteSuccess {

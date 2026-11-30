@@ -1596,6 +1596,9 @@ $pe = @(@{ Name = 'tdd' }, @{ Name = 'uat' }, @{ Name = 'prod' })
 Test-Case 'paused: none keeps every environment' @(Get-PromotableEnvironments -Environments $pe -Paused @() | ForEach-Object { $_.Name }) @('tdd', 'uat', 'prod')
 Test-Case 'paused: prod stops before prod' @(Get-PromotableEnvironments -Environments $pe -Paused @('prod') | ForEach-Object { $_.Name }) @('tdd', 'uat')
 Test-Case 'paused: uat stops uat and everything after it' @(Get-PromotableEnvironments -Environments $pe -Paused @('uat') | ForEach-Object { $_.Name }) @('tdd')
+Test-Case 'paused: none, wrapped in @() as the caller does, counts every environment' @(Get-PromotableEnvironments -Environments $pe -Paused @()).Count 3
+Test-Case 'paused: prod, wrapped in @(), counts tdd and uat' @(Get-PromotableEnvironments -Environments $pe -Paused @('prod')).Count 2
+Test-Case 'paused: tdd only, wrapped in @(), is one environment object' ([string] @(Get-PromotableEnvironments -Environments $pe -Paused @('uat'))[0].Name) 'tdd'
 foreach ($n in $DeployableSettings.Keys) {
     $s = $DeployableSettings[$n]
     Test-Case "settings: $n has every key" @(@('ApplicationPaths', 'UnflaggedFolders', 'HealthPath', 'HealthRead', 'BuildPath') | Where-Object { -not $s.ContainsKey($_) }) @()
