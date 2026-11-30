@@ -1251,8 +1251,16 @@ class ItemGithub:
     (one-line delegates onto this value object); these own the exact argv / save / log behavior the tests pin."""
 
     def __init__(self, gh, save, log, dry, full, issue, s, log_file, repo):
+        # save / log / s are call-time resolvers (the same seam as gh): the Driver passes lambdas that read its own
+        # attributes at CALL time, so a test's `d.save = ...` / `d.log = ...` reassignment and a resume rebind
+        # (`self.s = self.store.apply(...)` re-pointing the Driver's dict) are honored although this is built once.
         self.gh, self.save, self.log, self.dry = gh, save, log, dry
-        self.full, self.issue, self.s, self.log_file, self.repo = full, issue, s, log_file, repo
+        self.full, self.issue, self.log_file, self.repo = full, issue, log_file, repo
+        self._s = s
+
+    @property
+    def s(self):
+        return self._s() if callable(self._s) else self._s
 
     def comment(self, body, pr=False):
         last = self.s.get("last_comment_at")
@@ -1263,12 +1271,6 @@ class ItemGithub:
         target = str(self.s["pr"]) if pr else str(self.issue)
         self.gh("pr" if pr else "issue", "comment", target, "-R", self.full, "--body-file", p, write=True, timeout=TIMEOUTS["api"])
         self.save(last_comment_at=iso()); self.log(f"comment {'drafted (dry-run)' if self.dry else 'posted'}: {p}")
-
-    def review_fail_comment(self, body):
-        """A review FAIL goes in the issue journal AND on the PR, so the PR never looks clean while its review failed
-        (cmdemo1-dashboard#1311: the FAIL was on the issue only and the PR sat green and idle for two hours)."""
-        self.comment(body)
-        if self.s.get("pr"): self.comment(body, pr=True)
 
     def pr_body(self, check=True):
         """The PR body as GitHub has it now. check=False answers '' when the read fails: the research mirror and
@@ -1359,9 +1361,12 @@ class Driver(Stages):
 
         # The item's GitHub actions as an ItemGithub value object (cmdemo1-system#1135): the _gh seam resolves
         # self.gh at call time (the Driver._sh idiom), so a test's `d.gh = ...` replacement after construction
-        # is honored.
+        # is honored. save / log / s are the same call-time seam (lambdas reading the Driver's own attributes at
+        # call time): a test's `d.save = ...` / `d.log = ...` reassignment and a resume rebind (self.s re-pointed
+        # at store.apply's dict) are honored although ItemGithub is built once here.
         def _gh(*a, **k): return self.gh(*a, **k)
-        self.item_gh = ItemGithub(_gh, self.save, self.log, self.dry, self.full, self.issue, self.s, self.log_file, self.repo)
+        self.item_gh = ItemGithub(_gh, lambda **kw: self.save(**kw), lambda m: self.log(m), self.dry,
+                                  self.full, self.issue, lambda: self.s, self.log_file, self.repo)
 
     # state / log -- the store is the one owner of state.json: a resume rebind goes through store.apply (it re-points
     # the store's own .s and the caller re-syncs self.s from it), never a re-point of the store at self.s.
