@@ -127,7 +127,7 @@
           "env": "AI_OpenAI_ApiKey"
         }
       ],
-      "pipelineStandard": "std-v1"
+      "pipelineStandard": "std-v1.1"
     },
     {
       "name": "aisf",
@@ -197,7 +197,7 @@
       "healthPath": "/",
       "buildPath": "/build-facts.json",
       "pipelineSignOff": true,
-      "pipelineStandard": "std-v1"
+      "pipelineStandard": "std-v1.1"
     },
     {
       "name": "scorecard",
@@ -398,12 +398,12 @@
   "pipelineRepositories": [
     {
       "repository": "cmdemo1-digitaltwin",
-      "pipelineStandard": "std-v1",
+      "pipelineStandard": "std-v1.1",
       "note": "Deploys through its own Octopus project cmdemo1-digitaltwin; joins deployables when it moves onto cmdemo1-lifecycle (rollout step 10)."
     },
     {
       "repository": "cmdemo1-system",
-      "pipelineStandard": "std-v1",
+      "pipelineStandard": "std-v1.1",
       "note": "This repository: the standard's home. Qodana n/a (no .NET/JS code outside std-fixture)."
     }
   ],
