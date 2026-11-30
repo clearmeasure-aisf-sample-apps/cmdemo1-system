@@ -5,6 +5,14 @@
 #   R6 no red build of the commit: a completed failure of a default-branch run on the commit holds the release; runs
 #      of other branches sharing the commit and cancelled runs do not count (std gates.promotion.redBuild, #1310)
 # The Octopus project's lifecycle deploys the release to tdd; promotion to uat and prod is auto-promote's (same bar).
+# std-v1.4, pipeline.json "release" (all optional; a repository without it releases as before):
+#   artifacts  [{name, path}] more artifacts of this run to download (a build job's packages)
+#   prepare    one command of the repository, run after the downloads and before the image build (the private build
+#              facts hook: stamp build-facts.json, trim a package); env VERSION, RUN_ID, RUN_URL, BUILT_AT, GH_TOKEN
+#   image      {dockerfile, context, repository}: the image is built here from the prepared files (binaries built once
+#              by the build), instead of std-ci's image.tar.gz; pushed and write- and delete-locked the same way
+#   packages   more files for the Octopus built-in feed ("{version}" is replaced); a listed file that is missing fails
+#   channel    the Octopus channel of the release (default: the project's default channel)
 # Caller permissions: contents read, actions read, id-token write. Caller repository variables: OCTOPUS_URL,
 # OCTOPUS_SERVICE_ACCOUNT_ID, OCTOPUS_SPACE_NAME, OCTOPUS_SPACE_ID; for artifact.kind image also AZURE_CLIENT_ID_ACR_PUSH,
 # AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID and ACR_NAME (the identity's federated credential names environment:release).
@@ -24,9 +32,9 @@ on:
         type: string
         required: true
       artifact:
-        description: std-ci's artifact output
+        description: std-ci's artifact output (empty when std-ci packages nothing and pipeline.json release builds the image)
         type: string
-        required: true
+        default: ""
     outputs:
       released:
         value: ${{ jobs.release.outputs.released }}
@@ -125,9 +133,38 @@ jobs:
           fi
 
       - name: Download std-ci's artifact
-        if: steps.order.outputs.release == 'true'
+        if: steps.order.outputs.release == 'true' && inputs.artifact != ''
         uses: actions/download-artifact@v8
         with: { name: "${{ inputs.artifact }}", path: ./release-artifact }
+
+      - name: Download the release's other artifacts (pipeline.json release.artifacts)
+        if: steps.order.outputs.release == 'true' && toJSON(fromJSON(steps.cfg.outputs.json).release.artifacts) != 'null'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACTS: ${{ toJSON(fromJSON(steps.cfg.outputs.json).release.artifacts) }}
+        run: |
+          set -euo pipefail
+          jq -c '.[]' <<<"$ARTIFACTS" | while read -r a; do
+            NAME=$(jq -r .name <<<"$a"); DIR=$(jq -r .path <<<"$a")
+            case "$DIR" in /*|*..*) echo "::error::release.artifacts path must stay in the workspace (got $DIR)"; exit 1 ;; esac
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$NAME" --dir "$DIR"
+            echo "- Artifact ${NAME} -> ${DIR}" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Prepare (pipeline.json release.prepare)
+        if: steps.order.outputs.release == 'true' && fromJSON(steps.cfg.outputs.json).release.prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PREPARE: ${{ fromJSON(steps.cfg.outputs.json).release.prepare }}
+        run: |
+          set -euo pipefail
+          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export BUILT_AT
+          echo "Prepare: $PREPARE"
+          bash -c "$PREPARE"
 
       - name: R2 Package for Octopus
         id: pkg
@@ -141,35 +178,56 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $kind = ($env:CFG | ConvertFrom-Json).artifact.kind
           New-Item -ItemType Directory -Path ./octopus-packages -Force | Out-Null
+          $packages = @()
           if ($kind -eq 'zip') {
             $target = "./octopus-packages/$env:PACKAGE_ID.$env:VERSION.zip"
             Compress-Archive -Path (Get-ChildItem -LiteralPath ./release-artifact -Force).FullName -DestinationPath $target -CompressionLevel Optimal
-            "packages=$target" >> $env:GITHUB_OUTPUT
-          } else {
-            "packages=" >> $env:GITHUB_OUTPUT
+            $packages += $target
           }
+          # std-v1.4: release.packages, the deployable's other packages (a database package, the acceptance tests).
+          $release = ($env:CFG | ConvertFrom-Json).release
+          foreach ($pattern in @(if ($release -and $release.PSObject.Properties['packages']) { $release.packages })) {
+            $file = ([string] $pattern).Replace('{version}', $env:VERSION)
+            if ($file -match '^/|\.\.') { throw "release.packages must stay in the workspace (got $file)" }
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "release.packages names $file, which the build and prepare did not make" }
+            $packages += "./$file"
+          }
+          $list = $packages -join "`n"
+          "packages<<STD_PACKAGES`n$list`nSTD_PACKAGES" >> $env:GITHUB_OUTPUT
+          foreach ($p in $packages) { "- Package: $p" >> $env:GITHUB_STEP_SUMMARY }
 
       - name: Sign in to Azure (OIDC, image only)
-        if: steps.order.outputs.release == 'true' && fromJSON(steps.cfg.outputs.json).artifact.kind == 'image'
+        if: steps.order.outputs.release == 'true' && (fromJSON(steps.cfg.outputs.json).artifact.kind == 'image' || fromJSON(steps.cfg.outputs.json).release.image)
         uses: azure/login@v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID_ACR_PUSH }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Push the image (OIDC, no registry admin user)
-        if: steps.order.outputs.release == 'true' && fromJSON(steps.cfg.outputs.json).artifact.kind == 'image'
+        if: steps.order.outputs.release == 'true' && (fromJSON(steps.cfg.outputs.json).artifact.kind == 'image' || fromJSON(steps.cfg.outputs.json).release.image)
         env:
           ACR_NAME: ${{ vars.ACR_NAME }}
-          IMAGE_REPO: ${{ fromJSON(steps.cfg.outputs.json).artifact.repository }}
+          CFG: ${{ steps.cfg.outputs.json }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           az acr login --name "$ACR_NAME"
-          gunzip -c ./release-artifact/image.tar.gz | docker load
-          IMAGE="${ACR_NAME}.azurecr.io/${IMAGE_REPO}:${VERSION}"
-          docker tag "std-release:${VERSION}" "$IMAGE"
+          if [ "$(jq -r .artifact.kind <<<"$CFG")" = "image" ]; then
+            IMAGE_REPO=$(jq -r .artifact.repository <<<"$CFG")
+            IMAGE="${ACR_NAME}.azurecr.io/${IMAGE_REPO}:${VERSION}"
+            gunzip -c ./release-artifact/image.tar.gz | docker load
+            docker tag "std-release:${VERSION}" "$IMAGE"
+          else
+            # std-v1.4 release.image: built here from the files the build made and prepare laid out (binaries once).
+            IMAGE_REPO=$(jq -r '.release.image.repository // empty' <<<"$CFG")
+            DOCKERFILE=$(jq -r '.release.image.dockerfile // "Dockerfile"' <<<"$CFG")
+            CONTEXT=$(jq -r '.release.image.context // "."' <<<"$CFG")
+            test -n "$IMAGE_REPO" || { echo "::error::pipeline.json release.image.repository is required"; exit 1; }
+            IMAGE="${ACR_NAME}.azurecr.io/${IMAGE_REPO}:${VERSION}"
+            docker build --file "$DOCKERFILE" --tag "$IMAGE" "$CONTEXT"
+          fi
           docker push "$IMAGE"
-          az acr repository update --name "$ACR_NAME" --image "${IMAGE_REPO}:${VERSION}" --write-enabled false --output none
+          az acr repository update --name "$ACR_NAME" --image "${IMAGE_REPO}:${VERSION}" --write-enabled false --delete-enabled false --output none
           echo "- Image: ${IMAGE} (tag write-locked)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Push the package
@@ -191,5 +249,6 @@ jobs:
           project: ${{ fromJSON(steps.cfg.outputs.json).octopus.project }}
           release_number: ${{ inputs.version }}
           package_version: ${{ inputs.version }}
+          channel: ${{ fromJSON(steps.cfg.outputs.json).release.channel || '' }}
           ignore_existing: true
           release_notes: "Build ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} of ${{ github.sha }}, committed ${{ steps.commit.outputs.committed }}"
