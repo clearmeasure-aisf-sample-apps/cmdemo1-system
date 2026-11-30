@@ -928,7 +928,7 @@ class Concurrency(unittest.TestCase):
         alive = lambda pid: pid != 9
         st = self.shared_states()
         self.assertEqual(L.busy_gpus(st, None, alive), set())           # review (e) no longer holds its author GPU (cmdemo1-system#877)
-        self.assertEqual(L.busy_gpus(st + [fakes.item("f", gpu="pro5000", stage="ci", pid=6)], None, alive), {"pro5000"})
+        self.assertEqual(L.busy_gpus(st + [("f", item_state(gpu="pro5000", stage="ci", pid=6))], None, alive), {"pro5000"})
         self.assertEqual(L.busy_gpus(st, "a", alive), set())
         self.assertEqual(L.repo_wip(st, "cmdemo1-workorders", None, alive), 2)   # a (ci) + d (blocked in review)
         self.assertEqual(L.repo_wip(st, "cmdemo1-dashboard", None, alive), 1)

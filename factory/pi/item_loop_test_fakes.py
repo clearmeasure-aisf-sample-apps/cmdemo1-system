@@ -45,19 +45,6 @@ class PromptMentions:   # mixin for prompt tests (moved out of test_item_loop.py
     def assert_mentions(self, text, *needles):
         for n in needles: self.assertIn(n, text, n)
 
-def item(key, repo=None, gpu=None, stage=None, pid=None, resume_stage=None, status=None):
-    """One (key, state-dict) tuple of the box-state shape BoxState.items()/busy_gpus/repo_wip consume.
-    Only the fields given (not None) land in the state dict, so a call reads as the fields the test cares about."""
-    s = {}
-    for name, v in (("repo", repo), ("gpu", gpu), ("stage", stage), ("pid", pid),
-                    ("resume_stage", resume_stage), ("status", status)):
-        if v is not None: s[name] = v
-    return key, s
-
-def box(*items):
-    """A list of the (key, state-dict) tuples from item(...) -- the `states` argument of busy_gpus/repo_wip."""
-    return list(items)
-
 def make_driver(issue=1, repo="cmdemo1-workorders", dry_run=True, **kw):
     """Create a standard test Driver; dry_run is explicit so callers can opt out."""
     return L.Driver(repo, issue, dry_run=dry_run, **kw)
