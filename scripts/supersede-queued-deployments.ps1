@@ -70,7 +70,11 @@ function Invoke-Octopus([string] $Path, [string] $Method = 'Get') {
 $envs = @((Invoke-Octopus "/api/$space/environments/all"))
 $tdd = @($envs | Where-Object { $_.Name -eq $first })[0]
 if (-not $tdd) { throw "Environment $first is not in space $space." }
-$projects = @{}; foreach ($p in @(Invoke-Octopus "/api/$space/projects/all")) { $projects[$p.Id] = $p.Name }
+$projectNames = @{}
+function Get-ProjectName([string] $Id) {
+    if (-not $projectNames.ContainsKey($Id)) { $projectNames[$Id] = [string] (Invoke-Octopus "/api/$space/projects/$Id").Name }
+    $projectNames[$Id]
+}
 $envNames = @{}; foreach ($e in $envs) { $envNames[$e.Id] = $e.Name }
 
 function Get-DeployTaskList([string] $States, [int] $Take) {
@@ -80,7 +84,7 @@ $releaseCache = @{}
 function Get-TaskDeployment($Task) {
     $d = Invoke-Octopus "/api/$space/deployments/$($Task.Arguments.DeploymentId)"
     if (-not $releaseCache.ContainsKey($d.ReleaseId)) { $releaseCache[$d.ReleaseId] = (Invoke-Octopus "/api/$space/releases/$($d.ReleaseId)").Version }
-    @{ TaskId = $Task.Id; ProjectId = $d.ProjectId; Project = $projects[$d.ProjectId]; EnvironmentId = $d.EnvironmentId
+    @{ TaskId = $Task.Id; ProjectId = $d.ProjectId; Project = (Get-ProjectName $d.ProjectId); EnvironmentId = $d.EnvironmentId
        Environment = $envNames[$d.EnvironmentId]; Version = $releaseCache[$d.ReleaseId]; State = $Task.State
        Queued = $Task.QueueTime; Started = $Task.StartTime; Completed = $Task.CompletedTime }
 }
