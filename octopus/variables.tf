@@ -184,7 +184,8 @@ resource "octopusdeploy_variable" "azure_account" {
 # GitHub.Token, the stored token, in a system without a GitHub App of its own, and GitHub.AppPrivateKey, the key of
 # the system's App, in a system with one (github.tf). Both are scoped to this one list, token_steps: in the system
 # project "Apply environment" (the versions of versions.json), in a deployable's project "Pin version" and "Revert
-# pin" (the commit to versions.json), for a static site "Update deployable" (system.json and the recorded nodes)
+# pin" (the commit to versions.json), for a static site "Update deployable" and "Revert deployable" (system.json, the
+# recorded nodes and, for the revert, the previous build's site artifact)
 # and, for a deployable with hosting "own", "Record nodes" and "Record nodes after revert" (the commit to
 # nodes.json; they run nothing of the application's) and, for a deployable that migrates the database, "Record
 # database schema" (the commit to database.json; it runs nothing of the application's either).
@@ -201,7 +202,7 @@ locals {
     {
       for name in keys(local.deployables) : name => concat(
         [octopusdeploy_process_step.pin[name].action_id, octopusdeploy_process_step.revert_pin[name].action_id],
-        contains(keys(local.static_deployables), name) ? [octopusdeploy_process_step.deploy_staticwebapp[name].action_id] : [],
+        contains(keys(local.static_deployables), name) ? [octopusdeploy_process_step.deploy_staticwebapp[name].action_id, octopusdeploy_process_step.revert_staticwebapp[name].action_id] : [],
         contains(keys(local.storage_deployables), name) ? [octopusdeploy_process_step.deploy_storagewebsite[name].action_id] : [],
         contains(keys(local.own_deployables), name) ? [octopusdeploy_process_step.record_nodes[name].action_id, octopusdeploy_process_step.record_reverted_nodes[name].action_id] : [],
         contains(keys(local.schema_deployables), name) ? [octopusdeploy_process_step.record_schema[name].action_id] : [],

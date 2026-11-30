@@ -548,3 +548,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # Every Octopus read of the status workflows has a timeout and bounded retries (#1282): same reason as above.
 & (Join-Path $PSScriptRoot 'test-octopus-reads.ps1')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Smoke test and rollback of static sites (pipeline standard rollout step 6): same reason as above.
+& (Join-Path $PSScriptRoot 'test-static-revert.ps1')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

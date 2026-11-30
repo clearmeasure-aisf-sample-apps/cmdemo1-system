@@ -2138,6 +2138,12 @@ $resourceGroup = [string] $OctopusParameters['Azure.ResourceGroup']
 $name = [string] $OctopusParameters['Deployable.Name']
 $version = [string] $OctopusParameters['Octopus.Release.Number']
 $folder = [string] $OctopusParameters['Octopus.Action.Package[site].ExtractedPath']
+# Step "Revert deployable" (scripts/revert-staticwebapp.ps1, joined in front of this file) deploys the previous
+# version's site the same way: it downloads that build and names its folder and version here.
+if ($env:STATIC_SITE_REVERT_FOLDER) {
+    $folder = $env:STATIC_SITE_REVERT_FOLDER
+    $version = $env:STATIC_SITE_REVERT_VERSION
+}
 
 if (-not $folder -or -not (Test-Path -LiteralPath (Join-Path $folder 'index.html'))) {
     Fail-Step "The release has no site package for $name with index.html at its root ($folder)."
