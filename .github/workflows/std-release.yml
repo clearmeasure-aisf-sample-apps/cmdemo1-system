@@ -2,6 +2,8 @@
 #   R1 one version (std-ci's MAJOR.MINOR.<run>)     R2 the artifact std-ci built, unchanged
 #   R3 GitHub OIDC only (environment "release")     R4 never release a commit older than the newest release
 #   R5 release notes: build URL, commit, commit time (delivery facts read the lead time there)
+#   R6 no red build of the commit: a completed failure of a default-branch run on the commit holds the release; runs
+#      of other branches sharing the commit and cancelled runs do not count (std gates.promotion.redBuild, #1310)
 # The Octopus project's lifecycle deploys the release to tdd; promotion to uat and prod is auto-promote's (same bar).
 # Caller permissions: contents read, actions read, id-token write. Caller repository variables: OCTOPUS_URL,
 # OCTOPUS_SERVICE_ACCOUNT_ID, OCTOPUS_SPACE_NAME, OCTOPUS_SPACE_ID; for artifact.kind image also AZURE_CLIENT_ID_ACR_PUSH,
@@ -85,6 +87,24 @@ jobs:
             echo "- Not released: ${GITHUB_SHA} is older than the newest release's commit ${LAST_SHA}" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: R6 No red default-branch build of this commit
+        if: steps.order.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # Completed failures only (failure, timed_out, startup_failure, action_required); cancelled is not red; other
+          # branches' runs on the same commit are not this commit's build; scheduled and dispatched runs (monitors) are not a
+          # build of the commit (owner 2026-11-21); this run is judged by std-ci itself.
+          RED=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${GITHUB_SHA}&per_page=100" \
+            --jq "[.workflow_runs[] | select(.id != ${GITHUB_RUN_ID}) | select(.head_branch == env.DEFAULT_BRANCH) | select(.event | IN(\"push\", \"merge_group\")) | select(.status == \"completed\") | select(.conclusion | IN(\"failure\", \"timed_out\", \"startup_failure\", \"action_required\")) | \"\\(.name) \\(.html_url)\"] | .[]")
+          if [ -n "$RED" ]; then
+            echo "::error::A default-branch run of ${GITHUB_SHA} failed; not released"
+            printf '%s\n' "$RED" | sed 's/^/- red: /' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
       - name: Download std-ci's artifact
