@@ -1243,6 +1243,90 @@ class PiHandoff:
         owned by the HandoffBudgets (cmdemo1-system#954), the one place that names the start / stall clocks."""
         return self.d.budgets.describe(self.name, result)
 
+class ItemGithub:
+    """The item's GitHub actions (comment pacing, board lookup / move, wake-bot) as a helper extracted from
+    Driver (cmdemo1-system#1135): every dependency is injected -- the gh runner, save, log, the dry-run flag,
+    the full repo name (org/repo), the issue number, the state dict, the log-file writer and the bare repo
+    name -- so it can be unit-tested without a Driver, a store or a network. Driver keeps the same methods
+    (one-line delegates onto this value object); these own the exact argv / save / log behavior the tests pin."""
+
+    def __init__(self, gh, save, log, dry, full, issue, s, log_file, repo):
+        # gh / save / log / dry / s are call-time seams: the Driver passes lambdas that read its own attributes at
+        # CALL time, so a test's `d.save = ...` / `d.log = ...` / `d.dry = False` reassignment and a resume rebind
+        # (`self.s = self.store.apply(...)` re-pointing the Driver's dict) are honored although this is built once.
+        # dry and s also accept a plain value (a bool / a dict) for isolated tests. full / issue / repo / log_file
+        # are fixed for the item's life (the Driver never rebinds them), so they are stored as given.
+        self.gh, self.save, self.log = gh, save, log
+        self.full, self.issue, self.log_file, self.repo = full, issue, log_file, repo
+        self._dry, self._s = dry, s
+
+    @property
+    def dry(self):
+        return bool(self._dry()) if callable(self._dry) else bool(self._dry)
+
+    @property
+    def s(self):
+        return self._s() if callable(self._s) else self._s
+
+    def comment(self, body, pr=False):
+        last = self.s.get("last_comment_at")
+        if last and not self.dry:
+            wait = 65 - (now() - dt.datetime.fromisoformat(last)).total_seconds()
+            if wait > 0: time.sleep(wait)   # never two comments within a minute on one item
+        p = self.log_file(f"comment-{int(time.time())}.md", body)
+        target = str(self.s["pr"]) if pr else str(self.issue)
+        self.gh("pr" if pr else "issue", "comment", target, "-R", self.full, "--body-file", p, write=True, timeout=TIMEOUTS["api"])
+        self.save(last_comment_at=iso()); self.log(f"comment {'drafted (dry-run)' if self.dry else 'posted'}: {p}")
+
+    def pr_body(self, check=True):
+        """The PR body as GitHub has it now. check=False answers '' when the read fails: the research mirror and
+        the independent review treat a body they cannot read as an empty one."""
+        return self.gh("pr", "view", str(self.s["pr"]), "-R", self.full, "--json", "body", "-q", ".body", check=check, timeout=TIMEOUTS["api"]).stdout
+
+    def edit_pr_body(self, body, name):
+        """Replace the PR body with `body`, drafted (scrubbed) to logs/pr-body-<name>.md first."""
+        p = self.log_file(f"pr-body-{name}.md", body)
+        self.gh("pr", "edit", str(self.s["pr"]), "-R", self.full, "--body-file", p, write=True, timeout=TIMEOUTS["api"])
+
+    def lookup_board_item(self):
+        """Return the board item id, looking it up if necessary. Logs and returns None on failure."""
+        if self.s.get("item_id"):
+            return self.s["item_id"]
+        q = ('query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){'
+             'projectItems(first:10){nodes{id project{id}}}}}}')
+        r = self.gh("api", "graphql", "-f", f"query={q}", "-f", f"o={ORG}", "-f", f"r={self.repo}", "-F", f"n={self.issue}", check=False, timeout=TIMEOUTS["api"])
+        try:
+            nodes = json.loads(r.stdout)["data"]["repository"]["issue"]["projectItems"]["nodes"]
+            item_id = next(n["id"] for n in nodes if n["project"]["id"] == PROJECT)
+            self.save(item_id=item_id)
+            return item_id
+        except (json.JSONDecodeError, KeyError, TypeError):
+            self.log("board lookup failed; skipping move")
+            return None
+        except StopIteration:
+            self.log("board item not found; skipping move")
+            return None
+
+    def move_board_item(self, item_id, col):
+        """Move the board item to col. Raises on failure."""
+        self.gh("project", "item-edit", "--id", item_id, "--project-id", PROJECT, "--field-id", STATUS_FIELD,
+                "--single-select-option-id", STATUS[col], write=True, timeout=TIMEOUTS["api"])
+        self.save(column=col); self.log(f"board -> {col}")
+
+    def move(self, col):
+        """Move the item to board column col. No-op (logs) if the board item is not found."""
+        item_id = self.lookup_board_item()
+        if not item_id:
+            return
+        self.move_board_item(item_id, col)
+
+    def wake_bot(self, reason):
+        """Fire the bot's issue-assigned listener once (unassign + assign) so he reads state.json."""
+        self.save(wake_reason=reason)
+        self.gh("api", "-X", "DELETE", f"repos/{self.full}/issues/{self.issue}/assignees", "-f", f"assignees[]={BOT}", write=True, check=False, timeout=TIMEOUTS["api"])
+        self.gh("api", "-X", "POST", f"repos/{self.full}/issues/{self.issue}/assignees", "-f", f"assignees[]={BOT}", write=True, check=False, timeout=TIMEOUTS["api"])
+        self.log(f"woke the bot: {reason}")
+
 class Driver(Stages):
     def __init__(self, repo, issue, dry_run=False, top_session=None, health=None):
         self.repo, self.issue, self.dry = repo, int(issue), dry_run
@@ -1280,6 +1364,15 @@ class Driver(Stages):
                                   api_timeout=TIMEOUTS["api"], git_timeout=TIMEOUTS["git"],
                                   runner=lambda: run_cmd, token=lambda: app_token(),
                                   wait=lambda: self.wait_alive, retry_wait=gh_retry_wait)
+
+        # The item's GitHub actions as an ItemGithub value object (cmdemo1-system#1135): the _gh seam resolves
+        # self.gh at call time (the Driver._sh idiom), so a test's `d.gh = ...` replacement after construction
+        # is honored. save / log / dry / s are the same call-time seam (lambdas reading the Driver's own attributes
+        # at call time): a test's `d.save = ...` / `d.log = ...` / `d.dry = False` reassignment and a resume rebind
+        # (self.s re-pointed at store.apply's dict) are honored although ItemGithub is built once here.
+        def _gh(*a, **k): return self.gh(*a, **k)
+        self.item_gh = ItemGithub(_gh, lambda **kw: self.save(**kw), lambda m: self.log(m), lambda: self.dry,
+                                  self.full, self.issue, lambda: self.s, self.log_file, self.repo)
 
     # state / log -- the store is the one owner of state.json: a resume rebind goes through store.apply (it re-points
     # the store's own .s and the caller re-syncs self.s from it), never a re-point of the store at self.s.
@@ -1373,71 +1466,42 @@ class Driver(Stages):
             self.save(gh_wait={"why": why, "until": iso(now() + dt.timedelta(seconds=left))})
             time.sleep(step); left -= step
 
-    # GitHub actions (all deterministic)
+    # GitHub actions (all deterministic) -- delegates to self.item_gh (ItemGithub, cmdemo1-system#1135)
     def comment(self, body, pr=False):
-        last = self.s.get("last_comment_at")
-        if last and not self.dry:
-            wait = 65 - (now() - dt.datetime.fromisoformat(last)).total_seconds()
-            if wait > 0: time.sleep(wait)   # never two comments within a minute on one item
-        p = self.log_file(f"comment-{int(time.time())}.md", body)
-        target = str(self.s["pr"]) if pr else str(self.issue)
-        self.gh("pr" if pr else "issue", "comment", target, "-R", self.full, "--body-file", p, write=True, timeout=TIMEOUTS["api"])
-        self.save(last_comment_at=iso()); self.log(f"comment {'drafted (dry-run)' if self.dry else 'posted'}: {p}")
+        """Post body on the issue (or the PR), paced; see ItemGithub.comment."""
+        return self.item_gh.comment(body, pr)
 
     def review_fail_comment(self, body):
         """A review FAIL goes in the issue journal AND on the PR, so the PR never looks clean while its review failed
         (cmdemo1-dashboard#1311: the FAIL was on the issue only and the PR sat green and idle for two hours)."""
+        # Calls self.comment (the Driver's, patchable after construction), not ItemGithub.review_fail_comment,
+        # so a test's `d.comment = ...` replacement is honored (cmdemo1-dashboard#1311's tests pin this seam).
         self.comment(body)
         if self.s.get("pr"): self.comment(body, pr=True)
 
     def pr_body(self, check=True):
-        """The PR body as GitHub has it now. check=False answers '' when the read fails: the research mirror and
-        the independent review treat a body they cannot read as an empty one."""
-        return self.gh("pr", "view", str(self.s["pr"]), "-R", self.full, "--json", "body", "-q", ".body", check=check, timeout=TIMEOUTS["api"]).stdout
+        """The PR body as GitHub has it now; see ItemGithub.pr_body."""
+        return self.item_gh.pr_body(check=check)
 
     def edit_pr_body(self, body, name):
-        """Replace the PR body with `body`, drafted (scrubbed) to logs/pr-body-<name>.md first."""
-        p = self.log_file(f"pr-body-{name}.md", body)
-        self.gh("pr", "edit", str(self.s["pr"]), "-R", self.full, "--body-file", p, write=True, timeout=TIMEOUTS["api"])
+        """Replace the PR body; see ItemGithub.edit_pr_body."""
+        return self.item_gh.edit_pr_body(body, name)
 
     def lookup_board_item(self):
-        """Return the board item id, looking it up if necessary. Logs and returns None on failure."""
-        if self.s.get("item_id"):
-            return self.s["item_id"]
-        q = ('query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){'
-             'projectItems(first:10){nodes{id project{id}}}}}}')
-        r = self.gh("api", "graphql", "-f", f"query={q}", "-f", f"o={ORG}", "-f", f"r={self.repo}", "-F", f"n={self.issue}", check=False, timeout=TIMEOUTS["api"])
-        try:
-            nodes = json.loads(r.stdout)["data"]["repository"]["issue"]["projectItems"]["nodes"]
-            item_id = next(n["id"] for n in nodes if n["project"]["id"] == PROJECT)
-            self.save(item_id=item_id)
-            return item_id
-        except (json.JSONDecodeError, KeyError, TypeError):
-            self.log("board lookup failed; skipping move")
-            return None
-        except StopIteration:
-            self.log("board item not found; skipping move")
-            return None
+        """The board item id (cached in state); see ItemGithub.lookup_board_item."""
+        return self.item_gh.lookup_board_item()
 
     def move_board_item(self, item_id, col):
-        """Move the board item to col. Raises on failure."""
-        self.gh("project", "item-edit", "--id", item_id, "--project-id", PROJECT, "--field-id", STATUS_FIELD,
-                "--single-select-option-id", STATUS[col], write=True, timeout=TIMEOUTS["api"])
-        self.save(column=col); self.log(f"board -> {col}")
+        """Move the board item to col; see ItemGithub.move_board_item."""
+        return self.item_gh.move_board_item(item_id, col)
 
     def move(self, col):
-        """Move the item to board column col. No-op (logs) if the board item is not found."""
-        item_id = self.lookup_board_item()
-        if not item_id:
-            return
-        self.move_board_item(item_id, col)
+        """Move the item to board column col; see ItemGithub.move."""
+        return self.item_gh.move(col)
 
     def wake_bot(self, reason):
-        """Fire the bot's issue-assigned listener once (unassign + assign) so he reads state.json."""
-        self.save(wake_reason=reason)
-        self.gh("api", "-X", "DELETE", f"repos/{self.full}/issues/{self.issue}/assignees", "-f", f"assignees[]={BOT}", write=True, check=False, timeout=TIMEOUTS["api"])
-        self.gh("api", "-X", "POST", f"repos/{self.full}/issues/{self.issue}/assignees", "-f", f"assignees[]={BOT}", write=True, check=False, timeout=TIMEOUTS["api"])
-        self.log(f"woke the bot: {reason}")
+        """Fire the bot's issue-assigned listener; see ItemGithub.wake_bot."""
+        return self.item_gh.wake_bot(reason)
 
     def blocker(self, what, who="Jeffrey"):
         self.comment(f"Blocker: {what} Needed from {who}. The Pi driver stopped (run `{self.s.get('run_id')}`). "
