@@ -910,8 +910,8 @@ class OwnPrGuardsDecomposition(unittest.TestCase):
         # _own_pr reads the single named result W.OwnPrGuardSpec(ok, issue) from own_pr_guard_spec and folds in
         # the check-3-only mergeable guard; every guard failure returns None before any gh call, so a bare
         # lambda gh and the given states are enough.
-        ctx = W.WatchdogContext(gh=lambda a: None, clock=lambda: T0, log=lambda s: None, states=states)
-        return W._own_pr(self.REPO, pr, ctx, {}, {}, None)
+        cctx = W.CheckContext(gh=lambda a: None, clock=lambda: T0, log=lambda s: None, states=states, up={}, busy={})
+        return W._own_pr(self.REPO, pr, cctx, None)
 
     def test_own_pr_consumes_the_unified_spec_with_the_mergeable_guard_folded_in(self):
         # human-authored PR: the author guard fails -> .ok False -> None
@@ -1915,29 +1915,60 @@ class StalledBody(unittest.TestCase):
 
 class WatchdogContext(unittest.TestCase):
     """Pins the shared WatchdogContext value object: a dataclass with exactly the fields gh, clock, log,
-    gapper and states, every field optional (default None), and a construction with all five values
+    gapper, states and index, every field optional (default None), and a construction with all values
     round-trips them unchanged."""
 
-    def test_is_a_dataclass_with_exactly_the_five_fields_all_optional(self):
+    def test_is_a_dataclass_with_exactly_the_six_fields_all_optional(self):
         import dataclasses
         self.assertTrue(dataclasses.is_dataclass(W.WatchdogContext))
         fields = [f.name for f in dataclasses.fields(W.WatchdogContext)]
-        self.assertEqual(fields, ["gh", "clock", "log", "gapper", "states"])
+        self.assertEqual(fields, ["gh", "clock", "log", "gapper", "states", "index"])
         for f in dataclasses.fields(W.WatchdogContext):
             self.assertIs(f.default, None)
 
-    def test_round_trips_the_five_fields(self):
+    def test_round_trips_the_six_fields(self):
         gh = lambda *a: None
         clock = lambda: T0
         log = print
         gapper = W._gapper
         states = []
-        ctx = W.WatchdogContext(gh=gh, clock=clock, log=log, gapper=gapper, states=states)
+        index = {}
+        ctx = W.WatchdogContext(gh=gh, clock=clock, log=log, gapper=gapper, states=states, index=index)
         self.assertIs(ctx.gh, gh)
         self.assertIs(ctx.clock, clock)
         self.assertIs(ctx.log, log)
         self.assertIs(ctx.gapper, gapper)
         self.assertIs(ctx.states, states)
+        self.assertIs(ctx.index, index)
+
+
+class CheckContext(unittest.TestCase):
+    """Pins the shared CheckContext value object: a dataclass with exactly the fields gh, clock, log,
+    states, up and busy, every field optional (default None), and a construction with all values
+    round-trips them unchanged."""
+
+    def test_is_a_dataclass_with_exactly_the_six_fields_all_optional(self):
+        import dataclasses
+        self.assertTrue(dataclasses.is_dataclass(W.CheckContext))
+        fields = [f.name for f in dataclasses.fields(W.CheckContext)]
+        self.assertEqual(fields, ["gh", "clock", "log", "states", "up", "busy"])
+        for f in dataclasses.fields(W.CheckContext):
+            self.assertIs(f.default, None)
+
+    def test_round_trips_the_six_fields(self):
+        gh = lambda *a: None
+        clock = lambda: T0
+        log = print
+        states = []
+        up = []
+        busy = {}
+        ctx = W.CheckContext(gh=gh, clock=clock, log=log, states=states, up=up, busy=busy)
+        self.assertIs(ctx.gh, gh)
+        self.assertIs(ctx.clock, clock)
+        self.assertIs(ctx.log, log)
+        self.assertIs(ctx.states, states)
+        self.assertIs(ctx.up, up)
+        self.assertIs(ctx.busy, busy)
 
 
 class PostCommentCtx(_GapperClean, unittest.TestCase):
