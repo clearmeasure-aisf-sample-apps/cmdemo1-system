@@ -1105,7 +1105,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "run":
         print(json.dumps(run_checks(), indent=1))
-    if a.cmd == "run-own-prs":
+    elif a.cmd == "run-own-prs":
         print(json.dumps(run_checks(own_prs=True), indent=1))
     return 0
 
