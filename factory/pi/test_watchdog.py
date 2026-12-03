@@ -28,6 +28,12 @@ def _gap_fixture(t0=T0):
         W._gapper.wait_for_gap(key, last, clock, sleep)
     return sleeps, now, record, wait
 
+class _GapperClean:
+    """Shared setUp for the check classes whose tests must start with a clean gapper: the watchdog's own
+    comment tracking is per process, so start each test clean."""
+    def setUp(self):
+        W._gapper.clear()
+
 class Guards(unittest.TestCase):
     """The shared hard-rule guards every watchdog check must obey."""
 
@@ -62,9 +68,7 @@ class Guards(unittest.TestCase):
         self.assertTrue(W.wip_full([(f"r{i}", dict(s)) for i in range(3)], "cmdemo1-workorders", alive=L.pid_alive))
         self.assertFalse(W.wip_full([(f"r{i}", dict(s)) for i in range(2)], "cmdemo1-workorders", alive=L.pid_alive))
 
-class Comments(unittest.TestCase):
-    def setUp(self):
-        W._gapper.clear()      # the watchdog's own comment tracking is per process: start each test clean
+class Comments(_GapperClean, unittest.TestCase):
 
     def test_no_action_posts_no_comment(self):
         def gh(args): raise AssertionError("a no-op check must not call gh")
@@ -179,11 +183,9 @@ class StateForIndex(unittest.TestCase):
         self.assertIs(W.state_for(states, L.Item("r", 7)), s1)   # index is optional: the scan still finds the same dict
 
 
-class CommentGapper(unittest.TestCase):
+class CommentGapper(_GapperClean, unittest.TestCase):
     """The gapper's own API: wait_for_gap and record, with clock and sleep passed as call arguments.
     The clock and sleep come from _gap_fixture (record and wait bound to W._gapper) — no W.time patching."""
-    def setUp(self):
-        W._gapper.clear()
 
     def test_first_call_with_no_stamps_sleeps_nothing(self):
         sleeps, now, record, wait = _gap_fixture()
@@ -416,10 +418,8 @@ class FixHandoffRule(unittest.TestCase):
         cs = [c(FAIL, 0), c(W.STALL_MARK, 3), c(FAIL, 8)]
         self.assertEqual(W.fix_handoff_stalled(cs, None, self.AT), T0 + dt.timedelta(minutes=8))
 
-class FixHandoffCheck(unittest.TestCase):
+class FixHandoffCheck(_GapperClean, unittest.TestCase):
     """Check 2 end to end with a stub gh: one flagged comment on the issue and the PR, guards respected."""
-    def setUp(self):
-        W._gapper.clear()
 
     def _run(self, prs, comments):
         gh = FakeGh(prs=prs, comments=comments, assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
@@ -676,16 +676,13 @@ class GreenPrHoldRule(unittest.TestCase):
         # an old addressed FAIL, then a fresh unaddressed Blocker: the Blocker holds
         self.assertEqual(W.green_pr_hold([c(FAIL, 0), c("Review: PASS", 2), c("Blocker: needs Jeffrey.", 8)], None)[0], "blocker")
 
-class OwnGreenPrsCheck(unittest.TestCase):
+class OwnGreenPrsCheck(_GapperClean, unittest.TestCase):
     """Check 3 end to end with a stub gh, a fake health and a fake review: a green, mergeable, unmerged
     cm-ai-ops-bot PR is reviewed on a non-author GPU and squash-merged with --match-head-commit (never
     --delete-branch) only on PASS; the no-op cases act on nothing and post no comment."""
 
     PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456", "mergeable": "MERGEABLE",
           "closingIssuesReferences": [{"number": 99}]}
-
-    def setUp(self):
-        W._gapper.clear()
 
     def _run(self, prs, comments, checks, review=None, states=None, health=None, logs=None):
         gh = FakeGh(prs=prs, comments=comments, checks=checks)
@@ -1280,15 +1277,12 @@ RED_CHECKS = [{"name": "Build result", "bucket": "fail", "link": "https://exampl
 GREEN_CHECKS_RED = [{"name": "Build result", "bucket": "pass", "link": "https://example.com/1"},
                     {"name": "secret-scan", "bucket": "pass", "link": "https://example.com/2"}]
 
-class OwnPrRedCheck(unittest.TestCase):
+class OwnPrRedCheck(_GapperClean, unittest.TestCase):
     """own_pr_red_check end to end with a stub gh: a bot PR whose required checks are red gets one flag
     comment per head SHA; guards respected; one bad PR never hides the others; the check never raises."""
 
     PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
           "mergeable": "MERGEABLE", "closingIssuesReferences": [{"number": 99}]}
-
-    def setUp(self):
-        W._gapper.clear()
 
     def _run(self, prs, comments, checks, states=None, logs=None):
         gh = FakeGh(prs=prs, comments=comments, checks=checks)
@@ -1685,6 +1679,155 @@ class OwnPrRedEntry(unittest.TestCase):
         self.assertNotIn("own_green_prs_check", names)
 
 
+class IterOpenPrs(unittest.TestCase):
+    """The shared per-repo PR-list fetch loop `W.iter_open_prs(repos, gh, log, tag, fields, failed)`
+    (added in the next task; these tests may fail until it lands). It yields (repo, pr) pairs in repo order
+    then per-repo PR order, issues the exact `gh pr list --state open` call per repo, and on a failing repo
+    logs `<tag>: PR list for <repo> failed: <scrubbed stderr>`, appends the repo to `failed` (order
+    preserved) and keeps going -- it never raises. Modeled on the RedMainCheck / FixHandoff FakeGh usage
+    (fail_pr_list, assert_pr_list_json)."""
+
+    R1 = "cmdemo1-workorders"
+    R2 = "cmdemo1-dashboard"
+    TAG = "own_prs"
+    FIELDS = "number,body"
+
+    def _pr(self, repo, number):
+        return {"number": number, "repository": {"name": repo}}
+
+    def _run(self, repos, gh, failed):
+        """Consume the generator, returning (yielded_pairs, logs, failed)."""
+        logs = []
+        out = list(W.iter_open_prs(repos, gh, logs.append, self.TAG, self.FIELDS, failed))
+        return out, logs, failed
+
+    def test_yields_repo_pr_pairs_in_repo_then_pr_order(self):
+        prs = [self._pr(self.R1, 1), self._pr(self.R1, 2), self._pr(self.R2, 7)]
+        gh = FakeGh(prs=prs, assert_pr_list_json=self.FIELDS)
+        failed = []
+        repos = [self.R1, self.R2]
+        out, logs, _ = self._run(repos, gh, failed)
+        # repo order first, then per-repo PR order: R1's two PRs (in list order), then R2's one PR
+        self.assertEqual(out, [(self.R1, prs[0]), (self.R1, prs[1]), (self.R2, prs[2])])
+        self.assertEqual(logs, [])          # no failures: nothing logged
+        self.assertEqual(failed, [])        # no failures: `failed` stays empty
+
+    def test_the_exact_pr_list_args_reach_gh(self):
+        prs = [self._pr(self.R1, 1), self._pr(self.R2, 7)]
+        gh = FakeGh(prs=prs, assert_pr_list_json=self.FIELDS)
+        failed = []
+        repos = [self.R1, self.R2]
+        self._run(repos, gh, failed)
+        list_calls = [a for a in gh.calls if a[:2] == ["pr", "list"]]
+        self.assertEqual(len(list_calls), len(repos))   # exactly one pr list per repo
+        for args, repo in zip(list_calls, repos):
+            self.assertEqual(args, ["pr", "list", "-R", f"{L.ORG}/{repo}",
+                                    "--state", "open", "--limit", "100",
+                                    "--json", self.FIELDS])
+
+    def test_failed_pr_list_logs_scrubbed_and_records_failed_and_yields_nothing(self):
+        gh = FakeGh(fail_pr_list=True, assert_pr_list_json=self.FIELDS)
+        failed = []
+        repos = [self.R1, self.R2]
+        out, logs, _ = self._run(repos, gh, failed)
+        self.assertEqual(out, [])          # nothing is yielded when every list fails
+        # exactly one scrubbed failure line per repo, in repo order
+        self.assertEqual(logs, [f"{self.TAG}: PR list for {repo} failed: {W.scrub('gh: pr list failed')}"
+                                for repo in repos])
+        self.assertEqual(failed, repos)    # each repo appended, order preserved
+
+    def test_partially_failing_gh_still_yields_the_remaining_repos(self):
+        prs = [self._pr(self.R1, 1), self._pr(self.R1, 2), self._pr(self.R2, 7)]
+        inner = FakeGh(prs=prs, assert_pr_list_json=self.FIELDS)
+        bad = self.R2   # only R2's list fails; R1's PRs must still be yielded
+        def gh(args):
+            if args[:2] == ["pr", "list"] and len(args) > 3 and args[3] == f"{L.ORG}/{bad}":
+                return subprocess.CompletedProcess(args, 1, "gh: pr list failed", "")
+            return inner(args)
+        failed = []
+        repos = [self.R1, self.R2]
+        out, logs, _ = self._run(repos, gh, failed)
+        # R1's PRs are still yielded (in order); R2 contributes nothing
+        self.assertEqual(out, [(self.R1, prs[0]), (self.R1, prs[1])])
+        self.assertEqual(failed, [bad])    # only the failing repo is recorded
+        self.assertEqual(logs, [f"{self.TAG}: PR list for {bad} failed: {W.scrub('gh: pr list failed')}"])
+
+
+class PrCheckResult(unittest.TestCase):
+    """Pins the shared PrCheckResult value object (cmdemo1-system#1197): an ordered kind->labels dict plus a
+    failed list, with add(kind, label), add_failed(repo) and a summary() that renders the exact result string
+    each PR-list check builds -- one '<kind>: <joined labels>' part per present kind (in declared order,
+    '; '-joined), 'ok' when no part is present, plus the '; list failed: <joined repos>' suffix when failed.
+    The three checks' result strings (fix_handoff 'stalled:', own_green 'acted:'/'waiting:', own_pr_red
+    'flagged:') are byte-identical through this object."""
+
+    def test_empty_is_ok(self):
+        self.assertEqual(W.PrCheckResult(kinds=("stalled",)).summary(), "ok")
+        self.assertEqual(W.PrCheckResult().summary(), "ok")   # no kinds, no labels, no failed
+
+    def test_single_kind_joins_labels_with_comma(self):
+        r = W.PrCheckResult(kinds=("stalled",))
+        r.add("stalled", "cmdemo1-dashboard#1309")
+        r.add("stalled", "cmdemo1-system#652")
+        self.assertEqual(r.summary(), "stalled: cmdemo1-dashboard#1309, cmdemo1-system#652")
+
+    def test_list_failed_suffix_is_appended(self):
+        r = W.PrCheckResult(kinds=("stalled",))
+        self.assertEqual(r.summary(), "ok")
+        r.add_failed("cmdemo1-dashboard")
+        self.assertEqual(r.summary(), "ok; list failed: cmdemo1-dashboard")
+        r.add("stalled", "cmdemo1-dashboard#1309")
+        self.assertEqual(r.summary(), "stalled: cmdemo1-dashboard#1309; list failed: cmdemo1-dashboard")
+
+    def test_multiple_failed_repos_join_in_order(self):
+        r = W.PrCheckResult(kinds=("flagged",))
+        r.add_failed("cmdemo1-workorders"); r.add_failed("cmdemo1-system")
+        r.add("flagged", "cmdemo1-workorders PR #100")
+        self.assertEqual(r.summary(), "flagged: cmdemo1-workorders PR #100; list failed: cmdemo1-workorders, cmdemo1-system")
+
+    def test_multi_kind_parts_are_in_declared_order_not_insertion_order(self):
+        # the own_green_prs_check case: 'acted' before 'waiting' regardless of which label is added first
+        r = W.PrCheckResult(kinds=("acted", "waiting"))
+        r.add("waiting", "cmdemo1-workorders PR #200")   # waiting added first
+        r.add("acted", "cmdemo1-workorders PR #100 (merged)")
+        self.assertEqual(r.summary(), "acted: cmdemo1-workorders PR #100 (merged); waiting: cmdemo1-workorders PR #200")
+        # only waiting present (no acted): no 'acted:' part
+        r2 = W.PrCheckResult(kinds=("acted", "waiting"))
+        r2.add("waiting", "cmdemo1-workorders PR #200")
+        self.assertEqual(r2.summary(), "waiting: cmdemo1-workorders PR #200")
+
+
+class StalledBody(unittest.TestCase):
+    """Pins the stalled_body(repo, issue, pr_number, fail_at, now) formatter (cmdemo1-system#1197): it returns
+    the exact STALL_MARK comment body fix_handoff_check used to build inline -- the FAIL age in whole minutes
+    (now - fail_at) and fail_at's '%Y-%m-%d %H:%M UTC' stamp -- byte-identical to the old inline f-string."""
+
+    FAIL_AT = T0 + dt.timedelta(hours=1)   # 2026-01-01 01:00 UTC
+    NOW = T0 + dt.timedelta(hours=1, minutes=35)   # 35 min after the FAIL
+
+    def test_is_byte_identical_to_the_old_inline_body(self):
+        fail_at, now = self.FAIL_AT, self.NOW
+        mins = int((now - fail_at).total_seconds() // 60)
+        expected = (f"{W.STALL_MARK}\nFix-up hand-off stalled: the review FAILed {mins} min ago "
+                    f"({fail_at.strftime('%Y-%m-%d %H:%M UTC')}) and no fix commit reached PR #1311 since, with no "
+                    "driver activity and no live driver. The factory bot should resume the driver or take the fix over; "
+                    "nothing merges until a review passes.")
+        self.assertEqual(W.stalled_body("cmdemo1-dashboard", 1309, 1311, fail_at, now), expected)
+
+    def test_mins_is_whole_minutes_of_the_now_minus_fail_at_gap(self):
+        # 35 whole minutes
+        self.assertEqual(W.stalled_body("r", 1, 2, self.FAIL_AT, self.NOW).split("\n")[1],
+                         "Fix-up hand-off stalled: the review FAILed 35 min ago (2026-01-01 01:00 UTC) and no fix commit reached PR #2 since, with no driver activity and no live driver. The factory bot should resume the driver or take the fix over; nothing merges until a review passes.")
+        # a sub-minute gap is 0 whole minutes
+        now = self.FAIL_AT + dt.timedelta(seconds=59)
+        self.assertIn("the review FAILed 0 min ago", W.stalled_body("r", 1, 2, self.FAIL_AT, now))
+
+    def test_starts_with_stall_mark_and_names_the_pr(self):
+        body = W.stalled_body("cmdemo1-dashboard", 1309, 1311, self.FAIL_AT, self.NOW)
+        self.assertTrue(body.startswith(W.STALL_MARK))
+        self.assertIn("PR #1311", body)
+
+
 class WatchdogContext(unittest.TestCase):
     """Pins the shared WatchdogContext value object: a dataclass with exactly the fields gh, clock, log,
     gapper and states, every field optional (default None), and a construction with all five values
@@ -1712,13 +1855,10 @@ class WatchdogContext(unittest.TestCase):
         self.assertIs(ctx.states, states)
 
 
-class PostCommentCtx(unittest.TestCase):
+class PostCommentCtx(_GapperClean, unittest.TestCase):
     """post_comment's ctx form: the single WatchdogContext argument bundles gh, clock, log, gapper
     and states in place of the loose keyword args; item and body remain the call's own arguments.
     Modeled on the Comments tests: a FakeGh records the `issue comment` call and the posted body."""
-
-    def setUp(self):
-        W._gapper.clear()      # the watchdog's own comment tracking is per process: start each test clean
 
     def test_single_ctx_posts_on_a_non_excluded_item(self):
         gh = FakeGh()
