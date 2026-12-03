@@ -68,6 +68,50 @@ class Guards(unittest.TestCase):
         self.assertTrue(W.wip_full([(f"r{i}", dict(s)) for i in range(3)], "cmdemo1-workorders", alive=L.pid_alive))
         self.assertFalse(W.wip_full([(f"r{i}", dict(s)) for i in range(2)], "cmdemo1-workorders", alive=L.pid_alive))
 
+class GhOut(unittest.TestCase):
+    """gh_out: the plain-text gh call helper (the rc-check idiom folded out of the inline callers)."""
+
+    def _cp(self, stdout, rc=0):
+        return subprocess.CompletedProcess(["gh"], rc, stdout, "")
+
+    def test_returns_stdout_on_zero_rc(self):
+        gh = lambda args: self._cp("  hello\n", 0)
+        self.assertEqual(W.gh_out(gh, ["api"], "a lookup"), "  hello\n")   # returned verbatim; callers strip
+
+    def test_empty_stdout_reads_as_empty_string(self):
+        gh = lambda args: self._cp("", 0)
+        self.assertEqual(W.gh_out(gh, ["api"], "a lookup"), "")
+
+    def test_raises_with_stdout_on_non_zero_rc(self):
+        gh = lambda args: self._cp("boom output", 1)
+        with self.assertRaises(RuntimeError) as ctx:
+            W.gh_out(gh, ["api"], "a lookup")
+        self.assertEqual(str(ctx.exception), "boom output")
+
+    def test_raises_with_the_complete_what_fallback_when_stdout_is_empty(self):
+        gh = lambda args: self._cp("", 1)
+        with self.assertRaises(RuntimeError) as ctx:
+            W.gh_out(gh, ["api"], "open enhancement issue lookup failed")
+        # unlike gh_json, gh_out's `what` is the complete fallback message: no extra " failed" suffix
+        self.assertEqual(str(ctx.exception), "open enhancement issue lookup failed")
+
+    def test_bot_enhancement_count_folds_into_gh_out(self):
+        """The surviving inline rc-check idiom is gone: a failed open-enhancement lookup raises the same
+        RuntimeError as before (behavior unchanged at the folded site)."""
+        gh = lambda args: self._cp("", 1)
+        with self.assertRaises(RuntimeError) as ctx:
+            W.bot_enhancement_count(["cmdemo1-system"], gh, states=[])
+        self.assertEqual(str(ctx.exception), "open enhancement issue lookup failed")
+
+    def test_head_runs_keeps_its_prefixed_message(self):
+        """head_runs routes its head-commit lookup through gh_out: every failure keeps the 'default-branch
+        head lookup failed: ' prefix, also on a non-zero rc with output."""
+        for rc, out in ((1, "boom"), (1, ""), (0, "not-a-sha\n")):
+            gh = lambda args, rc=rc, out=out: self._cp(out, rc)
+            with self.assertRaises(RuntimeError) as ctx:
+                W.head_runs("cmdemo1-system", gh)
+            self.assertEqual(str(ctx.exception), "default-branch head lookup failed: " + out)
+
 class Comments(_GapperClean, unittest.TestCase):
 
     def test_no_action_posts_no_comment(self):
