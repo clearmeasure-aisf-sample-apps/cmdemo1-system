@@ -14,15 +14,25 @@ from test_item_loop import fake_modules   # the shared save/swap/restore helper,
 
 T0 = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
 
-def fake_clock(t0=T0):
-    """A frozen clock for gapper tests: returns (now, sleep) where now is a single-element list and
-    sleep appends to a private sleeps list and advances now[0]."""
+def _gap_fixture(t0=T0):
+    """Shared gapper-gap fixture: a frozen now=[t0] clock, a sleep that records into sleeps and advances now[0],
+    and record/wait bound to W._gapper. Returns (sleeps, now, record, wait)."""
     now = [t0]
     sleeps = []
     def sleep(s):
         sleeps.append(s)
         now[0] = now[0] + dt.timedelta(seconds=s)
-    return now, sleep, sleeps
+    def record(key, clock=lambda: now[0]):
+        W._gapper.record(key, clock)
+    def wait(key, last=None, clock=lambda: now[0]):
+        W._gapper.wait_for_gap(key, last, clock, sleep)
+    return sleeps, now, record, wait
+
+class _GapperClean:
+    """Shared setUp for the check classes whose tests must start with a clean gapper: the watchdog's own
+    comment tracking is per process, so start each test clean."""
+    def setUp(self):
+        W._gapper.clear()
 
 class Guards(unittest.TestCase):
     """The shared hard-rule guards every watchdog check must obey."""
@@ -93,9 +103,15 @@ class GhOut(unittest.TestCase):
             W.bot_enhancement_count(["cmdemo1-system"], gh, states=[])
         self.assertEqual(str(ctx.exception), "open enhancement issue lookup failed")
 
-class Comments(unittest.TestCase):
-    def setUp(self):
-        W._gapper.clear()      # the watchdog's own comment tracking is per process: start each test clean
+    def test_head_runs_keeps_its_prefixed_message(self):
+        """head_runs stays inline: every failure keeps the 'default-branch head lookup failed: ' prefix."""
+        for rc, out in ((1, "boom"), (1, ""), (0, "not-a-sha\n")):
+            gh = lambda args, rc=rc, out=out: self._cp(out, rc)
+            with self.assertRaises(RuntimeError) as ctx:
+                W.head_runs("cmdemo1-system", gh)
+            self.assertEqual(str(ctx.exception), "default-branch head lookup failed: " + out)
+
+class Comments(_GapperClean, unittest.TestCase):
 
     def test_no_action_posts_no_comment(self):
         def gh(args): raise AssertionError("a no-op check must not call gh")
@@ -124,20 +140,20 @@ class Comments(unittest.TestCase):
 
     def test_actions_are_spaced_at_least_61_s(self):
         """The gapper spaces two comments: it remembers what it posted, so it never needs the item's state."""
-        now, sleep, sleeps = fake_clock()
+        sleeps, now, record, wait = _gap_fixture()
         key = ("cmdemo1-workorders", 7)
-        W._gapper.record(key, lambda: now[0])                  # action A commented at T0
+        record(key)                                            # action A commented at T0
         now[0] = T0 + dt.timedelta(seconds=10)                 # the check acts again ten seconds later
-        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        wait(key)
         self.assertEqual(sleeps, [51.0])                       # sleeps so action B lands 61 s after action A
         self.assertGreaterEqual((now[0] - T0).total_seconds(), W.COMMENT_GAP_S)
 
     def test_two_watchdog_actions_are_spaced_without_any_state(self):
         """The watchdog spaces its own comments: it remembers what it posted, so it never needs the item's state."""
-        now, sleep, sleeps = fake_clock()
+        sleeps, now, record, wait = _gap_fixture()
         key = ("cmdemo1-workorders", 7)
-        W._gapper.record(key, lambda: now[0])                  # action A commented at T0
-        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        record(key)                                            # action A commented at T0
+        wait(key)
         self.assertEqual(sleeps, [W.COMMENT_GAP_S])            # the second action waited the whole gap on its own
         self.assertGreaterEqual((now[0] - T0).total_seconds(), W.COMMENT_GAP_S)
 
@@ -210,26 +226,23 @@ class StateForIndex(unittest.TestCase):
         self.assertIs(W.state_for(states, L.Item("r", 7)), s1)   # index is optional: the scan still finds the same dict
 
 
-class CommentGapper(unittest.TestCase):
+class CommentGapper(_GapperClean, unittest.TestCase):
     """The gapper's own API: wait_for_gap and record, with clock and sleep passed as call arguments.
-    The clock is a frozen now=[T0] list; sleep appends to a sleeps list and advances now[0] —
-    no W.time patching."""
-    def setUp(self):
-        W._gapper.clear()
+    The clock and sleep come from _gap_fixture (record and wait bound to W._gapper) — no W.time patching."""
 
     def test_first_call_with_no_stamps_sleeps_nothing(self):
-        now, sleep, sleeps = fake_clock()
+        sleeps, now, record, wait = _gap_fixture()
         key = ("cmdemo1-workorders", 7)
-        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        wait(key)
         self.assertEqual(sleeps, [])
         self.assertEqual(now[0], T0)
 
     def test_second_call_on_same_key_sleeps_exactly_61_minus_elapsed(self):
-        now, sleep, sleeps = fake_clock()
+        sleeps, now, record, wait = _gap_fixture()
         key = ("cmdemo1-workorders", 7)
-        W._gapper.record(key, lambda: now[0])   # records T0
+        record(key)   # records T0
         now[0] = T0 + dt.timedelta(seconds=10)   # 10 s have elapsed since the first comment
-        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        wait(key)
         self.assertEqual(sleeps, [W.COMMENT_GAP_S - 10.0])
         self.assertAlmostEqual(sleeps[0], 51.0)
         self.assertGreaterEqual((now[0] - T0).total_seconds(), W.COMMENT_GAP_S)
@@ -238,19 +251,19 @@ class CommentGapper(unittest.TestCase):
         """When the driver's last_comment_at is newer than the gapper's own stamp, the wait starts from
         the driver stamp, not the gapper's."""
         # clock is at T0+20 s; the gapper recorded T0; the driver stamped T0+15 s (newer than the gapper)
-        now, sleep, sleeps = fake_clock(T0 + dt.timedelta(seconds=20))
+        sleeps, now, record, wait = _gap_fixture(t0=T0 + dt.timedelta(seconds=20))
         key = ("cmdemo1-workorders", 7)
-        W._gapper.record(key, lambda: T0)   # gapper's stamp: T0
+        record(key, lambda: T0)   # gapper's stamp: T0
         driver_stamp = (T0 + dt.timedelta(seconds=15)).isoformat()   # driver stamp: T0+15 s (newer)
-        W._gapper.wait_for_gap(key, driver_stamp, lambda: now[0], sleep)
+        wait(key, driver_stamp)
         # last = max(T0, T0+15 s) = T0+15 s; elapsed = 20 - 15 = 5 s; wait = 61 - 5 = 56 s
         self.assertEqual(sleeps, [56.0])
 
     def test_no_sleep_when_gap_already_satisfied(self):
-        now, sleep, sleeps = fake_clock(T0 + dt.timedelta(seconds=61))   # clock is exactly 61 s after the gapper's stamp
+        sleeps, now, record, wait = _gap_fixture(t0=T0 + dt.timedelta(seconds=61))   # clock is exactly 61 s after the gapper's stamp
         key = ("cmdemo1-workorders", 7)
-        W._gapper.record(key, lambda: T0)   # gapper's stamp: T0
-        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        record(key, lambda: T0)   # gapper's stamp: T0
+        wait(key)
         self.assertEqual(sleeps, [])   # wait = 61 - 61 = 0, not > 0, so no sleep
         self.assertEqual(now[0], T0 + dt.timedelta(seconds=61))
 
@@ -448,10 +461,8 @@ class FixHandoffRule(unittest.TestCase):
         cs = [c(FAIL, 0), c(W.STALL_MARK, 3), c(FAIL, 8)]
         self.assertEqual(W.fix_handoff_stalled(cs, None, self.AT), T0 + dt.timedelta(minutes=8))
 
-class FixHandoffCheck(unittest.TestCase):
+class FixHandoffCheck(_GapperClean, unittest.TestCase):
     """Check 2 end to end with a stub gh: one flagged comment on the issue and the PR, guards respected."""
-    def setUp(self):
-        W._gapper.clear()
 
     def _run(self, prs, comments):
         gh = FakeGh(prs=prs, comments=comments, assert_pr_list_json='number,body,closingIssuesReferences,headRefOid')
@@ -708,16 +719,13 @@ class GreenPrHoldRule(unittest.TestCase):
         # an old addressed FAIL, then a fresh unaddressed Blocker: the Blocker holds
         self.assertEqual(W.green_pr_hold([c(FAIL, 0), c("Review: PASS", 2), c("Blocker: needs Jeffrey.", 8)], None)[0], "blocker")
 
-class OwnGreenPrsCheck(unittest.TestCase):
+class OwnGreenPrsCheck(_GapperClean, unittest.TestCase):
     """Check 3 end to end with a stub gh, a fake health and a fake review: a green, mergeable, unmerged
     cm-ai-ops-bot PR is reviewed on a non-author GPU and squash-merged with --match-head-commit (never
     --delete-branch) only on PASS; the no-op cases act on nothing and post no comment."""
 
     PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456", "mergeable": "MERGEABLE",
           "closingIssuesReferences": [{"number": 99}]}
-
-    def setUp(self):
-        W._gapper.clear()
 
     def _run(self, prs, comments, checks, review=None, states=None, health=None, logs=None):
         gh = FakeGh(prs=prs, comments=comments, checks=checks)
@@ -1312,15 +1320,12 @@ RED_CHECKS = [{"name": "Build result", "bucket": "fail", "link": "https://exampl
 GREEN_CHECKS_RED = [{"name": "Build result", "bucket": "pass", "link": "https://example.com/1"},
                     {"name": "secret-scan", "bucket": "pass", "link": "https://example.com/2"}]
 
-class OwnPrRedCheck(unittest.TestCase):
+class OwnPrRedCheck(_GapperClean, unittest.TestCase):
     """own_pr_red_check end to end with a stub gh: a bot PR whose required checks are red gets one flag
     comment per head SHA; guards respected; one bad PR never hides the others; the check never raises."""
 
     PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
           "mergeable": "MERGEABLE", "closingIssuesReferences": [{"number": 99}]}
-
-    def setUp(self):
-        W._gapper.clear()
 
     def _run(self, prs, comments, checks, states=None, logs=None):
         gh = FakeGh(prs=prs, comments=comments, checks=checks)
@@ -1893,13 +1898,10 @@ class WatchdogContext(unittest.TestCase):
         self.assertIs(ctx.states, states)
 
 
-class PostCommentCtx(unittest.TestCase):
+class PostCommentCtx(_GapperClean, unittest.TestCase):
     """post_comment's ctx form: the single WatchdogContext argument bundles gh, clock, log, gapper
     and states in place of the loose keyword args; item and body remain the call's own arguments.
     Modeled on the Comments tests: a FakeGh records the `issue comment` call and the posted body."""
-
-    def setUp(self):
-        W._gapper.clear()      # the watchdog's own comment tracking is per process: start each test clean
 
     def test_single_ctx_posts_on_a_non_excluded_item(self):
         gh = FakeGh()
