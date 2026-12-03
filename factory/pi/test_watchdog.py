@@ -1923,3 +1923,19 @@ class PostCommentCtx(_GapperClean, unittest.TestCase):
         self.assertIsNone(W.post_comment(L.Item("cmdemo1-system", 652), "hi", ctx))   # excluded: left alone
         self.assertIsNone(W.post_comment(L.Item("cmdemo1-workorders", 1672), "hi", ctx))
         self.assertEqual(gh.calls, [])   # an excluded item posts nothing: no github call at all
+
+    def test_gap_wait_is_injected_through_the_public_comment_path_not_reaching_into_the_gapper(self):
+        """The gap sleep post_comment owes is injectable through the public comment path: the sleep it
+        hands to gapper.wait_for_gap is the module's own time.sleep, so replacing that sleep (without
+        reaching into W._gapper) makes the owed wait land in the injected sleep and no real time.sleep runs."""
+        sleeps = []
+        def s(sec): sleeps.append(sec)
+        W._gapper.record(("cmdemo1-workorders", 7), lambda: T0)   # the item's last comment, recorded at T0
+        gh = FakeGh()
+        clock = lambda: T0 + dt.timedelta(seconds=10)   # frozen just after the recorded stamp: 51 s owed
+        ctx = W.WatchdogContext(gh=gh, clock=clock, log=lambda l: None)
+        with mock.patch.object(W.time, "sleep", s):
+            out = W.post_comment(L.Item("cmdemo1-workorders", 7), "acted", ctx)
+        self.assertEqual(out, "acted")                    # the comment still posts on the public path
+        self.assertEqual(sleeps, [51.0])                 # the injected sleep got the owed gap, forwarded to gapper.wait_for_gap
+        self.assertEqual([c[:2] for c in gh.calls], [["issue", "comment"]])   # exactly one gh call; no real sleep ran

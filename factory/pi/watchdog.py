@@ -234,7 +234,7 @@ class PrCheckResult:
         out = "ok" if not parts else "; ".join(parts)
         return out + ("; list failed: " + ", ".join(self.failed) if self.failed else "")
 
-def post_comment(item, body, states, ctx=None, index=None):
+def post_comment(item, body, states, ctx=None, index=None, sleep=None):
     """Comment only when a check took an action: the body must be non-empty, the item must not be excluded
     and its driver must not be alive and progressing; a comment lands at least COMMENT_GAP_S after the
     watchdog's own last comment on that item (its own tracking, kept in this module) and after the item's
@@ -242,8 +242,9 @@ def post_comment(item, body, states, ctx=None, index=None):
     `states` is the raw [(run, state)] list (the caller's source of truth); pass the check's prebuilt `index`
     (state_index(states)) for an O(1) driver-state lookup -- the index is built from the same `states`, so they
     cannot drift apart. Alternatively pass a WatchdogContext in the states position: it unpacks gh, clock, log,
-    gapper and states from the context and index is ignored. Returns the posted body, or None when nothing was
-    posted."""
+    gapper and states from the context and index is ignored. `sleep` is an injectable sleep callable (like
+    clock/log/gapper) forwarded to `gapper.wait_for_gap`; when None it defaults to `time.sleep`. Returns the
+    posted body, or None when nothing was posted."""
     gh = clock = log = gapper = None
     if isinstance(states, WatchdogContext):
         ctx = states
@@ -262,7 +263,7 @@ def post_comment(item, body, states, ctx=None, index=None):
         return None
     repo, issue = item
     key = L.Item(repo, int(issue))
-    gapper.wait_for_gap(key, st.get("last_comment_at"), clock, sleep=time.sleep)
+    gapper.wait_for_gap(key, st.get("last_comment_at"), clock, sleep=sleep or time.sleep)
     with gh_body_file(body, "wd-comment-") as p:
         r = (gh or gh_subprocess)(["issue", "comment", str(issue), "-R", f"{L.ORG}/{repo}", "--body-file", p])
     if r.returncode != 0:
