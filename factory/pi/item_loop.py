@@ -1402,6 +1402,13 @@ class Driver(Stages):
         the GitRepo built once in __init__ still honors a test's `d.sh = ...` replacement."""
         return self.sh(cmd, **k)
 
+    def _run_captured(self, cmd, cwd, timeout=None):
+        """One captured-text local command through the one runner (run_cmd). The 'one captured text stream, shell
+        only for a str' rule lives in run_cmd's own defaults (text=True, stdout=PIPE, stderr=None->STDOUT,
+        shell=None->isinstance(cmd,str)), so a call site states only cmd, cwd and timeout. run_cmd is read as the
+        item_loop module global at call time, so a test's patch_run rebind of item_loop.run_cmd is still honored."""
+        return run_cmd(cmd, cwd=cwd, timeout=timeout)
+
     _WRITE_SENTINEL = object()   # distinguishes "write= not passed" from "write=False passed"
 
     def _write_flag(self, cmd, write):
@@ -1580,9 +1587,8 @@ class Driver(Stages):
         counters, save, the log line -- runs once for both the normal result and the timed-out one."""
         log = os.path.join(self.run_dir, "logs", f"verify-{name}.log"); t0 = time.time()
         try:
-            r = run_cmd(["bash", "-o", "pipefail", "-c", self.s["plan"]["verify_cmd"]], cwd=self.s["wt"], text=True,
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                        timeout=self.s["plan"].get("verify_timeout"))
+            r = self._run_captured(["bash", "-o", "pipefail", "-c", self.s["plan"]["verify_cmd"]],
+                                   self.s["wt"], timeout=self.s["plan"].get("verify_timeout"))
             rc, out = r.returncode, r.stdout
         except subprocess.TimeoutExpired as e:
             out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode("utf-8", "replace")
@@ -2091,8 +2097,8 @@ class Driver(Stages):
         on failed and saves the evidence list from ev."""
         ev, failed = [], []
         for i, c in enumerate(self.s["plan"]["criteria"], 1):
-            r = run_cmd(["bash", "-o", "pipefail", "-c", c["evidence_cmd"]], cwd=self.s["wt"], text=True,
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUTS["evidence"])
+            r = self._run_captured(["bash", "-o", "pipefail", "-c", c["evidence_cmd"]],
+                                   self.s["wt"], timeout=TIMEOUTS["evidence"])
             out = scrub(r.stdout); write_text(os.path.join(self.run_dir, "logs", f"evidence-{i}.log"), out)
             last = ([l for l in out.splitlines() if l.strip()][-1:] or [""])[0][:200]
             (ev if r.returncode == 0 else failed).append((c, last, r.returncode))
