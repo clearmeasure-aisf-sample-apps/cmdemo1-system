@@ -228,15 +228,16 @@ class StateForIndex(unittest.TestCase):
 
 
 class LatestActivityRule(unittest.TestCase):
-    """Pins the contract of W.latest_activity(state): the newest driver-activity stamp (progress_at / start)
-    as a tz-aware datetime, or None when no stamp is present."""
+    """Pins the contract of W.latest_activity(state): the driver-activity stamp (progress_at preferred, else
+    start) parsed from its ISO string, or None when no stamp is present."""
 
-    def test_returns_newest_of_progress_at_and_start(self):
+    def test_prefers_progress_at_over_start(self):
         state = {'progress_at': (T0 - dt.timedelta(minutes=5)).isoformat(),
                  'start': (T0 - dt.timedelta(minutes=10)).isoformat()}
-        self.assertEqual(W.latest_activity(state), T0 - dt.timedelta(minutes=5))   # progress_at is newer
+        self.assertEqual(W.latest_activity(state), T0 - dt.timedelta(minutes=5))   # progress_at wins
+        # progress_at is preferred even when it is OLDER than start (the old inline `progress_at or start` fallback)
         reversed_state = {'progress_at': state['start'], 'start': state['progress_at']}
-        self.assertEqual(W.latest_activity(reversed_state), T0 - dt.timedelta(minutes=5))   # start wins when reversed
+        self.assertEqual(W.latest_activity(reversed_state), T0 - dt.timedelta(minutes=10))
 
     def test_returns_progress_at_when_start_absent(self):
         state = {'progress_at': (T0 - dt.timedelta(seconds=30)).isoformat()}
@@ -261,7 +262,8 @@ class LatestActivityRule(unittest.TestCase):
     def test_empty_string_stamps_are_ignored(self):
         self.assertIsNone(W.latest_activity({'progress_at': '', 'start': ''}))
 
-    def test_result_is_tz_aware(self):
+    def test_result_preserves_input_tz_awareness(self):
+        # a tz-bearing ISO stamp yields a tz-aware datetime (naive stamps would yield naive datetimes)
         for st in ({'progress_at': (T0 - dt.timedelta(minutes=1)).isoformat()},
                    {'start': (T0 - dt.timedelta(minutes=1)).isoformat()},
                    {'progress_at': '2026-01-01T00:00:00Z'},

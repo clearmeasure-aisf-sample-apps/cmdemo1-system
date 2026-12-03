@@ -118,12 +118,15 @@ def wip_limit(repo):
     return L.wip_limit(repo)
 
 def latest_activity(state):
-    """The newest driver-activity stamp on an item state as a tz-aware datetime: the max of the parsed
-    `progress_at` and `start` ISO strings (None/empty stamps are skipped), or None when no stamp is present."""
-    stamps = [s for s in ((state or {}).get('progress_at'), (state or {}).get('start')) if s]
-    if not stamps:
+    """The driver-activity stamp on an item state as a datetime: `progress_at` when present (a non-empty
+    stamp is preferred regardless of recency), else `start`, matching the old inline `progress_at or start`
+    fallback. The stamp is parsed from its ISO string (a 'Z' suffix is normalized to '+00:00'); a naive stamp
+    yields a naive datetime, a tz-bearing stamp a tz-aware one. Returns None when no stamp is present."""
+    st = state or {}
+    p = st.get('progress_at') or st.get('start')
+    if not p:
         return None
-    return max(dt.datetime.fromisoformat(str(s).replace('Z', '+00:00')) for s in stamps)
+    return dt.datetime.fromisoformat(p.replace('Z', '+00:00'))
 
 def alive_progressing(state, at=None):
     """Skip guard: True while the item's driver is alive and still progressing (a live pid with progress no
