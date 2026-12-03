@@ -367,10 +367,9 @@ PR_LIST_FIELDS = "number,body,closingIssuesReferences,headRefOid"
 
 def issue_comments(repo, n, gh):
     """One item's journal, newest included: the `gh api --paginate` issue/PR comment list as [{body, created_at}]"""
-    r = gh(["api", "--paginate", f"repos/{L.ORG}/{repo}/issues/{n}/comments?per_page=100",
-            "--jq", ".[] | {body, created_at}"])
-    if r.returncode != 0: raise RuntimeError(r.stdout or "gh api comments failed")
-    return _json_lines(r.stdout)
+    out = gh_out(gh, ["api", "--paginate", f"repos/{L.ORG}/{repo}/issues/{n}/comments?per_page=100",
+                      "--jq", ".[] | {body, created_at}"], "gh api comments failed")
+    return _json_lines(out)
 
 def head_commit_at(repo, pr, gh):
     """Committer time of the PR's head commit (one REST call, only for a PR that already has a stale FAIL)."""
@@ -635,10 +634,9 @@ def bot_enhancement_count(repos, gh, states=None):
     idx = state_index(states)   # the (repo, int(issue)) index built once from states
     total, titles = 0, set()
     for repo in repos:
-        r = gh(["api", "--paginate", f"repos/{L.ORG}/{repo}/issues?state=open&labels={','.join(ENH_LABELS)}&assignee={L.BOT}&per_page=100",
-                "--jq", ".[] | select(.pull_request == null) | {number,title}"])
-        if r.returncode != 0: raise RuntimeError(r.stdout or "open enhancement issue lookup failed")
-        for it in _json_lines(r.stdout):
+        out = gh_out(gh, ["api", "--paginate", f"repos/{L.ORG}/{repo}/issues?state=open&labels={','.join(ENH_LABELS)}&assignee={L.BOT}&per_page=100",
+                        "--jq", ".[] | select(.pull_request == null) | {number,title}"], "open enhancement issue lookup failed")
+        for it in _json_lines(out):
             t = str(it.get("title") or "").strip()
             if t: titles.add(t.lower())
             if alive_progressing(state_for(states, L.Item(repo, it.get("number")), index=idx)):
