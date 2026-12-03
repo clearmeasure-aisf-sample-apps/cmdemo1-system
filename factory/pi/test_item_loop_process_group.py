@@ -583,6 +583,32 @@ class VerifyEvidenceRunCmd(PidfileKill, unittest.TestCase):   # cmdemo1-system#8
             self.assertEqual((saved["verify_runs"], saved["verify_s"]), (6, 13.5), "and saved, as before")
             self.assertEqual(logs, ["verify x: exit 7 in 2s"], "the verify log line is unchanged")
 
+    # (1b) the thin defaulting wrapper: Driver.verify and Driver.evidence_results hand the runner ONLY cmd, cwd
+    #      and timeout -- never text=/stdout=/stderr=/shell= -- and run_cmd's own defaults give the same
+    #      single-captured-text-stream / str-only-shell semantics the driver always got.
+    def test_verify_and_evidence_pass_only_cmd_cwd_and_timeout_to_the_runner(self):
+        with fake_home() as h:
+            d = self.driver(h)
+            run = self.run_recorder([(7, "red\n"), (0, "green\n")])
+            with patch_run(run):
+                rc_v, out_v = d.verify("x")
+                d.evidence_results()
+            self.assertEqual((rc_v, out_v), (7, "red\n"), "verify still gets the runner's (rc, stdout) pair")
+            self.assertEqual(len(run.calls), 2, "one verify and one evidence run, each one command run")
+            for cmd, k in run.calls:
+                self.assertEqual(set(k), {"cwd", "timeout"},
+                                 f"{cmd}: run_cmd must be handed ONLY cmd, cwd and timeout, got kwargs {sorted(k)}")
+                for key in ("text", "stdout", "stderr", "shell"):
+                    self.assertNotIn(key, k, f"{cmd}: the thin wrapper must not pass {key}= explicitly")
+                # run_cmd's defaults must give the stream/shell semantics the driver always relied on:
+                self.assertIs(k.get("text", True), True, str(cmd))
+                self.assertIs(k.get("stdout", subprocess.PIPE), subprocess.PIPE, str(cmd))
+                self.assertIs(k.get("stderr", subprocess.STDOUT), subprocess.STDOUT, str(cmd))
+                self.assertIs(k.get("shell", isinstance(cmd, str)), isinstance(cmd, str), str(cmd))
+            self.assertEqual([k.get("timeout") for _, k in run.calls], [None, 3600],
+                             "verify passes no timeout by default; an evidence run keeps its hour")
+            self.assertEqual([k.get("cwd") for _, k in run.calls], [d.s["wt"], d.s["wt"]], "the worktree cwd is still honoured")
+
     # (2) st_review's per-criterion evidence run -> the runner, with its hour and its evidence list untouched
     def test_st_review_hands_the_runner_the_evidence_command_cwd_and_its_hour_timeout(self):
         out = "Test run for A\nPassed!  - failed: 0, passed: 12\n"
