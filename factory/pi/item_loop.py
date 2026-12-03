@@ -1293,13 +1293,23 @@ class ItemGithub:
         p = self.log_file(f"pr-body-{name}.md", body)
         self.gh("pr", "edit", str(self.s["pr"]), "-R", self.full, "--body-file", p, write=True, timeout=TIMEOUTS["api"])
 
+    def gh_graphql(self, query, **params):
+        """The gh GraphQL api call for `query` with `params` (the `gh_graphql` accessor): builds
+        `gh api graphql -f query=... -f k=v ...` (a `-F` for a numeric param, `-f` for a string one) and
+        runs it with check=False and the api timeout, so a caller builds the query text itself and passes
+        the variables as keyword arguments."""
+        a = ["api", "graphql", "-f", f"query={query}"]
+        for k, v in params.items():
+            a += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
+        return self.gh(*a, check=False, timeout=TIMEOUTS["api"])
+
     def lookup_board_item(self):
         """Return the board item id, looking it up if necessary. Logs and returns None on failure."""
         if self.s.get("item_id"):
             return self.s["item_id"]
         q = ('query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){'
              'projectItems(first:10){nodes{id project{id}}}}}}')
-        r = self.gh("api", "graphql", "-f", f"query={q}", "-f", f"o={ORG}", "-f", f"r={self.repo}", "-F", f"n={self.issue}", check=False, timeout=TIMEOUTS["api"])
+        r = self.gh_graphql(q, o=ORG, r=self.repo, n=self.issue)
         nodes = gh_graphql_project_nodes(r.stdout)
         if nodes is None:
             self.log('board lookup failed; skipping move')
