@@ -14,15 +14,19 @@ from test_item_loop import fake_modules   # the shared save/swap/restore helper,
 
 T0 = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
 
-def fake_clock(t0=T0):
-    """A frozen clock for gapper tests: returns (now, sleep) where now is a single-element list and
-    sleep appends to a private sleeps list and advances now[0]."""
+def _gap_fixture(t0=T0):
+    """Shared gapper-gap fixture: a frozen now=[t0] clock, a sleep that records into sleeps and advances now[0],
+    and record/wait bound to W._gapper. Returns (sleeps, now, record, wait)."""
     now = [t0]
     sleeps = []
     def sleep(s):
         sleeps.append(s)
         now[0] = now[0] + dt.timedelta(seconds=s)
-    return now, sleep, sleeps
+    def record(key, clock=lambda: now[0]):
+        W._gapper.record(key, clock)
+    def wait(key, last=None, clock=lambda: now[0]):
+        W._gapper.wait_for_gap(key, last, clock, sleep)
+    return sleeps, now, record, wait
 
 class Guards(unittest.TestCase):
     """The shared hard-rule guards every watchdog check must obey."""
@@ -89,20 +93,20 @@ class Comments(unittest.TestCase):
 
     def test_actions_are_spaced_at_least_61_s(self):
         """The gapper spaces two comments: it remembers what it posted, so it never needs the item's state."""
-        now, sleep, sleeps = fake_clock()
+        sleeps, now, record, wait = _gap_fixture()
         key = ("cmdemo1-workorders", 7)
-        W._gapper.record(key, lambda: now[0])                  # action A commented at T0
+        record(key)                                            # action A commented at T0
         now[0] = T0 + dt.timedelta(seconds=10)                 # the check acts again ten seconds later
-        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        wait(key)
         self.assertEqual(sleeps, [51.0])                       # sleeps so action B lands 61 s after action A
         self.assertGreaterEqual((now[0] - T0).total_seconds(), W.COMMENT_GAP_S)
 
     def test_two_watchdog_actions_are_spaced_without_any_state(self):
         """The watchdog spaces its own comments: it remembers what it posted, so it never needs the item's state."""
-        now, sleep, sleeps = fake_clock()
+        sleeps, now, record, wait = _gap_fixture()
         key = ("cmdemo1-workorders", 7)
-        W._gapper.record(key, lambda: now[0])                  # action A commented at T0
-        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        record(key)                                            # action A commented at T0
+        wait(key)
         self.assertEqual(sleeps, [W.COMMENT_GAP_S])            # the second action waited the whole gap on its own
         self.assertGreaterEqual((now[0] - T0).total_seconds(), W.COMMENT_GAP_S)
 
@@ -177,24 +181,23 @@ class StateForIndex(unittest.TestCase):
 
 class CommentGapper(unittest.TestCase):
     """The gapper's own API: wait_for_gap and record, with clock and sleep passed as call arguments.
-    The clock is a frozen now=[T0] list; sleep appends to a sleeps list and advances now[0] —
-    no W.time patching."""
+    The clock and sleep come from _gap_fixture (record and wait bound to W._gapper) — no W.time patching."""
     def setUp(self):
         W._gapper.clear()
 
     def test_first_call_with_no_stamps_sleeps_nothing(self):
-        now, sleep, sleeps = fake_clock()
+        sleeps, now, record, wait = _gap_fixture()
         key = ("cmdemo1-workorders", 7)
-        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        wait(key)
         self.assertEqual(sleeps, [])
         self.assertEqual(now[0], T0)
 
     def test_second_call_on_same_key_sleeps_exactly_61_minus_elapsed(self):
-        now, sleep, sleeps = fake_clock()
+        sleeps, now, record, wait = _gap_fixture()
         key = ("cmdemo1-workorders", 7)
-        W._gapper.record(key, lambda: now[0])   # records T0
+        record(key)   # records T0
         now[0] = T0 + dt.timedelta(seconds=10)   # 10 s have elapsed since the first comment
-        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        wait(key)
         self.assertEqual(sleeps, [W.COMMENT_GAP_S - 10.0])
         self.assertAlmostEqual(sleeps[0], 51.0)
         self.assertGreaterEqual((now[0] - T0).total_seconds(), W.COMMENT_GAP_S)
@@ -203,19 +206,19 @@ class CommentGapper(unittest.TestCase):
         """When the driver's last_comment_at is newer than the gapper's own stamp, the wait starts from
         the driver stamp, not the gapper's."""
         # clock is at T0+20 s; the gapper recorded T0; the driver stamped T0+15 s (newer than the gapper)
-        now, sleep, sleeps = fake_clock(T0 + dt.timedelta(seconds=20))
+        sleeps, now, record, wait = _gap_fixture(t0=T0 + dt.timedelta(seconds=20))
         key = ("cmdemo1-workorders", 7)
-        W._gapper.record(key, lambda: T0)   # gapper's stamp: T0
+        record(key, lambda: T0)   # gapper's stamp: T0
         driver_stamp = (T0 + dt.timedelta(seconds=15)).isoformat()   # driver stamp: T0+15 s (newer)
-        W._gapper.wait_for_gap(key, driver_stamp, lambda: now[0], sleep)
+        wait(key, driver_stamp)
         # last = max(T0, T0+15 s) = T0+15 s; elapsed = 20 - 15 = 5 s; wait = 61 - 5 = 56 s
         self.assertEqual(sleeps, [56.0])
 
     def test_no_sleep_when_gap_already_satisfied(self):
-        now, sleep, sleeps = fake_clock(T0 + dt.timedelta(seconds=61))   # clock is exactly 61 s after the gapper's stamp
+        sleeps, now, record, wait = _gap_fixture(t0=T0 + dt.timedelta(seconds=61))   # clock is exactly 61 s after the gapper's stamp
         key = ("cmdemo1-workorders", 7)
-        W._gapper.record(key, lambda: T0)   # gapper's stamp: T0
-        W._gapper.wait_for_gap(key, None, lambda: now[0], sleep)
+        record(key, lambda: T0)   # gapper's stamp: T0
+        wait(key)
         self.assertEqual(sleeps, [])   # wait = 61 - 61 = 0, not > 0, so no sleep
         self.assertEqual(now[0], T0 + dt.timedelta(seconds=61))
 
