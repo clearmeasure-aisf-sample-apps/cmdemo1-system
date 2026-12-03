@@ -973,6 +973,36 @@ class OwnPrGuardsDecomposition(unittest.TestCase):
                     f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")
         self.assertEqual(body, expected)
 
+class OwnPrRedBodyDecomposition(unittest.TestCase):
+    """Pins the new W.red_body formatter: red_body(head_ref_oid, names) must be byte-identical to the
+    inline body _own_pr_red builds today -- the RED_MARK for the head SHA, the failing required check
+    names (", "-joined, or `(none listed)` when no red required check is listed) and the resume hand-off
+    line. These tests may fail until the formatter exists (it will be added next)."""
+
+    def test_red_body_formatter_matches_inline_body(self):
+        head_ref_oid = "abc123def456"
+        names = ["Build result", "secret-scan"]
+        body = W.red_body(head_ref_oid, names)
+        self.assertTrue(body.startswith(W.RED_MARK % head_ref_oid))
+        self.assertIn("Failing required checks: " + ", ".join(names), body)
+        self.assertIn("The driver should resume this item at its CI stage (item-loop start --resume) or a human should take the fix over.", body)
+        # byte-identical to what _own_pr_red builds inline
+        expected = (W.RED_MARK % head_ref_oid + '\n'
+                    + 'Failing required checks: ' + (', '.join(names) if names else '(none listed)') + '\n'
+                    + 'The driver should resume this item at its CI stage (item-loop start --resume) or a human should take the fix over.')
+        self.assertEqual(body, expected)
+
+    def test_red_body_empty_names_lists_none(self):
+        head_ref_oid = "a" * 40
+        body = W.red_body(head_ref_oid, [])
+        self.assertTrue(body.startswith(W.RED_MARK % head_ref_oid))
+        self.assertIn("Failing required checks: (none listed)", body)
+        # byte-identical to what _own_pr_red builds inline for the empty-names case
+        expected = (W.RED_MARK % head_ref_oid + '\n'
+                    + 'Failing required checks: (none listed)\n'
+                    + 'The driver should resume this item at its CI stage (item-loop start --resume) or a human should take the fix over.')
+        self.assertEqual(body, expected)
+
 class OwnPrGuardSpec(unittest.TestCase):
     """Pins the new shared guard specification helper W._own_pr_guard_spec: for one open PR it evaluates
     check 3's gh-free guards (bot author, mergeable, the PR and its closing issue not excluded, and no live
