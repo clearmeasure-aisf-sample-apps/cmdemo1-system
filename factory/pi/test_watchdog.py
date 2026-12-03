@@ -929,6 +929,53 @@ class OwnPrGuardsDecomposition(unittest.TestCase):
                     f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")
         self.assertEqual(body, expected)
 
+class OwnPrGuardSpec(unittest.TestCase):
+    """Pins the new shared guard specification helper W._own_pr_guard_spec: for one open PR it evaluates
+    check 3's gh-free guards (bot author, mergeable, the PR and its closing issue not excluded, and no live
+    driver on the closing issue -- the same guard order as _own_pr_guards) and returns a guard-spec object
+    carrying .issue (the same-repo closing issue number, or None when the PR closes no same-repo issue) plus
+    .guards_passed (True exactly when every guard passed). Unlike _own_pr_guards' bare None, the flag lets the
+    caller tell a failed guard apart from a guard-passed PR that closes no same-repo issue. These tests may
+    fail until the code task lands."""
+
+    REPO = "cmdemo1-workorders"
+    PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
+          "mergeable": "MERGEABLE", "closingIssuesReferences": [{"number": 99}]}
+    LIVE_STATES = [("run", {"repo": REPO, "issue": 99, "pid": os.getpid(), "stage": "implement",
+                             "progress_at": L.now().isoformat()})]
+
+    def test_human_authored_pr_fails_the_author_guard(self):
+        spec = W._own_pr_guard_spec(self.REPO, dict(self.PR, author={"login": "some-human"}), [])
+        self.assertFalse(spec.guards_passed)
+        self.assertIsNone(spec.issue)
+
+    def test_excluded_pr_number_or_excluded_closing_issue_fails(self):
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item(self.REPO, self.PR["number"])}):
+            spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
+        self.assertFalse(spec.guards_passed)   # an excluded PR number
+        self.assertIsNone(spec.issue)
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item(self.REPO, 99)}):
+            spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
+        self.assertFalse(spec.guards_passed)   # an excluded closing issue
+        self.assertIsNone(spec.issue)
+
+    def test_closing_issue_with_a_live_driver_fails(self):
+        spec = W._own_pr_guard_spec(self.REPO, self.PR, self.LIVE_STATES)
+        self.assertFalse(spec.guards_passed)
+        self.assertIsNone(spec.issue)
+
+    def test_bot_pr_closing_a_same_repo_issue_passes_and_returns_the_issue(self):
+        spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
+        self.assertTrue(spec.guards_passed)
+        self.assertEqual(spec.issue, 99)
+
+    def test_bot_pr_closing_no_same_repo_issue_passes_with_issue_none(self):
+        pr_no_issue = dict(self.PR, closingIssuesReferences=[])
+        spec = W._own_pr_guard_spec(self.REPO, pr_no_issue, [])
+        self.assertTrue(spec.guards_passed)
+        self.assertIsNone(spec.issue)
+
+
 class PiReviewDefault(unittest.TestCase):
     """Check 3's default review runner: one run-task on the given (non-author) GPU with the diff in the prompt;
     the record's result and the findings file become the ReviewVerdict pair."""
