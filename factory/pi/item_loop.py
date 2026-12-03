@@ -1164,6 +1164,11 @@ def parse_json_list(stdout):
     try: return json.loads(stdout or "[]")
     except ValueError: return []
 
+def gh_graphql_project_nodes(stdout):
+    """The projectItems nodes list from a gh GraphQL issue reply (data.repository.issue.projectItems.nodes), or None when the text is not valid JSON or the reply lacks that shape."""
+    try: return json.loads(stdout or "")['data']['repository']['issue']['projectItems']['nodes']
+    except (ValueError, KeyError, TypeError): return None
+
 from stages import Stages, UnknownStage, STAGES, TERMINAL_STAGES, stage_handler
 
 def fix_text(value):
@@ -1295,17 +1300,16 @@ class ItemGithub:
         q = ('query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){'
              'projectItems(first:10){nodes{id project{id}}}}}}')
         r = self.gh("api", "graphql", "-f", f"query={q}", "-f", f"o={ORG}", "-f", f"r={self.repo}", "-F", f"n={self.issue}", check=False, timeout=TIMEOUTS["api"])
-        try:
-            nodes = json.loads(r.stdout)["data"]["repository"]["issue"]["projectItems"]["nodes"]
-            item_id = next(n["id"] for n in nodes if n["project"]["id"] == PROJECT)
-            self.save(item_id=item_id)
-            return item_id
-        except (json.JSONDecodeError, KeyError, TypeError):
-            self.log("board lookup failed; skipping move")
+        nodes = gh_graphql_project_nodes(r.stdout)
+        if nodes is None:
+            self.log('board lookup failed; skipping move')
             return None
-        except StopIteration:
-            self.log("board item not found; skipping move")
+        item_id = next((n['id'] for n in nodes if (n.get('project') or {}).get('id') == PROJECT), None)
+        if item_id is None:
+            self.log('board item not found; skipping move')
             return None
+        self.save(item_id=item_id)
+        return item_id
 
     def move_board_item(self, item_id, col):
         """Move the board item to col. Raises on failure."""
