@@ -920,20 +920,14 @@ def _own_pr_guard_spec(repo, pr, states):
     """Check 3's gh-free guards as a GuardSpec: the shared own-PR guard spec (own_pr_guard_spec -- bot author,
     not excluded, no live driver) plus the check-3-only mergeable guard (the PR must be mergeable). Carries
     .issue (the same-repo closing issue number, or None when the PR closes no same-repo issue) plus
-    .guards_passed (True exactly when every guard passed). Unlike _own_pr_guards' bare None, the flag lets the
-    caller tell a failed guard apart from a guard-passed PR that closes no same-repo issue."""
+    .guards_passed (True exactly when every guard passed), which lets the caller tell a failed guard apart
+    from a guard-passed PR that closes no same-repo issue."""
     spec = own_pr_guard_spec(repo, pr, states)
     if not spec.ok or pr.get("mergeable") != "MERGEABLE": return GuardSpec(None, False)
     return GuardSpec(spec.issue, True)
 
-def _own_pr_guards(repo, pr, states):
-    """Check 3's gh-free guards for one open PR: the guard specification's issue, or None when a guard failed
-    (the caller skips the PR: it is not an own bot PR, not mergeable, excluded, or owned by a live driver).
-    Note it is also None for a guard-passed PR that closes no same-repo issue (see _own_pr_guard_spec's flag)."""
-    return _own_pr_guard_spec(repo, pr, states).issue
-
 def checks_green(repo, pr, gh):
-    """Check 3's green guard, the one gh call _own_pr_guards leaves out: the PR's required checks must be green
+    """Check 3's green guard, the one gh call _own_pr_guard_spec leaves out: the PR's required checks must be green
     (item_loop's MergeGate)."""
     cs = gh_json(gh, ["pr", "checks", str(pr["number"]), "-R", f"{L.ORG}/{repo}", "--json", "name,bucket"], "gh pr checks failed")
     return L.MergeGate(cs, L.REQUIRED.get(repo)).green()
