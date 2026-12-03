@@ -876,9 +876,9 @@ class OwnPrGuardsDecomposition(unittest.TestCase):
         self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, self.LIVE_STATES))
         # all guards pass: returns the same-repo closing issue number
         self.assertEqual(W._own_pr_guards(self.REPO, self.PR, []), 99)
-        # all guards pass, but the PR closes no same-repo issue: returns None
+        # all guards pass, but the PR closes no same-repo issue: returns the NO_ISSUE sentinel (not None)
         pr_no_issue = dict(self.PR, closingIssuesReferences=[])
-        self.assertIsNone(W._own_pr_guards(self.REPO, pr_no_issue, []))
+        self.assertIs(W._own_pr_guards(self.REPO, pr_no_issue, []), W.NO_ISSUE)
 
     def test_checks_green_makes_one_gh_json_call_and_returns_mergegate_green(self):
         calls = []
@@ -1707,6 +1707,131 @@ class IterOpenPrs(unittest.TestCase):
         self.assertEqual(out, [(self.R1, prs[0]), (self.R1, prs[1])])
         self.assertEqual(failed, [bad])    # only the failing repo is recorded
         self.assertEqual(logs, [f"{self.TAG}: PR list for {bad} failed: {W.scrub('gh: pr list failed')}"])
+
+
+class PrCheckResult(unittest.TestCase):
+    """Pins the shared PrCheckResult value object (cmdemo1-system#1197): an ordered kind->labels dict plus a
+    failed list, with add(kind, label), add_failed(repo) and a summary() that renders the exact result string
+    each PR-list check builds -- one '<kind>: <joined labels>' part per present kind (in declared order,
+    '; '-joined), 'ok' when no part is present, plus the '; list failed: <joined repos>' suffix when failed.
+    The three checks' result strings (fix_handoff 'stalled:', own_green 'acted:'/'waiting:', own_pr_red
+    'flagged:') are byte-identical through this object."""
+
+    def test_empty_is_ok(self):
+        self.assertEqual(W.PrCheckResult(kinds=("stalled",)).summary(), "ok")
+        self.assertEqual(W.PrCheckResult().summary(), "ok")   # no kinds, no labels, no failed
+
+    def test_single_kind_joins_labels_with_comma(self):
+        r = W.PrCheckResult(kinds=("stalled",))
+        r.add("stalled", "cmdemo1-dashboard#1309")
+        r.add("stalled", "cmdemo1-system#652")
+        self.assertEqual(r.summary(), "stalled: cmdemo1-dashboard#1309, cmdemo1-system#652")
+
+    def test_list_failed_suffix_is_appended(self):
+        r = W.PrCheckResult(kinds=("stalled",))
+        self.assertEqual(r.summary(), "ok")
+        r.add_failed("cmdemo1-dashboard")
+        self.assertEqual(r.summary(), "ok; list failed: cmdemo1-dashboard")
+        r.add("stalled", "cmdemo1-dashboard#1309")
+        self.assertEqual(r.summary(), "stalled: cmdemo1-dashboard#1309; list failed: cmdemo1-dashboard")
+
+    def test_multiple_failed_repos_join_in_order(self):
+        r = W.PrCheckResult(kinds=("flagged",))
+        r.add_failed("cmdemo1-workorders"); r.add_failed("cmdemo1-system")
+        r.add("flagged", "cmdemo1-workorders PR #100")
+        self.assertEqual(r.summary(), "flagged: cmdemo1-workorders PR #100; list failed: cmdemo1-workorders, cmdemo1-system")
+
+    def test_multi_kind_parts_are_in_declared_order_not_insertion_order(self):
+        # the own_green_prs_check case: 'acted' before 'waiting' regardless of which label is added first
+        r = W.PrCheckResult(kinds=("acted", "waiting"))
+        r.add("waiting", "cmdemo1-workorders PR #200")   # waiting added first
+        r.add("acted", "cmdemo1-workorders PR #100 (merged)")
+        self.assertEqual(r.summary(), "acted: cmdemo1-workorders PR #100 (merged); waiting: cmdemo1-workorders PR #200")
+        # only waiting present (no acted): no 'acted:' part
+        r2 = W.PrCheckResult(kinds=("acted", "waiting"))
+        r2.add("waiting", "cmdemo1-workorders PR #200")
+        self.assertEqual(r2.summary(), "waiting: cmdemo1-workorders PR #200")
+
+
+class OwnPrGuardSentinel(unittest.TestCase):
+    """Pins the NO_ISSUE sentinel that _own_pr_guards returns when every guard passes but the PR closes no
+    same-repo issue (it keeps returning None when a guard fails and the issue number when every guard passes
+    with an issue), and that _own_pr branches on the sentinel instead of re-deriving the four guard predicates.
+    (cmdemo1-system#1197.)"""
+
+    REPO = "cmdemo1-workorders"
+    PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
+          "mergeable": "MERGEABLE", "closingIssuesReferences": [{"number": 99}]}
+    LIVE_STATES = [("run", {"repo": REPO, "issue": 99, "pid": os.getpid(), "stage": "implement",
+                             "progress_at": L.now().isoformat()})]
+
+    def test_no_issue_is_a_distinct_sentinel_not_none(self):
+        self.assertIsNot(W.NO_ISSUE, None)
+
+    def test_guard_failure_returns_none_not_the_sentinel(self):
+        # human-authored PR
+        self.assertIsNone(W._own_pr_guards(self.REPO, dict(self.PR, author={"login": "some-human"}), []))
+        # CONFLICTING mergeable PR
+        self.assertIsNone(W._own_pr_guards(self.REPO, dict(self.PR, mergeable="CONFLICTING"), []))
+        # excluded PR number
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 100)}):
+            self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, []))
+        # excluded closing issue
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 99)}):
+            self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, []))
+        # closing issue with a live driver
+        self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, self.LIVE_STATES))
+
+    def test_all_guards_pass_with_issue_returns_the_issue_number(self):
+        self.assertEqual(W._own_pr_guards(self.REPO, self.PR, []), 99)
+
+    def test_all_guards_pass_no_same_repo_issue_returns_the_sentinel(self):
+        pr_no_issue = dict(self.PR, closingIssuesReferences=[])
+        self.assertIs(W._own_pr_guards(self.REPO, pr_no_issue, []), W.NO_ISSUE)
+
+    def test_own_pr_skips_a_guard_failed_pr_and_proceeds_on_a_no_issue_bot_pr(self):
+        # a guard-failed PR (human author) is skipped: _own_pr returns None without reaching checks_green
+        with mock.patch.object(W, "checks_green", lambda *a, **k: (_ for _ in ()).throw(AssertionError("checks_green must not run on a guard-failed PR"))):
+            self.assertIsNone(W._own_pr(self.REPO, dict(self.PR, author={"login": "some-human"}), W.WatchdogContext(), set(), set(), lambda *a: None))
+        # a no-issue bot PR passes the guards (NO_ISSUE) and proceeds to checks_green (issue is None downstream)
+        seen = {}
+        def fake_checks_green(repo, pr, gh):
+            seen["issue"] = None   # the no-issue case: checks_green is reached (the guard passed)
+            return False          # red checks: _own_pr returns None after checks_green
+        with mock.patch.object(W, "checks_green", fake_checks_green):
+            W._own_pr(self.REPO, dict(self.PR, closingIssuesReferences=[]), W.WatchdogContext(), set(), set(), lambda *a: None)
+        self.assertIn("issue", seen)   # checks_green ran: the PR was not skipped as a guard failure
+
+
+class StalledBody(unittest.TestCase):
+    """Pins the stalled_body(repo, issue, pr_number, fail_at, now) formatter (cmdemo1-system#1197): it returns
+    the exact STALL_MARK comment body fix_handoff_check used to build inline -- the FAIL age in whole minutes
+    (now - fail_at) and fail_at's '%Y-%m-%d %H:%M UTC' stamp -- byte-identical to the old inline f-string."""
+
+    FAIL_AT = T0 + dt.timedelta(hours=1)   # 2026-01-01 01:00 UTC
+    NOW = T0 + dt.timedelta(hours=1, minutes=35)   # 35 min after the FAIL
+
+    def test_is_byte_identical_to_the_old_inline_body(self):
+        fail_at, now = self.FAIL_AT, self.NOW
+        mins = int((now - fail_at).total_seconds() // 60)
+        expected = (f"{W.STALL_MARK}\nFix-up hand-off stalled: the review FAILed {mins} min ago "
+                    f"({fail_at.strftime('%Y-%m-%d %H:%M UTC')}) and no fix commit reached PR #1311 since, with no "
+                    "driver activity and no live driver. The factory bot should resume the driver or take the fix over; "
+                    "nothing merges until a review passes.")
+        self.assertEqual(W.stalled_body("cmdemo1-dashboard", 1309, 1311, fail_at, now), expected)
+
+    def test_mins_is_whole_minutes_of_the_now_minus_fail_at_gap(self):
+        # 35 whole minutes
+        self.assertEqual(W.stalled_body("r", 1, 2, self.FAIL_AT, self.NOW).split("\n")[1],
+                         "Fix-up hand-off stalled: the review FAILed 35 min ago (2026-01-01 01:00 UTC) and no fix commit reached PR #2 since, with no driver activity and no live driver. The factory bot should resume the driver or take the fix over; nothing merges until a review passes.")
+        # a sub-minute gap is 0 whole minutes
+        now = self.FAIL_AT + dt.timedelta(seconds=59)
+        self.assertIn("the review FAILed 0 min ago", W.stalled_body("r", 1, 2, self.FAIL_AT, now))
+
+    def test_starts_with_stall_mark_and_names_the_pr(self):
+        body = W.stalled_body("cmdemo1-dashboard", 1309, 1311, self.FAIL_AT, self.NOW)
+        self.assertTrue(body.startswith(W.STALL_MARK))
+        self.assertIn("PR #1311", body)
 
 
 class WatchdogContext(unittest.TestCase):

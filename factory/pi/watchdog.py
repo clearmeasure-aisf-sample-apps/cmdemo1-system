@@ -207,6 +207,25 @@ class WatchdogContext:
     gapper: object = None
     states: object = None
 
+class PrCheckResult:
+    """The shared result-string assembly for the three per-repo PR-list checks (cmdemo1-system#1197): an ordered
+    kind->labels dict plus the failed-repo list, with add(kind, label), add_failed(repo) and a summary() that
+    renders the exact string each check builds -- one '<kind>: <joined labels>' part per present kind (kinds in
+    their declared order, '; '-joined), 'ok' when no part is present, plus the '; list failed: <joined repos>'
+    suffix when a repo's list failed. The checks declare their kinds in order ('stalled' / ('acted','waiting') /
+    'flagged') so the part order is fixed regardless of PR order. `failed` is the list iter_open_prs appends to."""
+    def __init__(self, kinds=()):
+        self._kinds = {k: [] for k in kinds}   # ordered by the declared kind order
+        self.failed = []
+    def add(self, kind, label):
+        self._kinds.setdefault(kind, []).append(label)
+    def add_failed(self, repo):
+        self.failed.append(repo)
+    def summary(self):
+        parts = ["%s: %s" % (k, ", ".join(v)) for k, v in self._kinds.items() if v]
+        out = "ok" if not parts else "; ".join(parts)
+        return out + ("; list failed: " + ", ".join(self.failed) if self.failed else "")
+
 def post_comment(item, body, states, ctx=None, index=None):
     """Comment only when a check took an action: the body must be non-empty, the item must not be excluded
     and its driver must not be alive and progressing; a comment lands at least COMMENT_GAP_S after the
@@ -402,26 +421,21 @@ def fix_handoff_check(repos=REPOS, ctx=None, health=None):
     states = states if states is not None else L.all_states()
     idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     ctx = WatchdogContext(gh=gh, clock=clock, log=log, states=states)
-    flagged = []; failed = []
-    for repo, pr in iter_open_prs(repos, gh, log, "watchdog fix-handoff", PR_LIST_FIELDS, failed):
+    result = PrCheckResult(kinds=("stalled",))
+    for repo, pr in iter_open_prs(repos, gh, log, "watchdog fix-handoff", PR_LIST_FIELDS, result.failed):
         try:
             hit = _stalled_pr(repo, pr, ctx)
         except Exception as e:   # one bad response never hides the other PRs
             log("watchdog fix-handoff: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
         if not hit: continue
         issue, fail_at = hit
-        mins = int((clock() - fail_at).total_seconds() // 60)
-        body = (f"{STALL_MARK}\nFix-up hand-off stalled: the review FAILed {mins} min ago "
-                f"({fail_at.strftime('%Y-%m-%d %H:%M UTC')}) and no fix commit reached PR #{pr['number']} since, with no "
-                "driver activity and no live driver. The factory bot should resume the driver or take the fix over; "
-                "nothing merges until a review passes.")
+        body = stalled_body(repo, issue, pr["number"], fail_at, clock())
         if post_comment(L.Item(repo, issue), body, states, ctx=ctx, index=idx):
             # the PR post rides on the issue post's guards (the item's state is keyed by issue, not PR number)
             post_comment(L.Item(repo, pr["number"]), body, states, ctx=ctx, index=idx)
             log("watchdog fix-handoff: flagged %s#%s (PR #%s)" % (repo, issue, pr["number"]))
-            flagged.append(f"{repo}#{issue}")
-    out = "ok" if not flagged else "stalled: " + ", ".join(flagged)
-    return out + ("; list failed: " + ", ".join(failed) if failed else "")
+            result.add("stalled", f"{repo}#{issue}")
+    return result.summary()
 
 # ---------------------------------------------------------------- check 4: red default branch -> fix-forward issue + intake flag
 GREEN_CONCLUSIONS = ("success", "skipped", "neutral")   # item_loop.st_main's green set
@@ -725,6 +739,17 @@ def pass_body(label, pr_number, head_ref_oid):
     return (f"Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the {label}). Squash-merged PR "
             f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")   # the diff copy in the review prompt (any GPU may take it: size for the smallest)
 
+def stalled_body(repo, issue, pr_number, fail_at, now):
+    """The STALL_MARK comment body check 2 (fix_handoff_check) posts on the issue and the PR when a driver PR's
+    fix-up hand-off stalled: the review FAILed `mins` (now - fail_at, whole minutes) ago at fail_at's UTC stamp
+    and no fix commit reached PR #pr_number since, with no driver activity and no live driver. Byte-identical to
+    what fix_handoff_check built inline; the posted body is scrubbed by post_comment."""
+    mins = int((now - fail_at).total_seconds() // 60)
+    return (f"{STALL_MARK}\nFix-up hand-off stalled: the review FAILed {mins} min ago "
+            f"({fail_at.strftime('%Y-%m-%d %H:%M UTC')}) and no fix commit reached PR #{pr_number} since, with no "
+            "driver activity and no live driver. The factory bot should resume the driver or take the fix over; "
+            "nothing merges until a review passes.")
+
 def green_pr_hold(comments, head_at):
     """Check 3's pure rule: the hold on a green, mergeable, unmerged bot PR. `comments` is the PR's journal
     (the PR's own comments plus the closing issue's, [{"body", "created_at"}], any order); `head_at` the newest
@@ -842,19 +867,22 @@ def comment_issue_and_pr(repo, issue, pr_number, body, ctx=None, index=None):
         return True
     return post_comment(L.Item(repo, pr_number), body, states, ctx=ctx, index=index) is not None
 
+NO_ISSUE = object()   # the sentinel _own_pr_guards returns when every guard passes but the PR closes no same-repo issue
+
 def _own_pr_guards(repo, pr, states):
     """Check 3's gh-free guards for one open PR, in order: the author must be the bot, the PR must be mergeable,
     the PR and its closing issue must not be excluded, and the closing issue must not have a live driver (a live
-    driver owns the PR -- check 2's rule). Returns the same-repo closing issue number (or None when the PR closes
-    no same-repo issue) when every guard passes, else None (the caller skips the PR: it is not an own bot PR, not
-    mergeable, excluded, or owned by a live driver)."""
+    driver owns the PR -- check 2's rule). Returns the same-repo closing issue number when every guard passes and
+    the PR closes a same-repo issue; the NO_ISSUE sentinel when every guard passes but the PR closes no same-repo
+    issue; and None when a guard fails (the caller skips the PR: it is not an own bot PR, not mergeable, excluded,
+    or owned by a live driver)."""
     if (pr.get("author") or {}).get("login") != L.BOT: return None
     if pr.get("mergeable") != "MERGEABLE": return None
     issues = _same_repo_issues(repo, pr)
     issue = issues[0] if issues else None
     if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))): return None
     if issue is not None and driver_alive(states, L.Item(repo, issue)): return None   # a live driver owns the PR (check 2's rule); any live pid wins
-    return issue
+    return issue if issue is not None else NO_ISSUE
 
 def checks_green(repo, pr, gh):
     """Check 3's green guard, the one gh call _own_pr_guards leaves out: the PR's required checks must be green
@@ -937,13 +965,8 @@ def _own_pr(repo, pr, ctx, up, busy, review, index=None):
     states, gh = ctx.states, ctx.gh
     states = states if states is not None else L.all_states()
     issue = _own_pr_guards(repo, pr, states)
-    if issue is None and ((pr.get("author") or {}).get("login") != L.BOT
-                          or pr.get("mergeable") != "MERGEABLE"
-                          or excluded(L.Item(repo, pr["number"]))
-                          or _same_repo_issues(repo, pr)):
-        # _own_pr_guards also returns None when every guard passed but the PR closes no same-repo issue (that
-        # case has none of these true and continues); every other None is a failed guard and the PR is skipped
-        return None
+    if issue is None: return None   # a guard failed (not an own bot PR, not mergeable, excluded, or owned by a live driver)
+    if issue is NO_ISSUE: issue = None   # every guard passed but the PR closes no same-repo issue: continue with issue=None
     if not checks_green(repo, pr, gh): return None
     hold = _own_pr_hold(repo, pr, issue, gh)
     if hold is not None:
@@ -967,17 +990,15 @@ def own_green_prs_check(repos=REPOS, ctx=None, health=None, review=None):
     idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     busy = L.busy_gpus(states, alive=L.pid_alive)
     ctx = WatchdogContext(gh=gh, clock=clock, log=log, states=states)
-    acted, waited, failed = [], [], []
-    for repo, pr in iter_open_prs(repos, gh, log, "watchdog own-prs", OWN_PR_LIST_FIELDS, failed):
+    result = PrCheckResult(kinds=("acted", "waiting"))
+    for repo, pr in iter_open_prs(repos, gh, log, "watchdog own-prs", OWN_PR_LIST_FIELDS, result.failed):
         try:
             a = _own_pr(repo, pr, ctx, up, busy, review, index=idx)
         except Exception as e:
             log("watchdog own-prs: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
-        if a in ("merged", "review-fail"): acted.append(f"{repo} PR #{pr['number']} ({a})")
-        elif a == "wait": waited.append(f"{repo} PR #{pr['number']}")
-    parts = (["acted: " + ", ".join(acted)] if acted else []) + (["waiting: " + ", ".join(waited)] if waited else [])
-    out = "ok" if not parts else "; ".join(parts)
-    return out + ("; list failed: " + ", ".join(failed) if failed else "")
+        if a in ("merged", "review-fail"): result.add("acted", f"{repo} PR #{pr['number']} ({a})")
+        elif a == "wait": result.add("waiting", f"{repo} PR #{pr['number']}")
+    return result.summary()
 
 # ---------------------------------------------------------------- check: flag own PRs whose required check is red
 # Not registered (no @register): it runs only via run_checks(own_prs=True) / the `run-own-prs` CLI / the
@@ -1026,15 +1047,14 @@ def own_pr_red_check(repos=REPOS, ctx=None, health=None):
     states = states if states is not None else L.all_states()
     idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     ctx = WatchdogContext(gh=gh, clock=clock, log=log, states=states)
-    flagged, failed = [], []
-    for repo, pr in iter_open_prs(repos, gh, log, "watchdog own-pr-red", OWN_PR_LIST_FIELDS, failed):
+    result = PrCheckResult(kinds=("flagged",))
+    for repo, pr in iter_open_prs(repos, gh, log, "watchdog own-pr-red", OWN_PR_LIST_FIELDS, result.failed):
         try:
             a = _own_pr_red(repo, pr, ctx, index=idx)
         except Exception as e:
             log("watchdog own-pr-red: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
-        if a == "flagged": flagged.append(f"{repo} PR #{pr['number']}")
-    out = "ok" if not flagged else "flagged: " + ", ".join(flagged)
-    return out + ("; list failed: " + ", ".join(failed) if failed else "")
+        if a == "flagged": result.add("flagged", f"{repo} PR #{pr['number']}")
+    return result.summary()
 
 # ---------------------------------------------------------------- CLI: run every check once (the same entry the driver-exit hook uses)
 def main(argv=None):
