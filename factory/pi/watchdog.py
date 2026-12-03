@@ -180,6 +180,23 @@ def gh_json(gh, args, what):
     if r.returncode != 0: raise RuntimeError(r.stdout or what + " failed")
     return json.loads(r.stdout or "[]")
 
+def iter_open_prs(repos, gh, log, tag, fields, failed):
+    """The shared per-repo open-PR list loop (cmdemo1-system#1197): for each repo in `repos` (in order) it
+    issues the check's exact `gh pr list --state open` call (one call per repo, `--json fields`), and yields
+    (repo, pr) for every open PR -- repo order first, then per-repo PR order. It is the one list loop
+    fix_handoff_check, own_green_prs_check and own_pr_red_check share: a repo whose list fails is logged as
+    `<tag>: PR list for <repo> failed: <scrubbed error>`, appended to `failed` (order preserved) and skipped,
+    and the loop keeps going with the next repo -- it never raises.
+    `failed` is the caller's list (the checks' `failed` accumulators), mutated in place."""
+    for repo in repos:
+        try:
+            prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
+                               "--json", fields], "gh pr list")
+        except Exception as e:
+            log("%s: PR list for %s failed: %s" % (tag, repo, scrub(str(e)))); failed.append(repo); continue
+        for pr in prs:
+            yield (repo, pr)
+
 @dataclass
 class WatchdogContext:
     """The shared watchdog context value object: bundles gh, clock, log, gapper and states so a check can
@@ -189,6 +206,25 @@ class WatchdogContext:
     log: object = None
     gapper: object = None
     states: object = None
+
+class PrCheckResult:
+    """The shared result-string assembly for the three per-repo PR-list checks (cmdemo1-system#1197): an ordered
+    kind->labels dict plus the failed-repo list, with add(kind, label), add_failed(repo) and a summary() that
+    renders the exact string each check builds -- one '<kind>: <joined labels>' part per present kind (kinds in
+    their declared order, '; '-joined), 'ok' when no part is present, plus the '; list failed: <joined repos>'
+    suffix when a repo's list failed. The checks declare their kinds in order ('stalled' / ('acted','waiting') /
+    'flagged') so the part order is fixed regardless of PR order. `failed` is the list iter_open_prs appends to."""
+    def __init__(self, kinds=()):
+        self._kinds = {k: [] for k in kinds}   # ordered by the declared kind order
+        self.failed = []
+    def add(self, kind, label):
+        self._kinds.setdefault(kind, []).append(label)
+    def add_failed(self, repo):
+        self.failed.append(repo)
+    def summary(self):
+        parts = ["%s: %s" % (k, ", ".join(v)) for k, v in self._kinds.items() if v]
+        out = "ok" if not parts else "; ".join(parts)
+        return out + ("; list failed: " + ", ".join(self.failed) if self.failed else "")
 
 def post_comment(item, body, states, ctx=None, index=None):
     """Comment only when a check took an action: the body must be non-empty, the item must not be excluded
@@ -385,32 +421,21 @@ def fix_handoff_check(repos=REPOS, ctx=None, health=None):
     states = states if states is not None else L.all_states()
     idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     ctx = WatchdogContext(gh=gh, clock=clock, log=log, states=states)
-    flagged = []; failed = []
-    for repo in repos:
+    result = PrCheckResult(kinds=("stalled",))
+    for repo, pr in iter_open_prs(repos, gh, log, "watchdog fix-handoff", PR_LIST_FIELDS, result.failed):
         try:
-            prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
-                               "--json", PR_LIST_FIELDS], "gh pr list")   # no `commits`: GraphQL rejects 100 PRs x commits (500k-node limit)
-        except Exception as e:
-            log("watchdog fix-handoff: PR list for %s failed: %s" % (repo, scrub(str(e)))); failed.append(repo); continue
-        for pr in prs:
-            try:
-                hit = _stalled_pr(repo, pr, ctx)
-            except Exception as e:   # one bad response never hides the other PRs
-                log("watchdog fix-handoff: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
-            if not hit: continue
-            issue, fail_at = hit
-            mins = int((clock() - fail_at).total_seconds() // 60)
-            body = (f"{STALL_MARK}\nFix-up hand-off stalled: the review FAILed {mins} min ago "
-                    f"({fail_at.strftime('%Y-%m-%d %H:%M UTC')}) and no fix commit reached PR #{pr['number']} since, with no "
-                    "driver activity and no live driver. The factory bot should resume the driver or take the fix over; "
-                    "nothing merges until a review passes.")
-            if post_comment(L.Item(repo, issue), body, states, ctx=ctx, index=idx):
-                # the PR post rides on the issue post's guards (the item's state is keyed by issue, not PR number)
-                post_comment(L.Item(repo, pr["number"]), body, states, ctx=ctx, index=idx)
-                log("watchdog fix-handoff: flagged %s#%s (PR #%s)" % (repo, issue, pr["number"]))
-                flagged.append(f"{repo}#{issue}")
-    out = "ok" if not flagged else "stalled: " + ", ".join(flagged)
-    return out + ("; list failed: " + ", ".join(failed) if failed else "")
+            hit = _stalled_pr(repo, pr, ctx)
+        except Exception as e:   # one bad response never hides the other PRs
+            log("watchdog fix-handoff: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
+        if not hit: continue
+        issue, fail_at = hit
+        body = stalled_body(repo, issue, pr["number"], fail_at, clock())
+        if post_comment(L.Item(repo, issue), body, states, ctx=ctx, index=idx):
+            # the PR post rides on the issue post's guards (the item's state is keyed by issue, not PR number)
+            post_comment(L.Item(repo, pr["number"]), body, states, ctx=ctx, index=idx)
+            log("watchdog fix-handoff: flagged %s#%s (PR #%s)" % (repo, issue, pr["number"]))
+            result.add("stalled", f"{repo}#{issue}")
+    return result.summary()
 
 # ---------------------------------------------------------------- check 4: red default branch -> fix-forward issue + intake flag
 GREEN_CONCLUSIONS = ("success", "skipped", "neutral")   # item_loop.st_main's green set
@@ -714,6 +739,17 @@ def pass_body(label, pr_number, head_ref_oid):
     return (f"Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the {label}). Squash-merged PR "
             f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")   # the diff copy in the review prompt (any GPU may take it: size for the smallest)
 
+def stalled_body(repo, issue, pr_number, fail_at, now):
+    """The STALL_MARK comment body check 2 (fix_handoff_check) posts on the issue and the PR when a driver PR's
+    fix-up hand-off stalled: the review FAILed `mins` (now - fail_at, whole minutes) ago at fail_at's UTC stamp
+    and no fix commit reached PR #pr_number since, with no driver activity and no live driver. Byte-identical to
+    what fix_handoff_check built inline; the posted body is scrubbed by post_comment."""
+    mins = int((now - fail_at).total_seconds() // 60)
+    return (f"{STALL_MARK}\nFix-up hand-off stalled: the review FAILed {mins} min ago "
+            f"({fail_at.strftime('%Y-%m-%d %H:%M UTC')}) and no fix commit reached PR #{pr_number} since, with no "
+            "driver activity and no live driver. The factory bot should resume the driver or take the fix over; "
+            "nothing merges until a review passes.")
+
 def green_pr_hold(comments, head_at):
     """Check 3's pure rule: the hold on a green, mergeable, unmerged bot PR. `comments` is the PR's journal
     (the PR's own comments plus the closing issue's, [{"body", "created_at"}], any order); `head_at` the newest
@@ -984,23 +1020,15 @@ def own_green_prs_check(repos=REPOS, ctx=None, health=None, review=None):
     idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     busy = L.busy_gpus(states, alive=L.pid_alive)
     ctx = WatchdogContext(gh=gh, clock=clock, log=log, states=states)
-    acted, waited, failed = [], [], []
-    for repo in repos:
+    result = PrCheckResult(kinds=("acted", "waiting"))
+    for repo, pr in iter_open_prs(repos, gh, log, "watchdog own-prs", OWN_PR_LIST_FIELDS, result.failed):
         try:
-            prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
-                               "--json", OWN_PR_LIST_FIELDS], "gh pr list")
+            a = _own_pr(repo, pr, ctx, up, busy, review, index=idx)
         except Exception as e:
-            log("watchdog own-prs: PR list for %s failed: %s" % (repo, scrub(str(e)))); failed.append(repo); continue
-        for pr in prs:
-            try:
-                a = _own_pr(repo, pr, ctx, up, busy, review, index=idx)
-            except Exception as e:
-                log("watchdog own-prs: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
-            if a in ("merged", "review-fail"): acted.append(f"{repo} PR #{pr['number']} ({a})")
-            elif a == "wait": waited.append(f"{repo} PR #{pr['number']}")
-    parts = (["acted: " + ", ".join(acted)] if acted else []) + (["waiting: " + ", ".join(waited)] if waited else [])
-    out = "ok" if not parts else "; ".join(parts)
-    return out + ("; list failed: " + ", ".join(failed) if failed else "")
+            log("watchdog own-prs: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
+        if a in ("merged", "review-fail"): result.add("acted", f"{repo} PR #{pr['number']} ({a})")
+        elif a == "wait": result.add("waiting", f"{repo} PR #{pr['number']}")
+    return result.summary()
 
 # ---------------------------------------------------------------- check: flag own PRs whose required check is red
 # Not registered (no @register): it runs only via run_checks(own_prs=True) / the `run-own-prs` CLI / the
@@ -1047,21 +1075,14 @@ def own_pr_red_check(repos=REPOS, ctx=None, health=None):
     states = states if states is not None else L.all_states()
     idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     ctx = WatchdogContext(gh=gh, clock=clock, log=log, states=states)
-    flagged, failed = [], []
-    for repo in repos:
+    result = PrCheckResult(kinds=("flagged",))
+    for repo, pr in iter_open_prs(repos, gh, log, "watchdog own-pr-red", OWN_PR_LIST_FIELDS, result.failed):
         try:
-            prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
-                               "--json", OWN_PR_LIST_FIELDS], "gh pr list")
+            a = _own_pr_red(repo, pr, ctx, index=idx)
         except Exception as e:
-            log("watchdog own-pr-red: PR list for %s failed: %s" % (repo, scrub(str(e)))); failed.append(repo); continue
-        for pr in prs:
-            try:
-                a = _own_pr_red(repo, pr, ctx, index=idx)
-            except Exception as e:
-                log("watchdog own-pr-red: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
-            if a == "flagged": flagged.append(f"{repo} PR #{pr['number']}")
-    out = "ok" if not flagged else "flagged: " + ", ".join(flagged)
-    return out + ("; list failed: " + ", ".join(failed) if failed else "")
+            log("watchdog own-pr-red: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
+        if a == "flagged": result.add("flagged", f"{repo} PR #{pr['number']}")
+    return result.summary()
 
 # ---------------------------------------------------------------- CLI: run every check once (the same entry the driver-exit hook uses)
 def main(argv=None):
