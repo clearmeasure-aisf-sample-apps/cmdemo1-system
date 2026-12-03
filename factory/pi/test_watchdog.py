@@ -227,6 +227,52 @@ class StateForIndex(unittest.TestCase):
         self.assertIs(W.state_for(states, L.Item("r", 7)), s1)   # index is optional: the scan still finds the same dict
 
 
+class LatestActivityRule(unittest.TestCase):
+    """Pins the contract of W.latest_activity(state): the driver-activity stamp (progress_at preferred, else
+    start) parsed from its ISO string, or None when no stamp is present."""
+
+    def test_prefers_progress_at_over_start(self):
+        state = {'progress_at': (T0 - dt.timedelta(minutes=5)).isoformat(),
+                 'start': (T0 - dt.timedelta(minutes=10)).isoformat()}
+        self.assertEqual(W.latest_activity(state), T0 - dt.timedelta(minutes=5))   # progress_at wins
+        # progress_at is preferred even when it is OLDER than start (the old inline `progress_at or start` fallback)
+        reversed_state = {'progress_at': state['start'], 'start': state['progress_at']}
+        self.assertEqual(W.latest_activity(reversed_state), T0 - dt.timedelta(minutes=10))
+
+    def test_returns_progress_at_when_start_absent(self):
+        state = {'progress_at': (T0 - dt.timedelta(seconds=30)).isoformat()}
+        self.assertEqual(W.latest_activity(state), T0 - dt.timedelta(seconds=30))
+
+    def test_returns_start_when_progress_at_absent(self):
+        state = {'start': (T0 - dt.timedelta(minutes=2)).isoformat()}
+        self.assertEqual(W.latest_activity(state), T0 - dt.timedelta(minutes=2))
+
+    def test_returns_none_when_neither_key_present(self):
+        self.assertIsNone(W.latest_activity({'repo': 'r', 'issue': 1}))
+
+    def test_returns_none_for_none_and_empty_state(self):
+        self.assertIsNone(W.latest_activity(None))
+        self.assertIsNone(W.latest_activity({}))
+
+    def test_handles_z_suffixed_iso_strings(self):
+        state = {'progress_at': '2026-01-01T00:00:00Z'}
+        self.assertEqual(W.latest_activity(state),
+                         dt.datetime.fromisoformat('2026-01-01T00:00:00Z'.replace('Z', '+00:00')))   # tz-aware, equal to T0
+
+    def test_empty_string_stamps_are_ignored(self):
+        self.assertIsNone(W.latest_activity({'progress_at': '', 'start': ''}))
+
+    def test_result_preserves_input_tz_awareness(self):
+        # a tz-bearing ISO stamp yields a tz-aware datetime (naive stamps would yield naive datetimes)
+        for st in ({'progress_at': (T0 - dt.timedelta(minutes=1)).isoformat()},
+                   {'start': (T0 - dt.timedelta(minutes=1)).isoformat()},
+                   {'progress_at': '2026-01-01T00:00:00Z'},
+                   {'start': '2026-01-01T05:00:00+05:00'}):
+            last = W.latest_activity(st)
+            self.assertIsNotNone(last)
+            self.assertIsNotNone(last.tzinfo)
+
+
 class CommentGapper(_GapperClean, unittest.TestCase):
     """The gapper's own API: wait_for_gap and record, with clock and sleep passed as call arguments.
     The clock and sleep come from _gap_fixture (record and wait bound to W._gapper) — no W.time patching."""

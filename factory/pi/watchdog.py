@@ -117,6 +117,17 @@ def wip_limit(repo):
     """Hard rule: the per-repo WIP cap, reused from item_loop (3 per repo, dashboard 8)."""
     return L.wip_limit(repo)
 
+def latest_activity(state):
+    """The driver-activity stamp on an item state as a datetime: `progress_at` when present (a non-empty
+    stamp is preferred regardless of recency), else `start`, matching the old inline `progress_at or start`
+    fallback. The stamp is parsed from its ISO string (a 'Z' suffix is normalized to '+00:00'); a naive stamp
+    yields a naive datetime, a tz-bearing stamp a tz-aware one. Returns None when no stamp is present."""
+    st = state or {}
+    p = st.get('progress_at') or st.get('start')
+    if not p:
+        return None
+    return dt.datetime.fromisoformat(p.replace('Z', '+00:00'))
+
 def alive_progressing(state, at=None):
     """Skip guard: True while the item's driver is alive and still progressing (a live pid with progress no
     older than item_loop's HEARTBEAT_MIN). A check leaves such items to their driver."""
@@ -124,10 +135,10 @@ def alive_progressing(state, at=None):
     if not L.pid_alive(st.get("pid")):
         return False
     at = at or L.now()
-    p = st.get("progress_at") or st.get("start")
-    if not p:
+    last = latest_activity(st)
+    if last is None:
         return True
-    return (at - dt.datetime.fromisoformat(p)).total_seconds() < L.HEARTBEAT_MIN * 60
+    return (at - last).total_seconds() < L.HEARTBEAT_MIN * 60
 
 def wip_full(states, repo, me=None, alive=L.pid_alive):
     """True while the repo is at its WIP cap (item_loop's repo_wip): a check must not open new work there."""
