@@ -470,11 +470,15 @@ def main_state(runs):
     return ("unknown", [])
 
 def head_runs(repo, gh):
-    """(sha, runs) for the default-branch head: its sha, then that sha's push runs (st_main's query)."""
-    r = gh(["api", f"repos/{L.ORG}/{repo}/commits/main", "--jq", ".sha"])
-    sha = (r.stdout or "").strip()
-    # stays inline (not gh_out): its message always carries the prefix, also on a non-zero rc with output
-    if r.returncode != 0 or not SHA_RE.match(sha): raise RuntimeError("default-branch head lookup failed: " + (r.stdout or ""))
+    """(sha, runs) for the default-branch head: its sha, then that sha's push runs (st_main's query).
+    The head commit lookup routes through gh_out; every failure keeps the 'default-branch head lookup
+    failed: ' prefix (also on a non-zero rc with output), so gh_out's raise is re-raised prefixed."""
+    try:
+        out = gh_out(gh, ["api", f"repos/{L.ORG}/{repo}/commits/main", "--jq", ".sha"], "")
+    except RuntimeError as e:
+        raise RuntimeError("default-branch head lookup failed: " + str(e))
+    sha = out.strip()
+    if not SHA_RE.match(sha): raise RuntimeError("default-branch head lookup failed: " + out)
     runs = gh_json(gh, ["api", f"repos/{L.ORG}/{repo}/actions/runs?head_sha={sha}&event=push&per_page=50",
                         "--jq", "[.workflow_runs[]|{id,name,status,conclusion}]"], "gh api actions/runs")
     return sha, runs

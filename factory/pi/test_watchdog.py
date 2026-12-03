@@ -104,7 +104,8 @@ class GhOut(unittest.TestCase):
         self.assertEqual(str(ctx.exception), "open enhancement issue lookup failed")
 
     def test_head_runs_keeps_its_prefixed_message(self):
-        """head_runs stays inline: every failure keeps the 'default-branch head lookup failed: ' prefix."""
+        """head_runs routes its head-commit lookup through gh_out: every failure keeps the 'default-branch
+        head lookup failed: ' prefix, also on a non-zero rc with output."""
         for rc, out in ((1, "boom"), (1, ""), (0, "not-a-sha\n")):
             gh = lambda args, rc=rc, out=out: self._cp(out, rc)
             with self.assertRaises(RuntimeError) as ctx:
