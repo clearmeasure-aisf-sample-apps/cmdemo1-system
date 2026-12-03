@@ -1164,6 +1164,11 @@ def parse_json_list(stdout):
     try: return json.loads(stdout or "[]")
     except ValueError: return []
 
+def parse_json_obj(stdout):
+    """A JSON object parsed from stdout (the gh JSON output), or {} when the text is not valid JSON."""
+    try: return json.loads(stdout or "{}")
+    except ValueError: return {}
+
 from stages import Stages, UnknownStage, STAGES, TERMINAL_STAGES, stage_handler
 
 def fix_text(value):
@@ -2274,8 +2279,9 @@ class Driver(Stages):
         board moves are built from. None when this environment has no entry for the deployable (the watch skips it)."""
         x = next((x for x in env.get("deployables") or [] if x.get("name") == dep), None)
         if not x: return None
-        st = json.loads(self.gh("api", f"repos/{self.full}/compare/{sha}...{x['commit']}", "--jq", "{status:.status}",
-                                check=False, timeout=TIMEOUTS["api"]).stdout or "{}").get("status")
+        r = self.gh("api", f"repos/{self.full}/compare/{sha}...{x['commit']}", "--jq", "{status:.status}",
+                       check=False, timeout=TIMEOUTS["api"])
+        st = parse_json_obj(r.stdout).get("status")
         rk = f"{dep} {env['name']}"
         red = env_red(env, dep)
         # A deployable with no containerApps health entry is treated as healthy once its deploy has passed

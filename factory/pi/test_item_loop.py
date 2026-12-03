@@ -3260,6 +3260,23 @@ class ParseJsonList(unittest.TestCase):   # item_loop.py: one module-level helpe
         self.assertEqual(L.parse_json_list("[1, 2"), [])   # truncated, not valid JSON
 
 
+class ParseJsonObj(unittest.TestCase):   # item_loop.py: one module-level helper parses a JSON object from gh stdout
+    """parse_json_obj parses a JSON object from gh stdout, returning the parsed dict, or {} for empty/None stdout or
+    stdout that is not valid JSON."""
+
+    def test_parses_a_json_object(self):
+        self.assertEqual(L.parse_json_obj('{"status": "identical"}'), {"status": "identical"})
+        self.assertEqual(L.parse_json_obj("{}"), {})
+
+    def test_empty_or_none_stdout_is_an_empty_dict(self):
+        self.assertEqual(L.parse_json_obj(""), {})
+        self.assertEqual(L.parse_json_obj(None), {})
+
+    def test_invalid_json_is_an_empty_dict(self):
+        self.assertEqual(L.parse_json_obj("not json"), {})
+        self.assertEqual(L.parse_json_obj("{1,"), {})   # truncated, not valid JSON
+
+
 class TestItemGithub(unittest.TestCase):
     """cmdemo1-system#1135: ItemGithub is unit-testable in isolation with a fake runner and no network: comment
     pacing (never two comments within a minute), issue vs PR target, board lookup caching item_id, missing board
