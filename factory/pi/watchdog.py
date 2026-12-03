@@ -914,20 +914,8 @@ def own_pr_guard_spec(repo, pr, states):
         return OwnPrGuardSpec(False)
     return OwnPrGuardSpec(True, issue)
 
-GuardSpec = collections.namedtuple("GuardSpec", "issue guards_passed")
-
-def _own_pr_guard_spec(repo, pr, states):
-    """Check 3's gh-free guards as a GuardSpec: the shared own-PR guard spec (own_pr_guard_spec -- bot author,
-    not excluded, no live driver) plus the check-3-only mergeable guard (the PR must be mergeable). Carries
-    .issue (the same-repo closing issue number, or None when the PR closes no same-repo issue) plus
-    .guards_passed (True exactly when every guard passed), which lets the caller tell a failed guard apart
-    from a guard-passed PR that closes no same-repo issue."""
-    spec = own_pr_guard_spec(repo, pr, states)
-    if not spec.ok or pr.get("mergeable") != "MERGEABLE": return GuardSpec(None, False)
-    return GuardSpec(spec.issue, True)
-
 def checks_green(repo, pr, gh):
-    """Check 3's green guard, the one gh call _own_pr_guard_spec leaves out: the PR's required checks must be green
+    """Check 3's green guard, the one gh call the guard spec leaves out: the PR's required checks must be green
     (item_loop's MergeGate)."""
     cs = gh_json(gh, ["pr", "checks", str(pr["number"]), "-R", f"{L.ORG}/{repo}", "--json", "name,bucket"], "gh pr checks failed")
     return L.MergeGate(cs, L.REQUIRED.get(repo)).green()
@@ -1006,8 +994,8 @@ def _own_pr(repo, pr, ctx, up, busy, review, index=None):
     (excluded items and live, progressing drivers are never commented on)."""
     states, gh = ctx.states, ctx.gh
     states = states if states is not None else L.all_states()
-    spec = _own_pr_guard_spec(repo, pr, states)
-    if not spec.guards_passed:
+    spec = own_pr_guard_spec(repo, pr, states)   # the shared own-PR guard spec (bot author, not excluded, no live driver)
+    if not spec.ok or pr.get("mergeable") != "MERGEABLE":
         # a failed guard (not an own bot PR, not mergeable, excluded, or owned by a live driver): skip the PR;
         # issue is None only here and when every guard passed but the PR closes no same-repo issue (it continues)
         return None

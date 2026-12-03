@@ -896,9 +896,9 @@ class OwnGreenPrsEntry(unittest.TestCase):
         self.assertIs(calls[0]["log"], drv.log)
 
 class OwnPrGuardsDecomposition(unittest.TestCase):
-    """Pins the decomposition of watchdog._own_pr into the _own_pr_guard_spec helper (the named GuardSpec
-    result carrying .issue and .guards_passed), the checks_green helper, and the module-level FAIL / PASS
-    comment-body formatters (all present in watchdog.py)."""
+    """Pins the decomposition of watchdog._own_pr onto the single named guard result W.OwnPrGuardSpec(ok, issue)
+    (returned by own_pr_guard_spec) with the check-3-only mergeable guard folded in by _own_pr itself, plus the
+    checks_green helper and the module-level FAIL / PASS comment-body formatters (all present in watchdog.py)."""
 
     REPO = "cmdemo1-workorders"
     PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
@@ -906,37 +906,34 @@ class OwnPrGuardsDecomposition(unittest.TestCase):
     LIVE_STATES = [("run", {"repo": REPO, "issue": 99, "pid": os.getpid(), "stage": "implement",
                              "progress_at": L.now().isoformat()})]
 
-    def test_own_pr_guard_spec_returns_issue_and_guards_passed_for_each_guard(self):
-        # human-authored PR: the author guard fails
-        spec = W._own_pr_guard_spec(self.REPO, dict(self.PR, author={"login": "some-human"}), [])
-        self.assertFalse(spec.guards_passed)
-        self.assertIsNone(spec.issue)
-        # CONFLICTING mergeable PR: the mergeable guard fails
-        spec = W._own_pr_guard_spec(self.REPO, dict(self.PR, mergeable="CONFLICTING"), [])
-        self.assertFalse(spec.guards_passed)
-        self.assertIsNone(spec.issue)
-        # excluded PR number
+    def _own_pr_returns_none(self, pr, states):
+        # _own_pr reads the single named result W.OwnPrGuardSpec(ok, issue) from own_pr_guard_spec and folds in
+        # the check-3-only mergeable guard; every guard failure returns None before any gh call, so a bare
+        # lambda gh and the given states are enough.
+        ctx = W.WatchdogContext(gh=lambda a: None, clock=lambda: T0, log=lambda s: None, states=states)
+        return W._own_pr(self.REPO, pr, ctx, {}, {}, None)
+
+    def test_own_pr_consumes_the_unified_spec_with_the_mergeable_guard_folded_in(self):
+        # human-authored PR: the author guard fails -> .ok False -> None
+        self.assertIsNone(self._own_pr_returns_none(dict(self.PR, author={"login": "some-human"}), []))
+        # CONFLICTING mergeable PR: the mergeable guard fails (spec.ok True, but not mergeable) -> None
+        self.assertIsNone(self._own_pr_returns_none(dict(self.PR, mergeable="CONFLICTING"), []))
+        # excluded PR number -> .ok False -> None
         with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 100)}):
-            spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
-        self.assertFalse(spec.guards_passed)
-        self.assertIsNone(spec.issue)
-        # excluded closing issue
+            self.assertIsNone(self._own_pr_returns_none(self.PR, []))
+        # excluded closing issue -> .ok False -> None
         with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 99)}):
-            spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
-        self.assertFalse(spec.guards_passed)
-        self.assertIsNone(spec.issue)
-        # closing issue with a live driver
-        spec = W._own_pr_guard_spec(self.REPO, self.PR, self.LIVE_STATES)
-        self.assertFalse(spec.guards_passed)
-        self.assertIsNone(spec.issue)
-        # all guards pass: the spec carries the same-repo closing issue number
-        spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
-        self.assertTrue(spec.guards_passed)
+            self.assertIsNone(self._own_pr_returns_none(self.PR, []))
+        # closing issue with a live driver -> .ok False -> None
+        self.assertIsNone(self._own_pr_returns_none(self.PR, self.LIVE_STATES))
+        # the shared spec itself: all shared guards pass -> .ok True and the issue is carried; a guard-passed PR
+        # closing no same-repo issue carries issue=None (the mergeable guard is what _own_pr adds on top)
+        spec = W.own_pr_guard_spec(self.REPO, self.PR, [])
+        self.assertIsInstance(spec, W.OwnPrGuardSpec)
+        self.assertTrue(spec.ok)
         self.assertEqual(spec.issue, 99)
-        # all guards pass, but the PR closes no same-repo issue: issue is None
-        pr_no_issue = dict(self.PR, closingIssuesReferences=[])
-        spec = W._own_pr_guard_spec(self.REPO, pr_no_issue, [])
-        self.assertTrue(spec.guards_passed)
+        spec = W.own_pr_guard_spec(self.REPO, dict(self.PR, closingIssuesReferences=[]), [])
+        self.assertTrue(spec.ok)
         self.assertIsNone(spec.issue)
 
     def test_checks_green_makes_one_gh_json_call_and_returns_mergegate_green(self):
@@ -1019,13 +1016,12 @@ class OwnPrRedBodyDecomposition(unittest.TestCase):
         self.assertEqual(body, expected)
 
 class OwnPrGuardSpec(unittest.TestCase):
-    """Pins the new shared guard specification helper W._own_pr_guard_spec: for one open PR it evaluates
-    check 3's gh-free guards (bot author, mergeable, the PR and its closing issue not excluded, and no live
-    driver on the closing issue -- the same guard order as _own_pr_guards) and returns a guard-spec object
-    carrying .issue (the same-repo closing issue number, or None when the PR closes no same-repo issue) plus
-    .guards_passed (True exactly when every guard passed). Unlike _own_pr_guards' bare None, the flag lets the
-    caller tell a failed guard apart from a guard-passed PR that closes no same-repo issue. These tests may
-    fail until the code task lands."""
+    """Pins the shared own-PR guard specification helper W.own_pr_guard_spec: for one open PR it evaluates
+    the shared gh-free guards in order (the PR author must be the bot, the PR or its same-repo closing issue
+    not excluded, and no live driver on the closing issue) and returns the single named result
+    W.OwnPrGuardSpec(ok, issue) -- .ok True exactly when the shared guards passed, .issue the same-repo
+    closing issue number or None (always None when a guard failed). The check-3-only mergeable guard is folded
+    in by _own_pr itself (it consumes this spec directly), so it is not part of this shared spec."""
 
     REPO = "cmdemo1-workorders"
     PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
@@ -1034,34 +1030,34 @@ class OwnPrGuardSpec(unittest.TestCase):
                              "progress_at": L.now().isoformat()})]
 
     def test_human_authored_pr_fails_the_author_guard(self):
-        spec = W._own_pr_guard_spec(self.REPO, dict(self.PR, author={"login": "some-human"}), [])
-        self.assertFalse(spec.guards_passed)
+        spec = W.own_pr_guard_spec(self.REPO, dict(self.PR, author={"login": "some-human"}), [])
+        self.assertFalse(spec.ok)
         self.assertIsNone(spec.issue)
 
     def test_excluded_pr_number_or_excluded_closing_issue_fails(self):
         with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item(self.REPO, self.PR["number"])}):
-            spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
-        self.assertFalse(spec.guards_passed)   # an excluded PR number
+            spec = W.own_pr_guard_spec(self.REPO, self.PR, [])
+        self.assertFalse(spec.ok)   # an excluded PR number
         self.assertIsNone(spec.issue)
         with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item(self.REPO, 99)}):
-            spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
-        self.assertFalse(spec.guards_passed)   # an excluded closing issue
+            spec = W.own_pr_guard_spec(self.REPO, self.PR, [])
+        self.assertFalse(spec.ok)   # an excluded closing issue
         self.assertIsNone(spec.issue)
 
     def test_closing_issue_with_a_live_driver_fails(self):
-        spec = W._own_pr_guard_spec(self.REPO, self.PR, self.LIVE_STATES)
-        self.assertFalse(spec.guards_passed)
+        spec = W.own_pr_guard_spec(self.REPO, self.PR, self.LIVE_STATES)
+        self.assertFalse(spec.ok)
         self.assertIsNone(spec.issue)
 
     def test_bot_pr_closing_a_same_repo_issue_passes_and_returns_the_issue(self):
-        spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
-        self.assertTrue(spec.guards_passed)
+        spec = W.own_pr_guard_spec(self.REPO, self.PR, [])
+        self.assertTrue(spec.ok)
         self.assertEqual(spec.issue, 99)
 
     def test_bot_pr_closing_no_same_repo_issue_passes_with_issue_none(self):
         pr_no_issue = dict(self.PR, closingIssuesReferences=[])
-        spec = W._own_pr_guard_spec(self.REPO, pr_no_issue, [])
-        self.assertTrue(spec.guards_passed)
+        spec = W.own_pr_guard_spec(self.REPO, pr_no_issue, [])
+        self.assertTrue(spec.ok)
         self.assertIsNone(spec.issue)
 
 
