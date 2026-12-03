@@ -1635,6 +1635,80 @@ class OwnPrRedEntry(unittest.TestCase):
         self.assertNotIn("own_green_prs_check", names)
 
 
+class IterOpenPrs(unittest.TestCase):
+    """The shared per-repo PR-list fetch loop `W.iter_open_prs(repos, gh, log, tag, fields, failed)`
+    (added in the next task; these tests may fail until it lands). It yields (repo, pr) pairs in repo order
+    then per-repo PR order, issues the exact `gh pr list --state open` call per repo, and on a failing repo
+    logs `<tag>: PR list for <repo> failed: <scrubbed stderr>`, appends the repo to `failed` (order
+    preserved) and keeps going -- it never raises. Modeled on the RedMainCheck / FixHandoff FakeGh usage
+    (fail_pr_list, assert_pr_list_json)."""
+
+    R1 = "cmdemo1-workorders"
+    R2 = "cmdemo1-dashboard"
+    TAG = "own_prs"
+    FIELDS = "number,body"
+
+    def _pr(self, repo, number):
+        return {"number": number, "repository": {"name": repo}}
+
+    def _run(self, repos, gh, failed):
+        """Consume the generator, returning (yielded_pairs, logs, failed)."""
+        logs = []
+        out = list(W.iter_open_prs(repos, gh, logs.append, self.TAG, self.FIELDS, failed))
+        return out, logs, failed
+
+    def test_yields_repo_pr_pairs_in_repo_then_pr_order(self):
+        prs = [self._pr(self.R1, 1), self._pr(self.R1, 2), self._pr(self.R2, 7)]
+        gh = FakeGh(prs=prs, assert_pr_list_json=self.FIELDS)
+        failed = []
+        repos = [self.R1, self.R2]
+        out, logs, _ = self._run(repos, gh, failed)
+        # repo order first, then per-repo PR order: R1's two PRs (in list order), then R2's one PR
+        self.assertEqual(out, [(self.R1, prs[0]), (self.R1, prs[1]), (self.R2, prs[2])])
+        self.assertEqual(logs, [])          # no failures: nothing logged
+        self.assertEqual(failed, [])        # no failures: `failed` stays empty
+
+    def test_the_exact_pr_list_args_reach_gh(self):
+        prs = [self._pr(self.R1, 1), self._pr(self.R2, 7)]
+        gh = FakeGh(prs=prs, assert_pr_list_json=self.FIELDS)
+        failed = []
+        repos = [self.R1, self.R2]
+        self._run(repos, gh, failed)
+        list_calls = [a for a in gh.calls if a[:2] == ["pr", "list"]]
+        self.assertEqual(len(list_calls), len(repos))   # exactly one pr list per repo
+        for args, repo in zip(list_calls, repos):
+            self.assertEqual(args, ["pr", "list", "-R", f"{L.ORG}/{repo}",
+                                    "--state", "open", "--limit", "100",
+                                    "--json", self.FIELDS])
+
+    def test_failed_pr_list_logs_scrubbed_and_records_failed_and_yields_nothing(self):
+        gh = FakeGh(fail_pr_list=True, assert_pr_list_json=self.FIELDS)
+        failed = []
+        repos = [self.R1, self.R2]
+        out, logs, _ = self._run(repos, gh, failed)
+        self.assertEqual(out, [])          # nothing is yielded when every list fails
+        # exactly one scrubbed failure line per repo, in repo order
+        self.assertEqual(logs, [f"{self.TAG}: PR list for {repo} failed: {W.scrub('gh: pr list failed')}"
+                                for repo in repos])
+        self.assertEqual(failed, repos)    # each repo appended, order preserved
+
+    def test_partially_failing_gh_still_yields_the_remaining_repos(self):
+        prs = [self._pr(self.R1, 1), self._pr(self.R1, 2), self._pr(self.R2, 7)]
+        inner = FakeGh(prs=prs, assert_pr_list_json=self.FIELDS)
+        bad = self.R2   # only R2's list fails; R1's PRs must still be yielded
+        def gh(args):
+            if args[:2] == ["pr", "list"] and len(args) > 3 and args[3] == f"{L.ORG}/{bad}":
+                return subprocess.CompletedProcess(args, 1, "gh: pr list failed", "")
+            return inner(args)
+        failed = []
+        repos = [self.R1, self.R2]
+        out, logs, _ = self._run(repos, gh, failed)
+        # R1's PRs are still yielded (in order); R2 contributes nothing
+        self.assertEqual(out, [(self.R1, prs[0]), (self.R1, prs[1])])
+        self.assertEqual(failed, [bad])    # only the failing repo is recorded
+        self.assertEqual(logs, [f"{self.TAG}: PR list for {bad} failed: {W.scrub('gh: pr list failed')}"])
+
+
 class WatchdogContext(unittest.TestCase):
     """Pins the shared WatchdogContext value object: a dataclass with exactly the fields gh, clock, log,
     gapper and states, every field optional (default None), and a construction with all five values

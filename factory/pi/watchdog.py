@@ -180,6 +180,23 @@ def gh_json(gh, args, what):
     if r.returncode != 0: raise RuntimeError(r.stdout or what + " failed")
     return json.loads(r.stdout or "[]")
 
+def iter_open_prs(repos, gh, log, tag, fields, failed):
+    """The shared per-repo open-PR list loop (cmdemo1-system#1197): for each repo in `repos` (in order) it
+    issues the check's exact `gh pr list --state open` call (one call per repo, `--json fields`), and yields
+    (repo, pr) for every open PR -- repo order first, then per-repo PR order. It is the one list loop
+    fix_handoff_check, own_green_prs_check and own_pr_red_check share: a repo whose list fails is logged as
+    `<tag>: PR list for <repo> failed: <scrubbed error>`, appended to `failed` (order preserved) and skipped,
+    and the loop keeps going with the next repo -- it never raises.
+    `failed` is the caller's list (the checks' `failed` accumulators), mutated in place."""
+    for repo in repos:
+        try:
+            prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
+                               "--json", fields], "gh pr list")
+        except Exception as e:
+            log("%s: PR list for %s failed: %s" % (tag, repo, scrub(str(e)))); failed.append(repo); continue
+        for pr in prs:
+            yield (repo, pr)
+
 @dataclass
 class WatchdogContext:
     """The shared watchdog context value object: bundles gh, clock, log, gapper and states so a check can
@@ -386,29 +403,23 @@ def fix_handoff_check(repos=REPOS, ctx=None, health=None):
     idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     ctx = WatchdogContext(gh=gh, clock=clock, log=log, states=states)
     flagged = []; failed = []
-    for repo in repos:
+    for repo, pr in iter_open_prs(repos, gh, log, "watchdog fix-handoff", PR_LIST_FIELDS, failed):
         try:
-            prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
-                               "--json", PR_LIST_FIELDS], "gh pr list")   # no `commits`: GraphQL rejects 100 PRs x commits (500k-node limit)
-        except Exception as e:
-            log("watchdog fix-handoff: PR list for %s failed: %s" % (repo, scrub(str(e)))); failed.append(repo); continue
-        for pr in prs:
-            try:
-                hit = _stalled_pr(repo, pr, ctx)
-            except Exception as e:   # one bad response never hides the other PRs
-                log("watchdog fix-handoff: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
-            if not hit: continue
-            issue, fail_at = hit
-            mins = int((clock() - fail_at).total_seconds() // 60)
-            body = (f"{STALL_MARK}\nFix-up hand-off stalled: the review FAILed {mins} min ago "
-                    f"({fail_at.strftime('%Y-%m-%d %H:%M UTC')}) and no fix commit reached PR #{pr['number']} since, with no "
-                    "driver activity and no live driver. The factory bot should resume the driver or take the fix over; "
-                    "nothing merges until a review passes.")
-            if post_comment(L.Item(repo, issue), body, states, ctx=ctx, index=idx):
-                # the PR post rides on the issue post's guards (the item's state is keyed by issue, not PR number)
-                post_comment(L.Item(repo, pr["number"]), body, states, ctx=ctx, index=idx)
-                log("watchdog fix-handoff: flagged %s#%s (PR #%s)" % (repo, issue, pr["number"]))
-                flagged.append(f"{repo}#{issue}")
+            hit = _stalled_pr(repo, pr, ctx)
+        except Exception as e:   # one bad response never hides the other PRs
+            log("watchdog fix-handoff: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
+        if not hit: continue
+        issue, fail_at = hit
+        mins = int((clock() - fail_at).total_seconds() // 60)
+        body = (f"{STALL_MARK}\nFix-up hand-off stalled: the review FAILed {mins} min ago "
+                f"({fail_at.strftime('%Y-%m-%d %H:%M UTC')}) and no fix commit reached PR #{pr['number']} since, with no "
+                "driver activity and no live driver. The factory bot should resume the driver or take the fix over; "
+                "nothing merges until a review passes.")
+        if post_comment(L.Item(repo, issue), body, states, ctx=ctx, index=idx):
+            # the PR post rides on the issue post's guards (the item's state is keyed by issue, not PR number)
+            post_comment(L.Item(repo, pr["number"]), body, states, ctx=ctx, index=idx)
+            log("watchdog fix-handoff: flagged %s#%s (PR #%s)" % (repo, issue, pr["number"]))
+            flagged.append(f"{repo}#{issue}")
     out = "ok" if not flagged else "stalled: " + ", ".join(flagged)
     return out + ("; list failed: " + ", ".join(failed) if failed else "")
 
@@ -957,19 +968,13 @@ def own_green_prs_check(repos=REPOS, ctx=None, health=None, review=None):
     busy = L.busy_gpus(states, alive=L.pid_alive)
     ctx = WatchdogContext(gh=gh, clock=clock, log=log, states=states)
     acted, waited, failed = [], [], []
-    for repo in repos:
+    for repo, pr in iter_open_prs(repos, gh, log, "watchdog own-prs", OWN_PR_LIST_FIELDS, failed):
         try:
-            prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
-                               "--json", OWN_PR_LIST_FIELDS], "gh pr list")
+            a = _own_pr(repo, pr, ctx, up, busy, review, index=idx)
         except Exception as e:
-            log("watchdog own-prs: PR list for %s failed: %s" % (repo, scrub(str(e)))); failed.append(repo); continue
-        for pr in prs:
-            try:
-                a = _own_pr(repo, pr, ctx, up, busy, review, index=idx)
-            except Exception as e:
-                log("watchdog own-prs: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
-            if a in ("merged", "review-fail"): acted.append(f"{repo} PR #{pr['number']} ({a})")
-            elif a == "wait": waited.append(f"{repo} PR #{pr['number']}")
+            log("watchdog own-prs: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
+        if a in ("merged", "review-fail"): acted.append(f"{repo} PR #{pr['number']} ({a})")
+        elif a == "wait": waited.append(f"{repo} PR #{pr['number']}")
     parts = (["acted: " + ", ".join(acted)] if acted else []) + (["waiting: " + ", ".join(waited)] if waited else [])
     out = "ok" if not parts else "; ".join(parts)
     return out + ("; list failed: " + ", ".join(failed) if failed else "")
@@ -1022,18 +1027,12 @@ def own_pr_red_check(repos=REPOS, ctx=None, health=None):
     idx = state_index(states)   # the (repo, int(issue)) index built once from states, reused by every point lookup in this check
     ctx = WatchdogContext(gh=gh, clock=clock, log=log, states=states)
     flagged, failed = [], []
-    for repo in repos:
+    for repo, pr in iter_open_prs(repos, gh, log, "watchdog own-pr-red", OWN_PR_LIST_FIELDS, failed):
         try:
-            prs = gh_json(gh, ["pr", "list", "-R", f"{L.ORG}/{repo}", "--state", "open", "--limit", "100",
-                               "--json", OWN_PR_LIST_FIELDS], "gh pr list")
+            a = _own_pr_red(repo, pr, ctx, index=idx)
         except Exception as e:
-            log("watchdog own-pr-red: PR list for %s failed: %s" % (repo, scrub(str(e)))); failed.append(repo); continue
-        for pr in prs:
-            try:
-                a = _own_pr_red(repo, pr, ctx, index=idx)
-            except Exception as e:
-                log("watchdog own-pr-red: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
-            if a == "flagged": flagged.append(f"{repo} PR #{pr['number']}")
+            log("watchdog own-pr-red: %s PR #%s skipped: %s" % (repo, pr.get("number"), scrub(str(e)))); continue
+        if a == "flagged": flagged.append(f"{repo} PR #{pr['number']}")
     out = "ok" if not flagged else "flagged: " + ", ".join(flagged)
     return out + ("; list failed: " + ", ".join(failed) if failed else "")
 
