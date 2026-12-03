@@ -761,6 +761,15 @@ def stalled_body(repo, issue, pr_number, fail_at, now):
             "driver activity and no live driver. The factory bot should resume the driver or take the fix over; "
             "nothing merges until a review passes.")
 
+def red_body(head_ref_oid, names):
+    """The RED_MARK flag-comment body own_pr_red_check posts on the PR when its required checks are red: the
+    RED_MARK for the PR's headRefOid, the sorted failing check names (or (none listed)), and the resume/take-over
+    line. Byte-identical to what _own_pr_red built inline; the posted body is still scrubbed by post_comment."""
+    mark = RED_MARK % head_ref_oid
+    return (mark + "\n" +
+            "Failing required checks: " + (", ".join(names) if names else "(none listed)") + "\n" +
+            "The driver should resume this item at its CI stage (item-loop start --resume) or a human should take the fix over.")
+
 def green_pr_hold(comments, head_at):
     """Check 3's pure rule: the hold on a green, mergeable, unmerged bot PR. `comments` is the PR's journal
     (the PR's own comments plus the closing issue's, [{"body", "created_at"}], any order); `head_at` the newest
@@ -1067,9 +1076,7 @@ def _own_pr_red(repo, pr, ctx, index=None):
     comments = issue_comments(repo, pr["number"], gh)
     if any(mark in (c.get("body") or "") for c in comments): return None
     names = sorted(n for n, b in L.latest_attempt(cs).items() if L.bucket_red(b))
-    body = (mark + "\n" +
-            "Failing required checks: " + (", ".join(names) if names else "(none listed)") + "\n" +
-            "The driver should resume this item at its CI stage (item-loop start --resume) or a human should take the fix over.")
+    body = red_body(pr['headRefOid'], names)
     if post_comment(L.Item(repo, pr["number"]), body, states, ctx=ctx, index=index):
         return "flagged"
     return None
