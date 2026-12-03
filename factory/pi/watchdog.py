@@ -52,7 +52,7 @@ reported in the log and in run_checks' result, and GPU selection routes to the h
 
 item_loop imports watchdog only lazily (inside watchdog_exit), so importing item_loop here cannot be circular.
 """
-import argparse, contextlib, datetime as dt, json, os, re, subprocess, sys, tempfile, time
+import argparse, collections, contextlib, datetime as dt, json, os, re, subprocess, sys, tempfile, time
 import dataclasses
 from dataclasses import dataclass
 
@@ -867,22 +867,49 @@ def comment_issue_and_pr(repo, issue, pr_number, body, ctx=None, index=None):
         return True
     return post_comment(L.Item(repo, pr_number), body, states, ctx=ctx, index=index) is not None
 
-NO_ISSUE = object()   # the sentinel _own_pr_guards returns when every guard passes but the PR closes no same-repo issue
+@dataclass
+class OwnPrGuardSpec:
+    """The shared own-PR guard specification (used by check 3 and the red check): .ok is True exactly when the
+    shared guards passed, in order (the PR author must be L.BOT; the PR number or its same-repo closing issue
+    must not be excluded(); the closing issue must not have a live driver, driver_alive), and .issue is the
+    same-repo closing issue number, or None (always None when a guard failed; also None for a passed PR that
+    closes no same-repo issue). The check-3-only mergeable guard and the red-check-only wip_full/RED guards are
+    deliberately not part of this spec."""
+    ok: bool
+    issue: object = None   # int (the same-repo closing issue number) or None
 
-def _own_pr_guards(repo, pr, states):
-    """Check 3's gh-free guards for one open PR, in order: the author must be the bot, the PR must be mergeable,
-    the PR and its closing issue must not be excluded, and the closing issue must not have a live driver (a live
-    driver owns the PR -- check 2's rule). Returns the same-repo closing issue number when every guard passes and
-    the PR closes a same-repo issue; the NO_ISSUE sentinel when every guard passes but the PR closes no same-repo
-    issue; and None when a guard fails (the caller skips the PR: it is not an own bot PR, not mergeable, excluded,
-    or owned by a live driver)."""
-    if (pr.get("author") or {}).get("login") != L.BOT: return None
-    if pr.get("mergeable") != "MERGEABLE": return None
+def own_pr_guard_spec(repo, pr, states):
+    """The shared own-PR guard order for one open PR, evaluated in order: the PR author must be the bot
+    (L.BOT); the PR number or its same-repo closing issue must not be excluded(); the closing issue must not
+    have a live driver (driver_alive: any live pid wins across duplicate runs). Returns an OwnPrGuardSpec
+    carrying the same-repo closing issue number or None; check 3 (the mergeable guard) and the red check
+    (the WIP-full and RED guards) add their own guards on top of this shared spec."""
+    if (pr.get("author") or {}).get("login") != L.BOT: return OwnPrGuardSpec(False)
     issues = _same_repo_issues(repo, pr)
     issue = issues[0] if issues else None
-    if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))): return None
-    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None   # a live driver owns the PR (check 2's rule); any live pid wins
-    return issue if issue is not None else NO_ISSUE
+    if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))):
+        return OwnPrGuardSpec(False)
+    if issue is not None and driver_alive(states, L.Item(repo, issue)):   # a live driver owns the PR (check 2's rule); any live pid wins
+        return OwnPrGuardSpec(False)
+    return OwnPrGuardSpec(True, issue)
+
+GuardSpec = collections.namedtuple("GuardSpec", "issue guards_passed")
+
+def _own_pr_guard_spec(repo, pr, states):
+    """Check 3's gh-free guards as a GuardSpec: the shared own-PR guard spec (own_pr_guard_spec -- bot author,
+    not excluded, no live driver) plus the check-3-only mergeable guard (the PR must be mergeable). Carries
+    .issue (the same-repo closing issue number, or None when the PR closes no same-repo issue) plus
+    .guards_passed (True exactly when every guard passed). Unlike _own_pr_guards' bare None, the flag lets the
+    caller tell a failed guard apart from a guard-passed PR that closes no same-repo issue."""
+    spec = own_pr_guard_spec(repo, pr, states)
+    if not spec.ok or pr.get("mergeable") != "MERGEABLE": return GuardSpec(None, False)
+    return GuardSpec(spec.issue, True)
+
+def _own_pr_guards(repo, pr, states):
+    """Check 3's gh-free guards for one open PR: the guard specification's issue, or None when a guard failed
+    (the caller skips the PR: it is not an own bot PR, not mergeable, excluded, or owned by a live driver).
+    Note it is also None for a guard-passed PR that closes no same-repo issue (see _own_pr_guard_spec's flag)."""
+    return _own_pr_guard_spec(repo, pr, states).issue
 
 def checks_green(repo, pr, gh):
     """Check 3's green guard, the one gh call _own_pr_guards leaves out: the PR's required checks must be green
@@ -964,9 +991,12 @@ def _own_pr(repo, pr, ctx, up, busy, review, index=None):
     (excluded items and live, progressing drivers are never commented on)."""
     states, gh = ctx.states, ctx.gh
     states = states if states is not None else L.all_states()
-    issue = _own_pr_guards(repo, pr, states)
-    if issue is None: return None   # a guard failed (not an own bot PR, not mergeable, excluded, or owned by a live driver)
-    if issue is NO_ISSUE: issue = None   # every guard passed but the PR closes no same-repo issue: continue with issue=None
+    spec = _own_pr_guard_spec(repo, pr, states)
+    if not spec.guards_passed:
+        # a failed guard (not an own bot PR, not mergeable, excluded, or owned by a live driver): skip the PR;
+        # issue is None only here and when every guard passed but the PR closes no same-repo issue (it continues)
+        return None
+    issue = spec.issue
     if not checks_green(repo, pr, gh): return None
     hold = _own_pr_hold(repo, pr, issue, gh)
     if hold is not None:
@@ -1016,11 +1046,9 @@ def _own_pr_red(repo, pr, ctx, index=None):
       RED_MARK comment."""
     gh, states, clock, log = ctx.gh, ctx.states, ctx.clock, ctx.log
     states = states if states is not None else L.all_states()
-    if (pr.get("author") or {}).get("login") != L.BOT: return None
-    issues = _same_repo_issues(repo, pr)
-    issue = issues[0] if issues else None
-    if excluded(L.Item(repo, pr["number"])) or (issue is not None and excluded(L.Item(repo, issue))): return None
-    if issue is not None and driver_alive(states, L.Item(repo, issue)): return None
+    spec = own_pr_guard_spec(repo, pr, states)   # the shared own-PR guard order (bot author, not excluded, no live driver)
+    if not spec.ok: return None
+    issue = spec.issue
     if issue is not None and wip_full(states, repo): return None
     cs = gh_json(gh, ["pr", "checks", str(pr["number"]), "-R", f"{L.ORG}/{repo}", "--json", "name,bucket,link"], "gh pr checks failed")
     if L.MergeGate(cs, L.REQUIRED.get(repo)).required_state() != L.CheckState.RED: return None

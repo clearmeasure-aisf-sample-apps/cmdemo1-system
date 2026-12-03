@@ -876,9 +876,9 @@ class OwnPrGuardsDecomposition(unittest.TestCase):
         self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, self.LIVE_STATES))
         # all guards pass: returns the same-repo closing issue number
         self.assertEqual(W._own_pr_guards(self.REPO, self.PR, []), 99)
-        # all guards pass, but the PR closes no same-repo issue: returns the NO_ISSUE sentinel (not None)
+        # all guards pass, but the PR closes no same-repo issue: returns None
         pr_no_issue = dict(self.PR, closingIssuesReferences=[])
-        self.assertIs(W._own_pr_guards(self.REPO, pr_no_issue, []), W.NO_ISSUE)
+        self.assertIsNone(W._own_pr_guards(self.REPO, pr_no_issue, []))
 
     def test_checks_green_makes_one_gh_json_call_and_returns_mergegate_green(self):
         calls = []
@@ -928,6 +928,53 @@ class OwnPrGuardsDecomposition(unittest.TestCase):
         expected = (f"Review \u2192 Merged\n\nReview: PASS (watchdog independent review on the {label}). Squash-merged PR "
                     f"#{pr_number} with --match-head-commit {str(head_ref_oid)[:8]} (the branch stays for the record).")
         self.assertEqual(body, expected)
+
+class OwnPrGuardSpec(unittest.TestCase):
+    """Pins the new shared guard specification helper W._own_pr_guard_spec: for one open PR it evaluates
+    check 3's gh-free guards (bot author, mergeable, the PR and its closing issue not excluded, and no live
+    driver on the closing issue -- the same guard order as _own_pr_guards) and returns a guard-spec object
+    carrying .issue (the same-repo closing issue number, or None when the PR closes no same-repo issue) plus
+    .guards_passed (True exactly when every guard passed). Unlike _own_pr_guards' bare None, the flag lets the
+    caller tell a failed guard apart from a guard-passed PR that closes no same-repo issue. These tests may
+    fail until the code task lands."""
+
+    REPO = "cmdemo1-workorders"
+    PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
+          "mergeable": "MERGEABLE", "closingIssuesReferences": [{"number": 99}]}
+    LIVE_STATES = [("run", {"repo": REPO, "issue": 99, "pid": os.getpid(), "stage": "implement",
+                             "progress_at": L.now().isoformat()})]
+
+    def test_human_authored_pr_fails_the_author_guard(self):
+        spec = W._own_pr_guard_spec(self.REPO, dict(self.PR, author={"login": "some-human"}), [])
+        self.assertFalse(spec.guards_passed)
+        self.assertIsNone(spec.issue)
+
+    def test_excluded_pr_number_or_excluded_closing_issue_fails(self):
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item(self.REPO, self.PR["number"])}):
+            spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
+        self.assertFalse(spec.guards_passed)   # an excluded PR number
+        self.assertIsNone(spec.issue)
+        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item(self.REPO, 99)}):
+            spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
+        self.assertFalse(spec.guards_passed)   # an excluded closing issue
+        self.assertIsNone(spec.issue)
+
+    def test_closing_issue_with_a_live_driver_fails(self):
+        spec = W._own_pr_guard_spec(self.REPO, self.PR, self.LIVE_STATES)
+        self.assertFalse(spec.guards_passed)
+        self.assertIsNone(spec.issue)
+
+    def test_bot_pr_closing_a_same_repo_issue_passes_and_returns_the_issue(self):
+        spec = W._own_pr_guard_spec(self.REPO, self.PR, [])
+        self.assertTrue(spec.guards_passed)
+        self.assertEqual(spec.issue, 99)
+
+    def test_bot_pr_closing_no_same_repo_issue_passes_with_issue_none(self):
+        pr_no_issue = dict(self.PR, closingIssuesReferences=[])
+        spec = W._own_pr_guard_spec(self.REPO, pr_no_issue, [])
+        self.assertTrue(spec.guards_passed)
+        self.assertIsNone(spec.issue)
+
 
 class PiReviewDefault(unittest.TestCase):
     """Check 3's default review runner: one run-task on the given (non-author) GPU with the diff in the prompt;
@@ -1751,56 +1798,6 @@ class PrCheckResult(unittest.TestCase):
         r2 = W.PrCheckResult(kinds=("acted", "waiting"))
         r2.add("waiting", "cmdemo1-workorders PR #200")
         self.assertEqual(r2.summary(), "waiting: cmdemo1-workorders PR #200")
-
-
-class OwnPrGuardSentinel(unittest.TestCase):
-    """Pins the NO_ISSUE sentinel that _own_pr_guards returns when every guard passes but the PR closes no
-    same-repo issue (it keeps returning None when a guard fails and the issue number when every guard passes
-    with an issue), and that _own_pr branches on the sentinel instead of re-deriving the four guard predicates.
-    (cmdemo1-system#1197.)"""
-
-    REPO = "cmdemo1-workorders"
-    PR = {"number": 100, "author": {"login": L.BOT}, "headRefOid": "abc123def456",
-          "mergeable": "MERGEABLE", "closingIssuesReferences": [{"number": 99}]}
-    LIVE_STATES = [("run", {"repo": REPO, "issue": 99, "pid": os.getpid(), "stage": "implement",
-                             "progress_at": L.now().isoformat()})]
-
-    def test_no_issue_is_a_distinct_sentinel_not_none(self):
-        self.assertIsNot(W.NO_ISSUE, None)
-
-    def test_guard_failure_returns_none_not_the_sentinel(self):
-        # human-authored PR
-        self.assertIsNone(W._own_pr_guards(self.REPO, dict(self.PR, author={"login": "some-human"}), []))
-        # CONFLICTING mergeable PR
-        self.assertIsNone(W._own_pr_guards(self.REPO, dict(self.PR, mergeable="CONFLICTING"), []))
-        # excluded PR number
-        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 100)}):
-            self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, []))
-        # excluded closing issue
-        with mock.patch.object(W, "EXCLUDED", W.EXCLUDED | {L.Item("cmdemo1-workorders", 99)}):
-            self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, []))
-        # closing issue with a live driver
-        self.assertIsNone(W._own_pr_guards(self.REPO, self.PR, self.LIVE_STATES))
-
-    def test_all_guards_pass_with_issue_returns_the_issue_number(self):
-        self.assertEqual(W._own_pr_guards(self.REPO, self.PR, []), 99)
-
-    def test_all_guards_pass_no_same_repo_issue_returns_the_sentinel(self):
-        pr_no_issue = dict(self.PR, closingIssuesReferences=[])
-        self.assertIs(W._own_pr_guards(self.REPO, pr_no_issue, []), W.NO_ISSUE)
-
-    def test_own_pr_skips_a_guard_failed_pr_and_proceeds_on_a_no_issue_bot_pr(self):
-        # a guard-failed PR (human author) is skipped: _own_pr returns None without reaching checks_green
-        with mock.patch.object(W, "checks_green", lambda *a, **k: (_ for _ in ()).throw(AssertionError("checks_green must not run on a guard-failed PR"))):
-            self.assertIsNone(W._own_pr(self.REPO, dict(self.PR, author={"login": "some-human"}), W.WatchdogContext(), set(), set(), lambda *a: None))
-        # a no-issue bot PR passes the guards (NO_ISSUE) and proceeds to checks_green (issue is None downstream)
-        seen = {}
-        def fake_checks_green(repo, pr, gh):
-            seen["issue"] = None   # the no-issue case: checks_green is reached (the guard passed)
-            return False          # red checks: _own_pr returns None after checks_green
-        with mock.patch.object(W, "checks_green", fake_checks_green):
-            W._own_pr(self.REPO, dict(self.PR, closingIssuesReferences=[]), W.WatchdogContext(), set(), set(), lambda *a: None)
-        self.assertIn("issue", seen)   # checks_green ran: the PR was not skipped as a guard failure
 
 
 class StalledBody(unittest.TestCase):
