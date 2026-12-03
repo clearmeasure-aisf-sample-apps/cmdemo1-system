@@ -3277,6 +3277,33 @@ class ParseJsonObj(unittest.TestCase):   # item_loop.py: one module-level helper
         self.assertEqual(L.parse_json_obj("{1,"), {})   # truncated, not valid JSON
 
 
+class GhGraphqlProjectNodes(unittest.TestCase):   # item_loop.py: one module-level helper parses projectItems.nodes from a GraphQL gh reply
+    """gh_graphql_project_nodes parses the projectItems.nodes list from a GraphQL reply, returning the parsed
+    list (or [] for an empty nodes list), or None for empty/None stdout, stdout that is not valid JSON, or a
+    reply missing the expected keys."""
+
+    def test_parses_the_nodes_list(self):
+        reply = '{"data":{"repository":{"issue":{"projectItems":{"nodes":[{"id":"I1","project":{"id":"P"}}]}}}}}'
+        self.assertEqual(L.gh_graphql_project_nodes(reply), [{"id": "I1", "project": {"id": "P"}}])
+
+    def test_empty_nodes_list_is_an_empty_list(self):
+        reply = '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}}}}'
+        self.assertEqual(L.gh_graphql_project_nodes(reply), [])
+
+    def test_invalid_json_is_none(self):
+        self.assertIsNone(L.gh_graphql_project_nodes("not json"))
+
+    def test_empty_or_none_stdout_is_none(self):
+        self.assertIsNone(L.gh_graphql_project_nodes(""))
+        self.assertIsNone(L.gh_graphql_project_nodes(None))
+
+    def test_missing_keys_is_none(self):
+        self.assertIsNone(L.gh_graphql_project_nodes('{"data":{}}'))
+
+    def test_null_repository_is_none(self):
+        self.assertIsNone(L.gh_graphql_project_nodes('{"data":{"repository":null}}'))
+
+
 class TestItemGithub(unittest.TestCase):
     """cmdemo1-system#1135: ItemGithub is unit-testable in isolation with a fake runner and no network: comment
     pacing (never two comments within a minute), issue vs PR target, board lookup caching item_id, missing board

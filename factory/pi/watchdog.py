@@ -180,6 +180,14 @@ def gh_json(gh, args, what):
     if r.returncode != 0: raise RuntimeError(r.stdout or what + " failed")
     return json.loads(r.stdout or "[]")
 
+def gh_out(gh, args, what):
+    """One gh call whose stdout is plain text: raises RuntimeError (with gh's output, or `what` -- the complete
+    fallback message, unlike gh_json's `what` + " failed") on a non-zero exit and returns the stdout ("" when the
+    CLI printed nothing)."""
+    r = gh(args)
+    if r.returncode != 0: raise RuntimeError(r.stdout or what)
+    return r.stdout or ""
+
 def iter_open_prs(repos, gh, log, tag, fields, failed):
     """The shared per-repo open-PR list loop (cmdemo1-system#1197): for each repo in `repos` (in order) it
     issues the check's exact `gh pr list --state open` call (one call per repo, `--json fields`), and yields
@@ -359,16 +367,15 @@ PR_LIST_FIELDS = "number,body,closingIssuesReferences,headRefOid"
 
 def issue_comments(repo, n, gh):
     """One item's journal, newest included: the `gh api --paginate` issue/PR comment list as [{body, created_at}]"""
-    r = gh(["api", "--paginate", f"repos/{L.ORG}/{repo}/issues/{n}/comments?per_page=100",
-            "--jq", ".[] | {body, created_at}"])
-    if r.returncode != 0: raise RuntimeError(r.stdout or "gh api comments failed")
-    return _json_lines(r.stdout)
+    out = gh_out(gh, ["api", "--paginate", f"repos/{L.ORG}/{repo}/issues/{n}/comments?per_page=100",
+                      "--jq", ".[] | {body, created_at}"], "gh api comments failed")
+    return _json_lines(out)
 
 def head_commit_at(repo, pr, gh):
     """Committer time of the PR's head commit (one REST call, only for a PR that already has a stale FAIL)."""
-    r = gh(["api", f"repos/{L.ORG}/{repo}/commits/{pr['headRefOid']}", "--jq", ".commit.committer.date"])
-    if r.returncode != 0 or not (r.stdout or "").strip(): raise RuntimeError(r.stdout or "head commit lookup failed")
-    return r.stdout.strip()
+    out = gh_out(gh, ["api", f"repos/{L.ORG}/{repo}/commits/{pr['headRefOid']}", "--jq", ".commit.committer.date"], "head commit lookup failed")
+    if not (out or "").strip(): raise RuntimeError(out or "head commit lookup failed")
+    return out.strip()
 
 def driver_alive(states, item, alive=None, index=None):
     """True when any driver run for the item has a live pid: a running driver (mid-fix, waiting on CI or a review
@@ -463,10 +470,15 @@ def main_state(runs):
     return ("unknown", [])
 
 def head_runs(repo, gh):
-    """(sha, runs) for the default-branch head: its sha, then that sha's push runs (st_main's query)."""
-    r = gh(["api", f"repos/{L.ORG}/{repo}/commits/main", "--jq", ".sha"])
-    sha = (r.stdout or "").strip()
-    if r.returncode != 0 or not SHA_RE.match(sha): raise RuntimeError("default-branch head lookup failed: " + (r.stdout or ""))
+    """(sha, runs) for the default-branch head: its sha, then that sha's push runs (st_main's query).
+    The head commit lookup routes through gh_out; every failure keeps the 'default-branch head lookup
+    failed: ' prefix (also on a non-zero rc with output), so gh_out's raise is re-raised prefixed."""
+    try:
+        out = gh_out(gh, ["api", f"repos/{L.ORG}/{repo}/commits/main", "--jq", ".sha"], "")
+    except RuntimeError as e:
+        raise RuntimeError("default-branch head lookup failed: " + str(e))
+    sha = out.strip()
+    if not SHA_RE.match(sha): raise RuntimeError("default-branch head lookup failed: " + out)
     runs = gh_json(gh, ["api", f"repos/{L.ORG}/{repo}/actions/runs?head_sha={sha}&event=push&per_page=50",
                         "--jq", "[.workflow_runs[]|{id,name,status,conclusion}]"], "gh api actions/runs")
     return sha, runs
@@ -627,10 +639,9 @@ def bot_enhancement_count(repos, gh, states=None):
     idx = state_index(states)   # the (repo, int(issue)) index built once from states
     total, titles = 0, set()
     for repo in repos:
-        r = gh(["api", "--paginate", f"repos/{L.ORG}/{repo}/issues?state=open&labels={','.join(ENH_LABELS)}&assignee={L.BOT}&per_page=100",
-                "--jq", ".[] | select(.pull_request == null) | {number,title}"])
-        if r.returncode != 0: raise RuntimeError(r.stdout or "open enhancement issue lookup failed")
-        for it in _json_lines(r.stdout):
+        out = gh_out(gh, ["api", "--paginate", f"repos/{L.ORG}/{repo}/issues?state=open&labels={','.join(ENH_LABELS)}&assignee={L.BOT}&per_page=100",
+                        "--jq", ".[] | select(.pull_request == null) | {number,title}"], "open enhancement issue lookup failed")
+        for it in _json_lines(out):
             t = str(it.get("title") or "").strip()
             if t: titles.add(t.lower())
             if alive_progressing(state_for(states, L.Item(repo, it.get("number")), index=idx)):
