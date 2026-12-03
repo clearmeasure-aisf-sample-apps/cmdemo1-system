@@ -1061,6 +1061,84 @@ class OwnPrGuardSpec(unittest.TestCase):
         self.assertIsNone(spec.issue)
 
 
+class _ReviewPromptHelper(unittest.TestCase):
+    """_review_prompt: the full prompt written to tmpdir/prompt.md — header naming L.ORG/repo, the issue section
+    only when issue_body is non-empty, the PR body, the diff in a ```diff fence, trunc_note verbatim right after the
+    closing fence, and the one-bullet-per-problem instructions naming the findings file. Byte-pinned."""
+
+    def test_full_prompt_byte_identical(self):
+        repo, pr = "cmdemo1-workorders", 100
+        issue_body, pr_body = "the issue body\n", "the PR body\n"
+        diff, trunc_note = "diff --git a/a b/b\n+line", ""
+        with tempfile.TemporaryDirectory() as d:
+            W._review_prompt(repo, pr, issue_body, pr_body, diff, trunc_note, d)
+            with open(os.path.join(d, "prompt.md")) as f:
+                got = f.read()
+            full = f"{L.ORG}/{repo}"
+            out = os.path.join(d, "independent-review.md")
+            expected = (f"Independent code review of {full} PR #{pr} (watchdog check 3). You did not write this code. "
+                       "Change NO files.\n\n"
+                       + (f"The issue:\n{issue_body}\n\n" if issue_body else "")
+                       + f"The PR body:\n{pr_body}\n\n"
+                       + f"Diff against the default branch:\n```diff\n{diff}\n```"
+                       + trunc_note + "\n\n"
+                       + "Check: every criterion is met by the code and its tests; tests are real (none skipped, deleted or "
+                       "weakened); the repository's AGENTS.md / CLAUDE.md rules hold; the code is easy to read (names, small "
+                       "methods, no duplication); no secret, credential or production-setup change. Write one bullet per "
+                       f"problem to {out} (or `- No findings.`). End your reply with PASS when there is no blocking problem, "
+                       "otherwise FAIL.")
+            self.assertEqual(got, expected)
+
+    def test_empty_issue_body_omits_section(self):
+        repo, pr = "cmdemo1-workorders", 100
+        issue_body, pr_body = "", "the PR body\n"
+        diff, trunc_note = "diff --git a/a b/b\n+line", ""
+        with tempfile.TemporaryDirectory() as d:
+            W._review_prompt(repo, pr, issue_body, pr_body, diff, trunc_note, d)
+            with open(os.path.join(d, "prompt.md")) as f:
+                got = f.read()
+            self.assertNotIn("The issue:", got)
+            self.assertIn("The PR body:", got)
+
+    def test_trunc_note_appended_after_diff_fence(self):
+        repo, pr = "cmdemo1-workorders", 100
+        issue_body, pr_body = "the issue body\n", "the PR body\n"
+        diff = "diff --git a/a b/b\n+line"
+        trunc_note = ("\nNOTE: the diff above is truncated at REVIEW_DIFF_LIMIT (24000 chars); the cut leaves out: b.py. "
+                      "The truncation itself is not a finding.")
+        with tempfile.TemporaryDirectory() as d:
+            W._review_prompt(repo, pr, issue_body, pr_body, diff, trunc_note, d)
+            with open(os.path.join(d, "prompt.md")) as f:
+                got = f.read()
+            self.assertIn("```" + trunc_note, got)   # the closing fence is immediately followed by the note
+
+
+class _ParseReviewRecordHelper(unittest.TestCase):
+    """W._parse_review_record(stdout): the last valid JSON record dict found by parsing each line of the raw
+    stdout string (or None) from the run-task runner call with json.loads, skipping lines that fail with
+    ValueError. Returns {} when stdout is None, empty, or no line parses. These tests may fail until the
+    helper exists (TDD)."""
+
+    def test_single_valid_line(self):
+        stdout = 'foo\n' + json.dumps({'result': 'PASS', 'gpu': 'ts3'}) + '\n'
+        self.assertEqual(W._parse_review_record(stdout), {'result': 'PASS', 'gpu': 'ts3'})
+
+    def test_last_valid_line_wins(self):
+        first = json.dumps({'result': 'FAIL', 'gpu': 'obs'})
+        second = json.dumps({'result': 'PASS', 'gpu': 'ts3'})
+        stdout = first + '\n' + second + '\n'
+        self.assertEqual(W._parse_review_record(stdout), json.loads(second))
+
+    def test_none_stdout_returns_empty_dict(self):
+        self.assertEqual(W._parse_review_record(None), {})
+
+    def test_empty_stdout_returns_empty_dict(self):
+        self.assertEqual(W._parse_review_record(''), {})
+
+    def test_all_invalid_lines_returns_empty_dict(self):
+        self.assertEqual(W._parse_review_record('not json\nstill not json\n'), {})
+
+
 class PiReviewDefault(unittest.TestCase):
     """Check 3's default review runner: one run-task on the given (non-author) GPU with the diff in the prompt;
     the record's result and the findings file become the ReviewVerdict pair."""

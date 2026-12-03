@@ -825,6 +825,50 @@ def author_gpus(states, item, index=None):
     gs = [st.get("gpu")] + list(st.get("author_gpus") or [])
     return [g for g in dict.fromkeys(gs) if g in G.GPUS]
 
+def _view_body(r):
+    """The `--json body` payload of one pr/issue view: the "body" field (a list-of-one-object or dict
+    shape are both tolerated), or "" on a non-zero exit or any bad/absent body (a non-JSON parse or a
+    non-dict payload)."""
+    if r.returncode != 0: return ""
+    try:
+        d = json.loads(r.stdout or "{}")
+        if isinstance(d, list): d = d[0] if len(d) == 1 else {}
+        if not isinstance(d, dict): return ""
+        return str(d.get("body") or "")
+    except ValueError:
+        return ""
+
+def _review_prompt(repo, pr, issue_body, pr_body, diff, trunc_note, tmpdir):
+    """The full independent-review prompt pi_review writes to tmpdir/prompt.md: the header line naming
+    full = L.ORG/repo, the issue section only when issue_body is non-empty, the PR body, the scrubbed diff in a
+    ```diff fence, the truncation note verbatim right after the closing fence ("" when the diff was not cut), and the
+    one-bullet-per-problem instructions telling Pi to write findings to the findings file (tmpdir/independent-review.md)
+    and end its reply with PASS or FAIL. Writes scrub(prompt) to tmpdir/prompt.md and returns nothing."""
+    full = f"{L.ORG}/{repo}"
+    out = os.path.join(tmpdir, "independent-review.md")
+    prompt = (f"Independent code review of {full} PR #{pr} (watchdog check 3). You did not write this code. "
+              "Change NO files.\n\n"
+              + (f"The issue:\n{issue_body}\n\n" if issue_body else "")
+              + f"The PR body:\n{pr_body}\n\n"
+              + f"Diff against the default branch:\n```diff\n{diff}\n```"
+              + trunc_note + "\n\n"
+              + "Check: every criterion is met by the code and its tests; tests are real (none skipped, deleted or "
+              "weakened); the repository's AGENTS.md / CLAUDE.md rules hold; the code is easy to read (names, small "
+              "methods, no duplication); no secret, credential or production-setup change. Write one bullet per "
+              f"problem to {out} (or `- No findings.`). End your reply with PASS when there is no blocking problem, "
+              "otherwise FAIL.")
+    open(os.path.join(tmpdir, "prompt.md"), "w").write(scrub(prompt))
+
+def _parse_review_record(stdout):
+    """The last JSON-parseable line of `stdout` (the run-task runner's raw output string, None tolerated),
+    parsed with json.loads as a dict; lines that fail with ValueError are skipped. Returns {} when stdout
+    is None, empty, or no line parses."""
+    rec = {}
+    for line in (stdout or '').splitlines():
+        try: rec = json.loads(line)
+        except ValueError: continue
+    return rec
+
 def pi_review(repo, pr, issue, gpu, gh=None, runner=None):
     """Check 3's default review: one Pi task through run-task on `gpu` (the caller picked a non-author GPU). The
     prompt carries the issue, the PR body and the scrubbed diff; Pi changes no files, writes one bullet per
@@ -835,20 +879,8 @@ def pi_review(repo, pr, issue, gpu, gh=None, runner=None):
     runner = runner or (lambda cmd, **kw: subprocess.run(cmd, text=True, stdout=subprocess.PIPE,
                                                          stderr=subprocess.STDOUT, **kw))
     full = f"{L.ORG}/{repo}"
-    def _body(r):
-        """The `--json body` payload of one pr/issue view: the "body" field (a list-of-one-object or dict
-        shape are both tolerated), or "" on a non-zero exit or any bad/absent body (a non-JSON parse or a
-        non-dict payload)."""
-        if r.returncode != 0: return ""
-        try:
-            d = json.loads(r.stdout or "{}")
-            if isinstance(d, list): d = d[0] if len(d) == 1 else {}
-            if not isinstance(d, dict): return ""
-            return str(d.get("body") or "")
-        except ValueError:
-            return ""
-    pr_body = scrub(_body(gh(["pr", "view", str(pr), "-R", full, "--json", "body"]))[:BODY_LIMIT])
-    issue_body = scrub(_body(gh(["issue", "view", str(issue), "-R", full, "--json", "body"]))[:BODY_LIMIT]) \
+    pr_body = scrub(_view_body(gh(["pr", "view", str(pr), "-R", full, "--json", "body"]))[:BODY_LIMIT])
+    issue_body = scrub(_view_body(gh(["issue", "view", str(issue), "-R", full, "--json", "body"]))[:BODY_LIMIT]) \
         if issue is not None else ""
     full_diff = scrub((gh(["pr", "diff", str(pr), "-R", full]).stdout or ""))
     diff = full_diff[:REVIEW_DIFF_LIMIT]
@@ -871,26 +903,11 @@ def pi_review(repo, pr, issue, gpu, gh=None, runner=None):
                           "the cut leaves out no named file. The truncation itself is not a finding.")
     with tempfile.TemporaryDirectory(prefix="wd-review-") as d:
         out = os.path.join(d, "independent-review.md")
-        prompt = (f"Independent code review of {full} PR #{pr} (watchdog check 3). You did not write this code. "
-                  "Change NO files.\n\n"
-                  + (f"The issue:\n{issue_body}\n\n" if issue_body else "")
-                  + f"The PR body:\n{pr_body}\n\n"
-                  + f"Diff against the default branch:\n```diff\n{diff}\n```"
-                  + trunc_note + "\n\n"
-                  "Check: every criterion is met by the code and its tests; tests are real (none skipped, deleted or "
-                  "weakened); the repository's AGENTS.md / CLAUDE.md rules hold; the code is easy to read (names, small "
-                  "methods, no duplication); no secret, credential or production-setup change. Write one bullet per "
-                  f"problem to {out} (or `- No findings.`). End your reply with PASS when there is no blocking problem, "
-                  "otherwise FAIL.")
-        pf = os.path.join(d, "prompt.md")
-        open(pf, "w").write(scrub(prompt))
+        _review_prompt(repo, pr, issue_body, pr_body, diff, trunc_note, d)   # writes prompt.md into d
         r = runner([os.path.join(L.HERE, "run-task"), "--run-dir", d, "--cwd", d,
-                    "--task", f"watchdog-review-{repo}-{pr}", "--prompt-file", pf, "--gpu", gpu,
+                    "--task", f"watchdog-review-{repo}-{pr}", "--prompt-file", os.path.join(d, "prompt.md"), "--gpu", gpu,
                     "--timeout", str(G.PI_TASK_TIMEOUT_S)], timeout=G.PI_TASK_TIMEOUT_S + 600)
-        rec = {}
-        for line in (r.stdout or "").splitlines():
-            try: rec = json.loads(line)
-            except ValueError: continue
+        rec = _parse_review_record(r.stdout)
         findings = scrub(open(out).read()) if os.path.exists(out) else None
         return rec.get("result"), findings   # the bare pair: the caller maps it through L.review_verdict
 
