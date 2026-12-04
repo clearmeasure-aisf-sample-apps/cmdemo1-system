@@ -28,9 +28,7 @@ param probePath string = '/_healthcheck'
 @minValue(10)
 @maxValue(5000)
 @description('Requests one client address may send to the endpoint in one minute before it is answered with 429.')
-// Temporarily 20 (FCOS-21) to prove the WAF rate-limit mechanism after 300/min did not return 429
-// from this box (1,800 requests in 10s, 25+ min after the official RemoteAddr rule applied). Restore to 300 once proven.
-param rateLimitPerMinute int = 20
+param rateLimitPerMinute int = 300
 
 var profileName = 'afd-${slug}-${environmentName}'
 var endpointName = '${slug}-${environmentName}-${deployable}'
