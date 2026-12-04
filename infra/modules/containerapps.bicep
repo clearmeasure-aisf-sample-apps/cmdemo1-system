@@ -55,6 +55,15 @@ param applicationInsightsConnectionString string = ''
 @description('Origins whose pages may read the apps\' answers (CORS), GET only and without credentials; empty: no CORS policy. main.bicep passes * when the system has a dashboard, whose page probes each app\'s health path from the browser while it shows the app.')
 param corsAllowedOrigins array = []
 
+@description('Environments whose apps scale out on load (HTTP concurrency) instead of keeping one replica.')
+param autoscaleEnvironments array = ['tdd']
+@minValue(1)
+@maxValue(10)
+param autoscaleMaxReplicas int = 3
+@minValue(1)
+param autoscaleConcurrentRequests int = 50
+
+var autoscale = contains(autoscaleEnvironments, environmentName)
 var placeholderImage = 'mcr.microsoft.com/k8se/quickstart:latest'
 var placeholderPort = 80
 // Telemetry: the app's OpenTelemetry SDK exports to Application Insights with the Azure Monitor exporter whenever it
@@ -233,9 +242,24 @@ resource apps 'Microsoft.App/containerApps@2025-01-01' = [
             )
           }
         ]
+        // tdd takes traffic from the internet and is the environment the DoS review measured (cmdemo1-system #1030): an app
+        // there adds replicas, up to autoscaleMaxReplicas, when one replica has more than autoscaleConcurrentRequests
+        // requests in flight. The other environments keep one replica.
         scale: {
           minReplicas: d.alwaysOn ? 1 : 0
-          maxReplicas: 1
+          maxReplicas: autoscale ? autoscaleMaxReplicas : 1
+          rules: autoscale
+            ? [
+                {
+                  name: 'http-concurrency'
+                  http: {
+                    metadata: {
+                      concurrentRequests: string(autoscaleConcurrentRequests)
+                    }
+                  }
+                }
+              ]
+            : []
         }
       }
     }
