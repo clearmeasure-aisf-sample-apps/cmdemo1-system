@@ -136,6 +136,10 @@ resource wafPolicy 'Microsoft.Network/FrontDoorWebApplicationFirewallPolicies@20
     customRules: {
       rules: [
         {
+          // Official Front Door rate-limit match (Azure quickstart): every client except the
+          // documentation range 192.0.2.0/24. RequestUri operator Any, and later Contains / plus a
+          // RequestMethod rule, did not return 429 from this box (thousands of requests, 20+ minutes
+          // after each apply).
           name: 'RateLimitPerClient'
           enabledState: 'Enabled'
           priority: 100
@@ -143,33 +147,14 @@ resource wafPolicy 'Microsoft.Network/FrontDoorWebApplicationFirewallPolicies@20
           rateLimitDurationInMinutes: 1
           rateLimitThreshold: rateLimitPerMinute
           action: 'Block'
-          // Not operator 'Any': the rule written that way did not block (tdd, Dec 3 2026: 4,000 requests in a minute from one
-          // address, no 429, an hour after the policy existed). Every request URL contains a slash.
           matchConditions: [
             {
-              matchVariable: 'RequestUri'
-              operator: 'Contains'
-              negateCondition: false
-              matchValue: ['/']
-              transforms: []
-            }
-          ]
-        }
-        {
-          // The same limit, matched on the request method, in case the match on the URL is the one that does not apply.
-          name: 'RateLimitPerClientByMethod'
-          enabledState: 'Enabled'
-          priority: 110
-          ruleType: 'RateLimitRule'
-          rateLimitDurationInMinutes: 1
-          rateLimitThreshold: rateLimitPerMinute
-          action: 'Block'
-          matchConditions: [
-            {
-              matchVariable: 'RequestMethod'
-              operator: 'Equal'
-              negateCondition: false
-              matchValue: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
+              matchVariable: 'RemoteAddr'
+              operator: 'IPMatch'
+              negateCondition: true
+              matchValue: [
+                '192.0.2.0/24'
+              ]
               transforms: []
             }
           ]
