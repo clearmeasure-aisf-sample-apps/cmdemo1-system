@@ -143,12 +143,33 @@ resource wafPolicy 'Microsoft.Network/FrontDoorWebApplicationFirewallPolicies@20
           rateLimitDurationInMinutes: 1
           rateLimitThreshold: rateLimitPerMinute
           action: 'Block'
+          // Not operator 'Any': the rule written that way did not block (tdd, Dec 3 2026: 4,000 requests in a minute from one
+          // address, no 429, an hour after the policy existed). Every request URL contains a slash.
           matchConditions: [
             {
               matchVariable: 'RequestUri'
-              operator: 'Any'
+              operator: 'Contains'
               negateCondition: false
-              matchValue: []
+              matchValue: ['/']
+              transforms: []
+            }
+          ]
+        }
+        {
+          // The same limit, matched on the request method, in case the match on the URL is the one that does not apply.
+          name: 'RateLimitPerClientByMethod'
+          enabledState: 'Enabled'
+          priority: 110
+          ruleType: 'RateLimitRule'
+          rateLimitDurationInMinutes: 1
+          rateLimitThreshold: rateLimitPerMinute
+          action: 'Block'
+          matchConditions: [
+            {
+              matchVariable: 'RequestMethod'
+              operator: 'Equal'
+              negateCondition: false
+              matchValue: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
               transforms: []
             }
           ]
