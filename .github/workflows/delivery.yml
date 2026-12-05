@@ -39,11 +39,9 @@ jobs:
   delivery:
     runs-on: ubuntu-24.04
     environment: capabilities
-    # A run that holds group "delivery" this long is stuck (a normal one takes 2-6 minutes, 20 with the wait): end it
-    # so the runs queued behind it go (issue #1282).
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v6.0.1
 
       - name: Sign in to Octopus
         uses: OctopusDeploy/login@v2
@@ -51,15 +49,11 @@ jobs:
           server: ${{ vars.OCTOPUS_URL }}
           service_account_id: ${{ vars.OCTOPUS_SERVICE_ACCOUNT_ID }}
 
-      # The wait for running deployments is 15 minutes at most (it was 30, and while the factory deployed all the time a
-      # run waited all of it and the pushes behind it were cancelled: issue #1282). Every Octopus read gives up after 30
-      # seconds and two retries, and the step after 20 minutes.
       - name: Write delivery.json
         shell: pwsh
-        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/write-delivery.ps1 -Path "${{ runner.temp }}/delivery.json" -WaitMinutes 15
+        run: ./scripts/write-delivery.ps1 -Path "${{ runner.temp }}/delivery.json" -WaitMinutes 30
 
       # Cost comes after the wait for the deployments (an OIDC sign-in to Azure lasts an hour) and never holds the
       # delivery facts back: when the sign-in or the read fails, delivery.json is published all the same, the published
@@ -117,7 +111,6 @@ jobs:
       # One commit without a parent, made from the files alone (no checkout of the branch), as github-actions[bot] with
       # the token the checkout step kept. Each file is the one this run wrote when its content differs from the
       # published one (the time of generation aside), and the published one otherwise: also when this run wrote none.
-      # workitems.json is workflow "workitems"'s: this run writes none and keeps the published one.
       # Nothing is pushed when no file changed.
       - name: Publish on branch status
         env:
@@ -133,7 +126,7 @@ jobs:
           mkdir -p "$PUBLISHED"
           if [ -n "$(git ls-remote --heads origin status)" ]; then
             git fetch --quiet --depth=1 origin status
-            for file in delivery.json cost.json containers.json health-reports.json workitems.json; do
+            for file in delivery.json cost.json containers.json health-reports.json; do
               if git cat-file -e "FETCH_HEAD:$file" 2>/dev/null; then
                 git show "FETCH_HEAD:$file" > "$PUBLISHED/$file"
               fi
@@ -141,7 +134,7 @@ jobs:
           fi
           entries=""
           changed=""
-          for file in delivery.json cost.json containers.json health-reports.json workitems.json; do
+          for file in delivery.json cost.json containers.json health-reports.json; do
             if [ ! -s "$WRITTEN/$file" ]; then
               source="$PUBLISHED/$file"
             elif [ -f "$PUBLISHED/$file" ] && [ "$(facts "$WRITTEN/$file")" = "$(facts "$PUBLISHED/$file" 2>/dev/null || true)" ]; then
