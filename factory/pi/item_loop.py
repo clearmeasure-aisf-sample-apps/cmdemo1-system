@@ -823,15 +823,19 @@ def busy_gpus(states, me=None, alive=lambda pid: False):
     held = Counter(s.get("gpu") for k, s in b.items() if b.holds_gpu(k, s))
     return {g for g, n in held.items() if n >= G.GPUS.get(g, {}).get("slots", 1)}
 
-def gpu_for_item(rec, size, up, busy):
-    """(gpu, wait_why) for the gpu stage. A resumed item keeps the GPU recorded in state: take it when it is up,
-    otherwise wait for that GPU (never re-pick, never fall back to the pro5000 default). A new item picks a free
-    GPU of the right size; gpu=None means wait, and wait_why says for what."""
-    if rec:
-        if rec in up: return rec, None
-        return None, f"waiting for the recorded GPU {rec} (up: {', '.join(up) or 'none'})"
+def gpu_for_item(rec, size, up, busy, excluded=None):
+    """(gpu, wait_why) for the gpu stage. Reserved GPUs (`excluded`, None means G.excluded_gpus(); cmdemo1-system#926)
+    are removed from `up` first and are never picked. A resumed item keeps the GPU recorded in state: take it when it
+    is up, otherwise wait for that GPU (never fall back to the pro5000 default) -- unless the recorded GPU is reserved,
+    then it is ignored and a new GPU is picked like for a new item. A new item picks a free GPU of the right size;
+    gpu=None means wait, and wait_why says for what (naming the reserved GPUs)."""
+    excluded = G.excluded_gpus() if excluded is None else set(excluded)
+    up = [g for g in up if g not in excluded]
+    if rec and rec not in excluded:
+        return (rec, None) if rec in up else (None, f"waiting for the recorded GPU {rec} (up: {', '.join(up) or 'none'})")
     g = G.pick_gpu(size, up, busy)
-    return g, None if g else f"no free GPU for a {size} item (up: {', '.join(up) or 'none'})"
+    reserved = f"; reserved: {', '.join(sorted(excluded))}" if excluded else ""
+    return g, None if g else f"no free GPU for a {size} item (up: {', '.join(up) or 'none'}{reserved})"
 
 def _held_default(repo, issue):
     """The default held check for wip_counting: the real held() (defined below in the box-wide-state section).
