@@ -7,7 +7,8 @@ shared is one fake (fake_gh) in item_loop_test_fakes.py instead of a copy in eac
 Mocked self.gh, no network, nothing outside a TemporaryDirectory. test_item_loop.py re-exports the TestCase
 classes here so the CI command that names it still runs them.
 Run: python3 -m unittest factory/pi/test_ensure.py"""
-import json, os, sys, unittest
+import json, os, sys, tempfile, unittest
+from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import item_loop as L
 from item_loop_test_fakes import PLAN, fake_home, make_driver, driver_with_gh
@@ -199,3 +200,56 @@ class EnsurePrNumberParse(unittest.TestCase):   # cmdemo1-system#922: pr_number 
         for bad in ("", "not a number", "HTTP 404: Not Found", "42abc", None, "no open PR for that head"):
             self.assertIsNone(L.pr_number(bad))
 
+
+
+class NoNewIssuesTests(unittest.TestCase):
+    """Jeffrey, Dec 4 2026: no new work is generated for now. The driver files no follow-up issue (FOLLOWUP_MAX = 0) and no
+    issue at all while new issues are off: off by default (FACTORY_ALLOW_NEW_ISSUES unset) and off while the NO_NEW_ISSUES
+    file exists. Every test fails if any `gh issue create` (or any gh call) is made."""
+
+    FOLLOWUPS = [{"title": "Refactor: one status value object", "body": "the smell"}, {"title": "Refactor: second", "body": "b"}]
+
+    def creates(self, calls): return [c for c in calls if c.args[:2] == ["issue", "create"]]
+
+    def test_followups_are_listed_never_filed(self):
+        self.assertEqual(L.FOLLOWUP_MAX, 0)
+        with fake_home():
+            d, gh = driver_with_gh({}, repo="cmdemo1-system", issue=1)
+            d.file_followups(self.FOLLOWUPS)
+            self.assertEqual(gh.calls, [])   # no lookup, no create
+            self.assertEqual(d.s["followups_listed"], ["Refactor: one status value object", "Refactor: second"])
+            self.assertNotIn("followups", d.s)
+
+    def test_followups_are_not_filed_even_when_new_issues_are_allowed(self):
+        with fake_home(), mock.patch.dict(os.environ, {"FACTORY_ALLOW_NEW_ISSUES": "1"}):
+            self.assertFalse(L.new_issues_blocked())
+            d, gh = driver_with_gh({('issue', 'create'): (0, "https://github.com/x/y/issues/7\n"), ('api',): "[]"}, repo="cmdemo1-system", issue=1)
+            d.file_followups(self.FOLLOWUPS)
+            self.assertEqual(self.creates(gh.calls), [])
+
+    def test_new_followups_returns_nothing_for_a_zero_limit(self):
+        self.assertEqual(L.new_followups(self.FOLLOWUPS, []), [])
+        self.assertEqual(len(L.new_followups(self.FOLLOWUPS, [], limit=1)), 1)
+
+    def test_ensure_issue_is_off_by_default(self):
+        env = {k: v for k, v in os.environ.items() if k != "FACTORY_ALLOW_NEW_ISSUES"}
+        with fake_home(), mock.patch.dict(os.environ, env, clear=True):
+            self.assertTrue(L.new_issues_blocked())
+            d, gh = driver_with_gh({('issue', 'create'): (0, "https://github.com/x/y/issues/7\n")}, repo="cmdemo1-system", issue=1)
+            self.assertIsNone(d.ensure_issue("Fix forward: x is red", "b", "fix-forward", assignee=L.BOT))
+            self.assertEqual(gh.calls, [])
+
+    def test_ensure_issue_respects_the_no_new_issues_file(self):
+        with fake_home(), tempfile.NamedTemporaryFile() as flag, \
+                mock.patch.dict(os.environ, {"FACTORY_ALLOW_NEW_ISSUES": "1", "FACTORY_NO_NEW_ISSUES_FILE": flag.name}):
+            self.assertTrue(L.new_issues_blocked())
+            d, gh = driver_with_gh({('issue', 'create'): (0, "https://github.com/x/y/issues/7\n")}, repo="cmdemo1-system", issue=1)
+            self.assertIsNone(d.ensure_issue("A title", "b", "enhancement"))
+            self.assertEqual(gh.calls, [])
+
+    def test_ensure_issue_still_files_when_explicitly_allowed_and_no_flag(self):
+        with fake_home():
+            self.assertFalse(L.new_issues_blocked())
+            d, gh = driver_with_gh({('api',): "[]", ('issue', 'create'): (0, "https://github.com/x/y/issues/7\n")}, repo="cmdemo1-system", issue=1)
+            self.assertEqual(d.ensure_issue("A title", "b", "enhancement"), "7")
+            self.assertEqual(len(self.creates(gh.calls)), 1)

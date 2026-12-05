@@ -105,7 +105,13 @@ GPU_HOLDING_STAGES = ("pickup", "research", "implement", "local-verify", "pr", "
 # Never changed by an enhancement PR: credentials, secrets and production setup.
 PROTECTED_RE = re.compile(r"(?i)(^|/)(\.github/workflows|environments/prod|infra|octopus)/|(^|/)\.env(\.|$)|secret|"
                           r"credential|\.(pem|pfx|key)$|appsettings\.prod|keyvault|(^|/)nuget\.config$")
-FOLLOWUP_MAX = 5          # follow-up refactoring issues one item may file
+FOLLOWUP_MAX = 0          # follow-up refactoring issues one item may file: none (Jeffrey, Dec 4 2026: no new work is generated for now)
+NO_NEW_ISSUES_FILE = os.environ.get("FACTORY_NO_NEW_ISSUES_FILE", "/workspace/factory-pi/NO_NEW_ISSUES")   # box switch file: while it exists nothing files an issue
+
+def new_issues_blocked():
+    """True when the driver and watchdog must not create any GitHub issue. Disabled by default: an issue is filed only
+    when FACTORY_ALLOW_NEW_ISSUES=1 is set AND the NO_NEW_ISSUES switch file does not exist."""
+    return os.environ.get("FACTORY_ALLOW_NEW_ISSUES") != "1" or os.path.exists(os.environ.get("FACTORY_NO_NEW_ISSUES_FILE", NO_NEW_ISSUES_FILE))
 RESEARCH_MIN_CHARS = 300
 DRIVER_MARK = "<!-- factory-pi-driver -->"
 # Existing limits (operating-instructions): 2 Review FAILs, 3 infrastructure reruns; then a Blocker.
@@ -710,6 +716,7 @@ def with_research(body, research):
 
 def new_followups(items, existing_titles, limit=FOLLOWUP_MAX):
     """Follow-up refactoring issues to file: valid ones (title + body), not already open by title, at most `limit`."""
+    if limit <= 0: return []
     seen = {t.strip().lower() for t in existing_titles}; out = []
     for it in items or []:
         t = str(it.get("title") or "").strip(); b = str(it.get("body") or "").strip()
@@ -1902,7 +1909,11 @@ class Driver(Stages):
 
     def ensure_issue(self, title, body, label, repo=None, assignee=None, case_insensitive=True):
         """File a new open issue with `label` when no open issue already has that title, and return its
-        number; None when the title is already open (case-insensitive by default) or the create failed."""
+        number; None when the title is already open (case-insensitive by default), the create failed, or new issues
+        are blocked (new_issues_blocked: off by default, and off while the NO_NEW_ISSUES file exists)."""
+        if new_issues_blocked():
+            self.log(f"ensure_issue: new issues are off (FACTORY_ALLOW_NEW_ISSUES / NO_NEW_ISSUES); not filing: {title[:100]}")
+            return None
         full = f"{ORG}/{repo or self.repo}"
         r = self.gh("api", f"repos/{full}/issues?state=open&labels={label}&per_page=100", "--jq", "[.[].title]", check=False)
         titles = parse_json_list(r.stdout)
@@ -1915,19 +1926,11 @@ class Driver(Stages):
         return x.stdout.strip().rsplit("/", 1)[-1] if x.returncode == 0 and x.stdout.strip() else None
 
     def file_followups(self, items):
-        """File the research follow-ups: one ensure_issue per valid item (the helper dedupes against the open
-        issues itself), at most FOLLOWUP_MAX filed."""
-        made = []
-        for it in items or []:
-            t = str(it.get("title") or "").strip(); b = str(it.get("body") or "").strip()
-            if not t or not b: continue
-            n = self.ensure_issue(t[:120], f"{b}\n\nFound by the refactoring research of #{self.issue}. "
-                                         "Behavior unchanged; tests green; no test weakened.\n",
-                                label="enhancement", assignee=BOT)
-            if n:
-                made.append(n)
-                if len(made) == FOLLOWUP_MAX: break
-        if made: self.save(followups=made); self.log(f"follow-up refactoring issues: {', '.join(made)}")
+        """Research follow-ups are no longer filed as issues (FOLLOWUP_MAX = 0). The valid ones (title + body, deduped)
+        are only listed: saved in state.json as `followups_listed` and logged. The research journal comment and the PR
+        body already carry the findings, so nothing is lost."""
+        listed = [x["title"] for x in new_followups(items, [], limit=max(len(items or []), 1))]
+        if listed: self.save(followups_listed=listed); self.log(f"follow-ups listed, not filed ({len(listed)}): {'; '.join(listed)}")
 
     def research_text(self):
         f = os.path.join(self.run_dir, RESEARCH_FILE)

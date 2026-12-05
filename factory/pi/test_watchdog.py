@@ -95,14 +95,6 @@ class GhOut(unittest.TestCase):
         # unlike gh_json, gh_out's `what` is the complete fallback message: no extra " failed" suffix
         self.assertEqual(str(ctx.exception), "open enhancement issue lookup failed")
 
-    def test_bot_enhancement_count_folds_into_gh_out(self):
-        """The surviving inline rc-check idiom is gone: a failed open-enhancement lookup raises the same
-        RuntimeError as before (behavior unchanged at the folded site)."""
-        gh = lambda args: self._cp("", 1)
-        with self.assertRaises(RuntimeError) as ctx:
-            W.bot_enhancement_count(["cmdemo1-system"], gh, states=[])
-        self.assertEqual(str(ctx.exception), "open enhancement issue lookup failed")
-
     def test_head_runs_keeps_its_prefixed_message(self):
         """head_runs routes its head-commit lookup through gh_out: every failure keeps the 'default-branch
         head lookup failed: ' prefix, also on a non-zero rc with output."""
@@ -1373,11 +1365,10 @@ class FakeGh:
                 if "labels=fix-forward" in url:
                     if self.titles_rc == 0: return ok(json.dumps(self.titles))
                     return subprocess.CompletedProcess(args, self.titles_rc, "HTTP 502", "")
-                # the enhancement floor lookup: ENH_FLOOR open non-PR issues, so check 6 counts at least the floor
-                return ok("\n".join(json.dumps({"number": i, "title": "open"}) for i in range(W.ENH_FLOOR)))
+                return ok("")   # any other open-issue lookup: none open (check 6 is retired and no longer reads issues)
         raise AssertionError(args)
 
-no_prs = FakeGh()  # no prs, no comments; ENH_FLOOR open issues for /issues? queries; HEAD_SHA for /commits/main
+no_prs = FakeGh()  # no prs, no comments; no open issues for /issues? queries; HEAD_SHA for /commits/main
 
 class RedMainCheck(unittest.TestCase):
     """Check 4 (red_main_check): a red default-branch head (newest run per workflow on the head sha) sets
@@ -1577,296 +1568,38 @@ class OwnPrRedCheck(_GapperClean, unittest.TestCase):
         self.assertEqual(r, "ok")
 
 
-# ---------------------------------------------------------------- check 6: bot-enhancements floor
-class FakeEnhCli:
-    """Scripted fake GitHub CLI runner for bot_enhancements_check: records every argv, answers the open
-    enhancement REST lookup (`gh api repos/{ORG}/{repo}/issues?...`) with {number,title} lines per repo, and
-    answers `issue create` with a fake number/URL. Project item add/edit calls are recorded and answered ok
-    (the check must not use them in the no-op case)."""
+# ---------------------------------------------------------------- check 6: retired
+class BotEnhancementsRetired(unittest.TestCase):
+    """Check 6 (bot_enhancements_check) is retired: it never refills open enhancement issues. Whatever is open, it makes
+    no gh call at all (no lookup, no `issue create`, no project edit) and answers "ok"."""
 
-    def __init__(self, open_counts):
-        # open_counts maps repo -> number of open issues already labelled enhancement+cursor-pi-lane
-        self.open_counts = dict(open_counts)
-        self.calls = []          # every argv handed to the runner
-        self.jq = []             # the --jq value of every `api` call, in call order (the fake never runs jq)
-        self.creates = []        # argv of each `issue create`
-        self.bodies = []         # the --body-file content of each `issue create`, in creates order (read at call
-        # time: the check unlinks the temp body file before the run ends)
-        self.urls = []           # the created issue URL each `issue create` was answered with, in creates order
-        self.project = []        # argv of each project item add/edit
-        self.paginated = []      # the open-enhancement `api` URLs that carried `--paginate`
-        self._next = 9000
-
-    def _repo(self, args):
-        # the repo the call is about: a `--repo` flag or the `-R` short flag
-        for i, a in enumerate(args):
-            if a in ("--repo", "-R"):
-                return args[i + 1].split("/")[-1]
-        return None
-
-    def __call__(self, args):
-        self.calls.append(list(args))
-        ok = lambda out="": subprocess.CompletedProcess(args, 0, out, "")
-        if args[:1] == ["api"]:
-            # the open enhancement count lookup: repos/{ORG}/{repo}/issues?state=open&labels=...&assignee=...
-            if "--jq" in args:
-                self.jq.append(args[args.index("--jq") + 1])
-            url = next((a for a in args[1:] if a.startswith("repos/")), args[1] if len(args) > 1 else "")
-            m = re.search(r"repos/[^/]+/(cmdemo1-[a-z]+)/issues", url)
-            if m:
-                # the lookup must not rely on a single page: a repo with more than 100 open issues would
-                # otherwise be silently truncated (undercounting the floor and the title dedupe set).
-                assert "--paginate" in args, args
-                self.paginated.append(url)
-            n = self.open_counts.get(m.group(1), 0) if m else 0
-            return ok("\n".join(json.dumps({"number": i, "title": "open"}) for i in range(n)))
-        if args[:2] == ["issue", "create"]:
-            self._next += 1
-            repo = self._repo(args)
-            self.creates.append(args)
-            body = ""
-            if "--body-file" in args:
-                with open(args[args.index("--body-file") + 1]) as f: body = f.read()
-            self.bodies.append(body)
-            u = f"https://github.com/{L.ORG}/{repo}/issues/{self._next}"
-            self.urls.append(u)
-            return ok(u + "\n")
-        if args[:2] == ["project-item", "add"] or args[:2] == ["project", "item-add"]:
-            self.project.append(args); return ok()
-        if args[:2] == ["project-item", "edit"] or args[:2] == ["project", "item-edit"]:
-            self.project.append(args); return ok()
-        return ok()
-
-class BotEnhancementsCheck(unittest.TestCase):
-    """The bot-enhancements floor: the bot keeps at least FLOOR (3) open enhancement issues (labelled
-    enhancement+cursor-pi-lane, assigned to the bot) across the repos; a run tops the open count up to the
-    floor, capped at SIX issue creates across the whole run, and does nothing (no create, no project item)
-    when the floor is already met."""
-
-    def _run(self, cli, now=None):
-        logs = []
-        swaps = {}
-        if now is not None:
-            swaps[(L, "now")] = lambda: now
-        with fake_modules(swaps):
-            ctx = W.WatchdogContext(gh=cli, clock=lambda: now or T0, log=logs.append)
-            r = W.bot_enhancements_check(repos=W.REPOS, ctx=ctx, health=lambda: dict(HEALTHY))
-        return r, logs
-
-    def test_files_to_reach_floor(self):
-        # one open enhancement issue (cmdemo1-system), none elsewhere: floor 3 minus the 1 already open
-        # files exactly two more.
-        cli = FakeEnhCli({"cmdemo1-system": 1, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
-        self._run(cli)
-        self.assertEqual(len(cli.creates), 2)   # floor 3 minus the 1 already open
-
-    def test_capped_at_six_per_run(self):
-        # zero open everywhere: the run may top up, but never creates more than six issues in one run.
-        cli = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
-        self._run(cli)
-        self.assertLessEqual(len(cli.creates), 6)
-
-    def test_no_op_at_floor(self):
-        # at or above the floor: nothing is created and no project item is added or edited.
-        cli = FakeEnhCli({"cmdemo1-system": 3, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
-        self._run(cli)
-        self.assertEqual(cli.creates, [])
-        self.assertEqual(cli.project, [])
-
-    def test_filed_issue_shape_and_board_item(self):
-        # zero open everywhere: every filed issue carries both labels and the bot assignee, is filed from the pool
-        # (its body keeps the matching entry's substantive refactoring research), and each lands on project 679 in
-        # Todo: one item-add for that repo/issue, then an item-edit on the Status field.
-        cli = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
-        self._run(cli)
-        self.assertTrue(cli.creates)   # nothing is open and the pool is not empty
-        pool = {(e.repo, e.title): e.files for e in W.ENHANCEMENTS}
-        add_kinds = (("project-item", "add"), ("project", "item-add"))
-        edit_kinds = (("project-item", "edit"), ("project", "item-edit"))
-        adds = [a for a in cli.project if tuple(a[:2]) in add_kinds]
-        for args, body, url in zip(cli.creates, cli.bodies, cli.urls):
-            self.assertIn("--label", args)
-            self.assertIn("enhancement", args)
-            self.assertIn("cursor-pi-lane", args)
-            self.assertIn("--assignee", args)
-            self.assertIn(L.BOT, args)
-            self.assertIn("--title", args)
-            repo = cli._repo(args)
-            files = pool.get((repo, args[args.index("--title") + 1]))
-            self.assertIsNotNone(files)   # filed from the pool: (repo, title) matches a pool entry
-            self.assertGreaterEqual(L.research_head(body), 0)
-            self.assertTrue(L.research_ok(body, files))   # the same validator the driver's research stage uses
-            own = [a for a in adds if url in a]           # the board item-add for this repo/issue
-            self.assertEqual(len(own), 1)                 # exactly one per filed issue
-            self.assertIn("679", own[0])                  # organization project 679
-            self.assertIn(L.ORG, own[0])
-            i = cli.project.index(own[0])
-            edits_after = [a for a in cli.project[i + 1:] if tuple(a[:2]) in edit_kinds]
-            self.assertTrue(edits_after)                  # followed by an item-edit
-            self.assertTrue(any("--field-id" in e and L.STATUS_FIELD in e
-                                and ("Todo" in e or L.STATUS["Todo"] in e) for e in edits_after))
-
-    def test_pool_research_is_substantive(self):
-        # the pool is curated: every (repo, title, files, body) entry names files that exist in the repo (all in
-        # cmdemo1-system, where factory/, docs/ and scripts/ live) and already carries a substantive refactoring
-        # research section, so the pool can never regress to placeholder research.
-        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")   # the repository root
-        for e in W.ENHANCEMENTS:
-            self.assertEqual(e.repo, "cmdemo1-system")   # the pool's files must be verifiable in this repository
-            for f in e.files:
-                self.assertTrue(os.path.exists(os.path.join(root, f)), "pool entry %s names a missing file: %s" % (e.title, f))
-            self.assertTrue(L.research_ok(e.body, e.files),
-                            "pool entry %s#%s has no substantive refactoring research" % (e.repo, e.title))
-
-    def test_idempotent_no_duplicate_titles(self):
-        # an open enhancement whose title equals a pool entry's title (in a different case) is not re-filed:
-        # the dedupe is case-insensitive, like item_loop.ensure_issue
-        first = W.ENHANCEMENTS[0]
-        repo, title = first.repo, first.title
-        open_title = title.swapcase()   # the same title, a different case
-        counts = {"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0}
-        counts[repo] = 1
-        inner = FakeEnhCli(counts)
-        def cli(args):
-            url = next((a for a in args[1:] if a.startswith("repos/")), "")
-            if args[:1] == ["api"] and f"/{repo}/issues" in url:
-                inner.calls.append(list(args))
-                return subprocess.CompletedProcess(args, 0, json.dumps(
-                    {"number": 1, "title": open_title}), "")
-            return inner(args)
-        self._run(cli)
-        dups = [a for a in inner.creates if a[a.index("--title") + 1].lower() == title.lower()]
-        self.assertEqual(dups, [])                     # the pool entry is not re-filed
-        self.assertLessEqual(len(inner.creates), 2)    # the open one counts: at most floor-1 new issues
-
-    def test_alive_progressing_excluded_from_count(self):
-        # three open enhancements, one owned by a live, progressing driver (the Guards.test_skips_alive_progressing_items
-        # fixture: a live pid with progress within HEARTBEAT_MIN, injected on L.all_states): the check counts two,
-        # files one more, and never touches the in-flight item
-        at = T0
-        in_flight = 1
-        states = [("run1", {"repo": "cmdemo1-workorders", "issue": in_flight, "stage": "implement",
-                            "pid": os.getpid(),
-                            "progress_at": (at - dt.timedelta(seconds=60)).isoformat()})]
-        self.assertTrue(W.alive_progressing(states[0][1], at))   # the fixture really is live and progressing
-        cli = FakeEnhCli({"cmdemo1-workorders": 3, "cmdemo1-system": 0, "cmdemo1-dashboard": 0})
-        with fake_modules({(L, "all_states"): lambda: states, (L, "now"): lambda: at}):
-            ctx = W.WatchdogContext(gh=cli, clock=lambda: at, log=lambda s: None)
-            r = W.bot_enhancements_check(repos=W.REPOS, ctx=ctx, health=lambda: dict(HEALTHY))
-        self.assertEqual(len(cli.creates), 1)   # 3 open minus the in-flight one: counts 2, files one to the floor
-        touched = [a for a in cli.calls if f"issues/{in_flight}" in " ".join(a)]
-        self.assertEqual(touched, [])           # no comment on, create for or board item of the in-flight issue
-
-    def test_gh_failure_is_logged_not_raised(self):
-        # an `issue create` that comes back as a non-zero CompletedProcess never raises out of the check: an
-        # error line is logged (scrubbed) and the result string notes the failure
-        secret = "https://fake-pro5000.trycloudflare.com/v1"
-        cli = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
-        def gh(args):
-            if args[:2] == ["issue", "create"]:
-                return subprocess.CompletedProcess(args, 1, "gh: HTTP 500 at " + secret, "")
-            return cli(args)
-        r, logs = self._run(gh)   # the check did not raise
-        self.assertTrue(any("fail" in s.lower() for s in logs))
-        self.assertIn("[redacted]", "".join(logs))       # the logged error line is scrubbed
-        self.assertNotIn(secret, "".join(logs))
-        self.assertNotIn("trycloudflare", "".join(logs))
-        self.assertEqual(r, "filed: 0")                  # every create failed: nothing filed, the check did not raise
-
-    def test_open_enhancement_query_uses_parenthesised_select(self):
-        # the open-enhancement lookup's --jq must filter non-PR issues with `select(.pull_request == null)`:
-        # the unparenthesised `select(.pull_request)==null` parses as `(select(.pull_request)) == null`, emits
-        # nothing for every input (the count is always 0 and the title set always empty in production), so the
-        # query must carry the parenthesised comparison.
-        cli = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
-        self._run(cli)
-        # the open-enhancement REST lookups are `api` calls on the issues endpoint
-        api_calls = [a for a in cli.calls if a[:1] == ["api"]]
-        self.assertTrue(api_calls)
-        for j in cli.jq:
-            self.assertIn("select(.pull_request == null)", j)
-
-    def test_no_comment_without_action(self):
-        # at or above the floor (the no-op run) the runner never sees an `issue comment` call - and the check
-        # never comments at all, not even in the run where it does file issues
-        cli = FakeEnhCli({"cmdemo1-system": 3, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
-        self._run(cli)
-        self.assertEqual([a for a in cli.calls if a[:2] == ["issue", "comment"]], [])
-        cli2 = FakeEnhCli({"cmdemo1-system": 0, "cmdemo1-workorders": 0, "cmdemo1-dashboard": 0})
-        self._run(cli2)
-        self.assertTrue(cli2.creates)   # it did act
-        self.assertEqual([a for a in cli2.calls if a[:2] == ["issue", "comment"]], [])
-
-
-class BotEnhancementsDedupe(unittest.TestCase):
-    """Title dedupe in bot_enhancements_check: the open issues' titles (from the same lookup the count uses)
-    prevent re-filing a pool entry whose title is already open, and the floor count uses non-PR issues only.
-    The fake CLI runner records every argv and answers the open-enhancement `api` lookup by running the call's
-    --jq filter against a JSON list of issues with the system `jq` binary, so a precedence bug in the filter
-    (e.g. the unparenthesised `select(.pull_request)==null`) is caught. For any other call it returns
-    returncode 0 and an issue URL. `L.all_states` is patched to return [] so no driver counts as alive."""
-
-    def _cli(self, issues):
-        """A fake CLI runner that records every argv. For the open-enhancement `api` lookup it applies the
-        call's --jq filter to `issues` (a list of dicts) with the system jq binary and returns that stdout;
-        for any other call it returns returncode 0 and an issue URL."""
+    def run_check(self):
         calls = []
-        def cli(args):
-            calls.append(list(args))
-            if args[:1] == ["api"] and "--jq" in args:
-                filt = args[args.index("--jq") + 1]
-                p = subprocess.run(["jq", "-c", filt], input=json.dumps(issues),
-                                   capture_output=True, text=True)
-                return subprocess.CompletedProcess(args, p.returncode, p.stdout, p.stderr)
-            return subprocess.CompletedProcess(args, 0,
-                                               "https://github.com/%s/x/issues/9001\n" % L.ORG, "")
-        return cli, calls
-
-    def _run(self, issues):
-        cli, calls = self._cli(issues)
+        def gh(args):
+            calls.append(list(args)); raise AssertionError("check 6 must not call gh: %r" % (args,))
         logs = []
-        with fake_modules({(L, "all_states"): lambda: []}):
-            ctx = W.WatchdogContext(gh=cli, clock=lambda: T0, log=logs.append)
-            r = W.bot_enhancements_check(repos=W.REPOS, ctx=ctx, health=lambda: dict(HEALTHY))
-        return r, calls, logs
+        ctx = W.WatchdogContext(gh=gh, clock=lambda: 0, log=logs.append, states=[], index={})
+        return W.bot_enhancements_check(repos=W.REPOS, ctx=ctx, health=lambda: {}), calls, logs
 
-    def test_pool_title_already_open_is_not_refiled(self):
-        # one open non-PR issue whose title matches the first ENHANCEMENTS pool entry, plus two other non-PR
-        # issues: the dedupe skips the pool entry, and no `issue create` is issued for it.
-        first_title = W.ENHANCEMENTS[0].title
-        issues = [{"number": 1, "title": first_title},
-                  {"number": 2, "title": "another unrelated open issue"},
-                  {"number": 3, "title": "yet another unrelated open issue"}]
-        r, calls, _ = self._run(issues)
-        for argv in calls:
-            self.assertNotEqual(list(argv[:2]), ["issue", "create"],
-                                "pool title %r is already open; no issue create expected" % first_title)
+    def test_files_nothing_and_calls_no_gh(self):
+        r, calls, logs = self.run_check()
+        self.assertEqual(r, "ok"); self.assertEqual(calls, []); self.assertEqual(logs, [])
 
-    def test_three_unrelated_open_issues_meet_floor_no_create(self):
-        # three open non-PR issues with unrelated titles: count 3 >= ENH_FLOOR, so no create.
-        issues = [{"number": 1, "title": "unrelated open issue A"},
-                  {"number": 2, "title": "unrelated open issue B"},
-                  {"number": 3, "title": "unrelated open issue C"}]
-        self.assertLessEqual(W.ENH_FLOOR, 3, "precondition: ENH_FLOOR is at most 3")
-        r, calls, _ = self._run(issues)
-        self.assertEqual(r, "ok")
-        for argv in calls:
-            self.assertNotEqual(list(argv[:2]), ["issue", "create"],
-                                "floor is met; no issue create expected")
+    def test_the_refill_machinery_is_gone(self):
+        for name in ("ENHANCEMENTS", "ENH_FLOOR", "ENH_MAX_PER_RUN", "file_enhancement", "bot_enhancement_count", "Enhancement"):
+            self.assertFalse(hasattr(W, name), name)
 
-    def test_pr_in_open_list_does_not_break_parse(self):
-        # an open list containing one PR (has a pull_request key) and one non-PR issue still parses:
-        # returncode handling is unchanged — the check does not raise and the PR is excluded by the jq filter.
-        first_title = W.ENHANCEMENTS[0].title
-        issues = [{"number": 1, "title": first_title, "pull_request": {"url": "https://github.com/x/pull/1"}},
-                  {"number": 2, "title": "a regular non-PR issue"}]
-        r, calls, logs = self._run(issues)
-        # the check ran without raising; the PR was filtered out by the --jq (select(.pull_request == null))
-        # so only one non-PR issue is counted; no exception path was taken
-        self.assertNotEqual(r, None)
-        self.assertFalse(any("count failed" in s for s in logs),
-                         "the lookup should not have failed: %s" % logs)
+    def test_still_registered_so_the_check_list_keeps_its_shape(self):
+        self.assertIn(W.bot_enhancements_check, W.CHECKS)
 
+    def test_red_main_files_no_issue_while_new_issues_are_blocked(self):
+        gh_calls = []
+        def gh(args): gh_calls.append(list(args)); raise AssertionError("no gh call expected: %r" % (args,))
+        logs = []
+        with mock.patch.dict(os.environ, {"FACTORY_ALLOW_NEW_ISSUES": ""}):
+            self.assertTrue(L.new_issues_blocked())
+            self.assertFalse(W.file_fix_forward("cmdemo1-system", "cmdemo1-system main", "main is red", gh, logs.append))
+        self.assertEqual(gh_calls, []); self.assertTrue(any("new issues are off" in l for l in logs))
 
 class OwnPrRedEntry(unittest.TestCase):
     """Wiring: run_checks(own_prs=True) includes own_pr_red_check; the default does not."""

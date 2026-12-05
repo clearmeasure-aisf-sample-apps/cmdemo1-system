@@ -9,6 +9,11 @@ from dataclasses import dataclass, field
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import item_loop as L
 
+# New-issue filing is off by default (L.new_issues_blocked). The pre-existing tests exercise the filing code itself, so the
+# test process turns it on and points the switch file at a path that never exists; the tests of the off switch patch it back.
+os.environ["FACTORY_ALLOW_NEW_ISSUES"] = "1"
+os.environ["FACTORY_NO_NEW_ISSUES_FILE"] = os.path.join(tempfile.gettempdir(), "factory-test-no-such-NO_NEW_ISSUES")
+
 PLAN = {"repo": "cmdemo1-workorders", "issue": 1, "branch": "cm-ai-ops-bot/1-x", "files": ["src/A.cs"],
         "criteria": [{"text": "A works", "evidence_cmd": "dotnet test --filter A"}],
         "tasks": [{"name": "t1", "prompt": "Write test A"}], "verify_cmd": "dotnet build", "pr_title": "A"}

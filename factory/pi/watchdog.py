@@ -37,14 +37,9 @@ item_loop's red.json and files one `Fix forward: <repo> main is red` issue (labe
 unless one is open or the open-issue lookup failed; green clears that flag. Deploy keys (`<dep> <env>`) are never
 touched, no comment is posted, and the check never raises.
 
-Check 6 (bot_enhancements_check): the bot keeps at least ENH_FLOOR (3) open enhancement issues (labels
-enhancement + cursor-pi-lane, assigned to the bot) across the scope repos. One REST lookup per repo (non-PR issues
-only) counts the open ones whose driver is not alive and progressing -- an in-flight enhancement is not in the Todo
-queue and is left to its driver -- and the same lookup's titles feed the title dedupe. Below the floor the check
-files up to min(ENH_MAX_PER_RUN, ENH_FLOOR - count) entries of the curated ENHANCEMENTS pool in order (each body
-already carries a substantive `## Refactoring research` section), skipping entries whose title is already open, and
-puts each filed issue on organization project 679 in Todo. It never posts comments, never writes state.json, never
-touches the EXCLUDED items, and never raises.
+Check 6 (bot_enhancements_check) is retired (Jeffrey, Dec 4 2026: no new work is generated for now). It used to keep
+at least 3 open bot enhancement issues by refiling a curated pool; it now files nothing, reads nothing from GitHub
+and always answers "ok". The name stays registered so the check list and the callers keep their shape.
 
 Check 1: GPU health for pro5000, pro6000 (RTX PRO 6000), obs (RTX 5070 Ti) and ts3 (RTX 5060 Ti) via the gpu.py models list
 (read-only: one GET /models per GPU; it never starts, stops or warms a model server). A down GPU is
@@ -149,7 +144,7 @@ def state_index(states):
     O(1) item lookup in the watchdog shares (#1092), so the (repo, int(issue)) key is canonicalized in one place
     (str issue numbers normalize to int here). Returns a plain dict keyed by (repo, int(issue)) -- an L.Item is
     equal to and hashes like that tuple, so .get accepts either. Build it once per check run
-    (fix_handoff_check, own_green_prs_check, own_pr_red_check, bot_enhancement_count) and pass the index in.
+    (fix_handoff_check, own_green_prs_check, own_pr_red_check) and pass the index in.
     First entry wins on a duplicate (repo, issue), matching the old next(...) linear scan."""
     m = {}
     for _, s in states or []:
@@ -523,6 +518,8 @@ def file_fix_forward(repo, key, what, gh, log):
     driver's fix_forward_issue files it. Returns True only when an issue was created; a failed open-issue lookup
     creates nothing."""
     full = f"{L.ORG}/{repo}"; title = f"Fix forward: {key} is red"
+    if L.new_issues_blocked():
+        log("watchdog red-main: %s: new issues are off (FACTORY_ALLOW_NEW_ISSUES / NO_NEW_ISSUES), no issue filed for %s" % (repo, key)); return False
     try:
         titles = gh_json(gh, ["api", f"repos/{full}/issues?state=open&labels={FIX_FORWARD}&per_page=100",
                               "--jq", "[.[].title]"], "open fix-forward issue lookup")
@@ -565,182 +562,12 @@ def red_main_check(repos=REPOS, ctx=None, health=None):
             log("watchdog red-main: %s skipped: %s" % (repo, scrub(str(e))))
     return "ok" if not acted else "acted: " + ", ".join(acted)
 
-# ---------------------------------------------------------------- check 6: bot-enhancements floor
-ENH_LABELS = ("enhancement", "cursor-pi-lane")   # the two labels a bot enhancement issue carries
-ENH_FLOOR = 3         # at least this many open enhancement issues across the repos
-ENH_MAX_PER_RUN = 6   # never more issue creates than this in one run
-PROJECT_NUMBER = 679  # organization project 679 (L.PROJECT is its node id)
-
-@dataclass
-class Enhancement:
-    """One curated enhancement pool entry: the repo to file it in, its title, the real repo files it names and its
-    body (which already carries a substantive refactoring research section, item_loop.research_ok)."""
-    repo: str
-    title: str
-    files: list
-    body: str
-
-# The curated enhancement pool: Enhancement(repo, title, files, body). Every files entry is a real file in the repo,
-# and every body already carries a substantive refactoring research section (item_loop.research_ok), so a filed
-# enhancement never regresses to placeholder research.
-ENHANCEMENTS = [
-    Enhancement("cmdemo1-system", "Extract the timeout group-kill into one helper in runner.py", ["factory/pi/runner.py"],
-     "The driver, run-task and everything else that runs a local command goes through runner.py's run_cmd, and the\n"
-     "timeout path (SIGTERM, then SIGKILL to the whole process group, then re-reading whatever is still on the pipe)\n"
-     "is written inline inside run_cmd's except block. This item pulls that sequence into one small helper so run_cmd\n"
-     "stays one screen.\n\n"
-     "## Refactoring research\n\n"
-     "Read runner.py in full and traced every path through run_cmd's wait block.\n\n"
-     "- factory/pi/runner.py already owns the process-group rules once (#817/#839: start_new_session, killpg, reap in\n"
-     "  finally); the timeout branch is the only place the SIGTERM-then-SIGKILL-with-recommunicate sequence lives, and\n"
-     "  it is nested four levels deep, which is why run_cmd's docstring has to explain it twice.\n"
-     "- The sequence (kill the group, communicate with a short re-read, keep the collected output, re-raise\n"
-     "  TimeoutExpired carrying it) has no caller-specific branching, so it is one helper taking the Popen and the\n"
-     "  original TimeoutExpired and returning the collected output.\n"
-     "- Nothing changes observably: same signals, same order, same collected output on the exception; run-task's rc\n"
-     "  124 mapping and the driver's RuntimeError stay with the callers, as the module docstring requires.\n"
-     "- Only factory/pi/runner.py is touched; the existing timeout tests keep passing because the public contract\n"
-     "  (exception type, output) does not move.\n"),
-    Enhancement("cmdemo1-system", "One helper for the REST list JSON parses in item_loop.py", ["factory/pi/item_loop.py"],
-     "item_loop.py parses the same shape of GitHub CLI response in several places: a return-code check, then\n"
-     "`json.loads(r.stdout or \"[]\")` in its own try/except. This item collects that into one small helper so a bad\n"
-     "response is handled the same way everywhere the driver reads a list.\n\n"
-     "## Refactoring research\n\n"
-     "Grepped every `json.loads(r.stdout` site in the driver and read each call path.\n\n"
-     "- factory/pi/item_loop.py parses a REST list the same way at least five times (the board lookup, the checks\n"
-     "  lists, the open-issue title lookup, the workflow runs and the default-branch conclusion scan), each with its\n"
-     "  own rc check and its own `json.loads(r.stdout or \"[]\")` in a try/except ValueError.\n"
-     "- The variants differ only in what a bad stdout means: most read `[]`, while the board lookup parses an object\n"
-     "  and maps its KeyError/TypeError itself, so the helper stays one line (parse-or-empty for lists) and the board\n"
-     "  lookup keeps its own object parse.\n"
-     "- One small helper returning the parsed list (or []) when the rc is 0 shrinks the list call sites to one line\n"
-     "  each and moves the ValueError handling to one place.\n"
-     "- Only factory/pi/item_loop.py is touched; what each call site receives does not change, so the driver's tests\n"
-     "  keep passing unchanged.\n"),
-    Enhancement("cmdemo1-system", "Split step 1 of operating-instructions.md into per-wake-type sections",
-     ["factory/operating-instructions.md"],
-     "The factory bot reads factory/operating-instructions.md on every wake, and step 1 (decide cheaply, end early)\n"
-     "is one long numbered list in which the per-wake-type rules (issue-assigned, pr-merged backstop, CI nudge, Pi\n"
-     "driver items) are nested prose inside the steps. This item pulls each wake type's decision rules into their own\n"
-     "section so a rule change touches one place.\n\n"
-     "## Refactoring research\n\n"
-     "Read the file top to bottom and traced how the bot uses step 1 on each wake kind.\n\n"
-     "- factory/operating-instructions.md's step 1 interleaves the cheap-exit order with the per-wake-type decisions,\n"
-     "  and the Pi driver item block alone is a nested bullet tree inside list item 1.\n"
-     "- The per-wake-type rules are stable and orthogonal to the cheap-exit order, so each can be its own section that\n"
-     "  step 1 links to by name; the step list then states only the order (read the event, REST the item, board read,\n"
-     "  sweep).\n"
-     "- Nothing executable changes: the file is instructions, so the refactor is pure layout -- the same rules and the\n"
-     "  same order, one section per wake type.\n"
-     "- Only factory/operating-instructions.md is touched.\n"),
-    Enhancement("cmdemo1-system", "One row per file in the factory/README.md table", ["factory/README.md"],
-     "factory/README.md's table carries one row per top-level file, and the pi/ row is a single paragraph naming\n"
-     "every module in the folder. This item gives each pi/ module its own line in that row so a new module gets a new\n"
-     "line instead of a longer paragraph.\n\n"
-     "## Refactoring research\n\n"
-     "Read the README table and compared it with the files factory/pi/ actually holds.\n\n"
-     "- factory/README.md's pi/ table cell is one paragraph naming gpu.py, setup.sh, health.sh, run-task,\n"
-     "  usage-report, item_loop.py, its tests, scrub.py, runner.py and watchdog.py in running prose, so adding or\n"
-     "  renaming a module means editing the middle of a sentence.\n"
-     "- The paragraph already reads as a list (each module name followed by a short role), so it converts one-for-one\n"
-     "  into sub-bullets inside the same table row: name, role, the issue reference it carries.\n"
-     "- The other rows (operating-instructions.md, bootstrap.md) already fit one line each and stay as they are; the\n"
-     "  table keeps its two columns, so nothing about how the docs cross-reference the README changes.\n"
-     "- Only factory/README.md is touched.\n"),
-    Enhancement("cmdemo1-system", "One API helper for the Octopus calls in keep-queued-tasks.ps1", ["scripts/keep-queued-tasks.ps1"],
-     "scripts/keep-queued-tasks.ps1 turns Octopus's superseded-task cancellation off after every apply, and every\n"
-     "Invoke-RestMethod in it re-passes the same auth headers. This item wraps the signed-in call in one small helper.\n\n"
-     "## Refactoring research\n\n"
-     "Read the script end to end and counted every Octopus API call it makes.\n\n"
-     "- scripts/keep-queued-tasks.ps1 builds one $headers table (the Bearer token from the OCTOPUS_ACCESS_TOKEN\n"
-     "  environment variable) at the top and passes -Headers $headers on every Invoke-RestMethod -- the project\n"
-     "  lookup, the deployment settings GET/PUT, the runbook list and the runbook PUT -- so a header change would have\n"
-     "  to touch each call site.\n"
-     "- The calls differ only in verb and body (a GET returns a resource, the PUT sends ConvertTo-Json with\n"
-     "  application/json), so one function taking uri, method and an optional body can own the headers, the content\n"
-     "  type and the call, and each site shrinks to one line.\n"
-     "- The token itself stays exactly where it is (read once into $headers at the top); the helper only carries it, so\n"
-     "  nothing about how the script authenticates changes.\n"
-     "- Only scripts/keep-queued-tasks.ps1 is touched.\n"),
-]
-
-def bot_enhancement_count(repos, gh, states=None):
-    """Check 6's count, one REST call per repo: the open issues that carry both ENH_LABELS and the bot assignee\n"
-    "(non-PR only), read as {number,title} lines. Only an item whose driver is not alive and progressing counts (an\n"
-    "in-flight enhancement is not in the Todo queue and is left to its driver); the open titles from the same lookup\n"
-    "are returned for the title dedupe. Returns (count, open titles lower-cased); raises RuntimeError on a failed\n"
-    "lookup (the caller then files nothing, as file_fix_forward does on a failed lookup)."""
-    states = states if states is not None else L.all_states()
-    idx = state_index(states)   # the (repo, int(issue)) index built once from states
-    total, titles = 0, set()
-    for repo in repos:
-        out = gh_out(gh, ["api", "--paginate", f"repos/{L.ORG}/{repo}/issues?state=open&labels={','.join(ENH_LABELS)}&assignee={L.BOT}&per_page=100",
-                        "--jq", ".[] | select(.pull_request == null) | {number,title}"], "open enhancement issue lookup failed")
-        for it in _json_lines(out):
-            t = str(it.get("title") or "").strip()
-            if t: titles.add(t.lower())
-            if alive_progressing(state_for(states, L.Item(repo, it.get("number")), index=idx)):
-                continue
-            total += 1
-    return total, titles
-
-def file_enhancement(repo, title, body, gh, log):
-    """Check 6's file: one open enhancement issue (labels ENH_LABELS, the bot assignee, the scrubbed body from a\n"
-    "temp file, as file_fix_forward does), then its board item on organization project 679 in Todo: one project\n"
-    "item-add for the new repo/issue and one project item-edit on the Status field, the same field args\n"
-    "Driver.move_board_item uses. Returns the created issue number, or None when the create failed (nothing is filed\n"
-    "twice)."""
-    full = f"{L.ORG}/{repo}"
-    with gh_body_file(scrub(body), "wd-enh-") as p:
-        x = gh(["issue", "create", "-R", full, "--title", title, "--body-file", p]
-               + [a for lbl in ENH_LABELS for a in ("--label", lbl)] + ["--assignee", L.BOT])
-    if x.returncode != 0:
-        log("watchdog bot-enhancements: %s: issue create failed: %s" % (repo, scrub(x.stdout or "")))
-        return None
-    url = (x.stdout or "").strip()
-    m = re.search(r"/issues/(\d+)", url)
-    if not m:
-        log("watchdog bot-enhancements: %s: no issue number in the created URL: %s" % (repo, scrub(url)))
-        return None
-    number = int(m.group(1))
-    a = gh(["project", "item-add", str(PROJECT_NUMBER), "--owner", L.ORG, "--url", url])
-    if a.returncode != 0:
-        log("watchdog bot-enhancements: %s#%s: project item-add failed: %s" % (repo, number, scrub(a.stdout or "")))
-    e = gh(["project", "item-edit", "--project-id", L.PROJECT, "--url", url,
-            "--field-id", L.STATUS_FIELD, "--single-select-option-id", L.STATUS["Todo"]])
-    if e.returncode != 0:
-        log("watchdog bot-enhancements: %s#%s: project item-edit failed: %s" % (repo, number, scrub(e.stdout or "")))
-    return number
-
+# ---------------------------------------------------------------- check 6: retired (no refill of open enhancement issues)
 @register
 def bot_enhancements_check(repos=REPOS, ctx=None, health=None):
-    """Check 6: keep at least ENH_FLOOR open enhancement issues (labels ENH_LABELS, assigned to the bot) across the\n"
-    "repos. bot_enhancement_count takes one REST lookup per repo and counts only items whose driver is not alive and\n    "progressing (an in-flight enhancement is left to its driver); the same lookup's titles feed the dedupe. Below the\n    "floor the check files up to min(ENH_MAX_PER_RUN, ENH_FLOOR - count) ENHANCEMENTS pool entries in order, skipping\n    "entries whose title is already open (case-insensitive, idempotent) and repos outside `repos`. Each file is\n    "wrapped: a failure is logged (scrubbed) and the next entry is tried. The check never posts comments (it logs, as\n    "file_fix_forward does), never writes state.json, never touches the EXCLUDED items, and never raises."""
-    gh, clock, log = (ctx.gh, ctx.clock, ctx.log) if ctx is not None else (None, None, None)
-    log = log or print; gh = gh or gh_subprocess
-    try:
-        count, titles = bot_enhancement_count(repos, gh)
-    except Exception as e:
-        log("watchdog bot-enhancements: open enhancement count failed, nothing filed: %s" % scrub(str(e)))
-        return "ok"
-    need = min(ENH_MAX_PER_RUN, ENH_FLOOR - count)
-    if need <= 0:
-        return "ok"
-    filed = 0
-    for e in ENHANCEMENTS:
-        if filed >= need:
-            break
-        if e.repo not in repos or e.title.lower() in titles:
-            continue
-        try:
-            n = file_enhancement(e.repo, e.title, e.body, gh, log)
-        except Exception as ex:
-            log("watchdog bot-enhancements: %s: file failed for %s: %s" % (e.repo, e.title, scrub(str(ex))))
-            continue
-        if n is not None:
-            filed += 1
-            log("watchdog bot-enhancements: filed %s#%s: %s" % (e.repo, n, e.title))
-    return "filed: %d" % filed
+    """Check 6 is retired: it no longer keeps a floor of open enhancement issues and never creates an issue, a label or
+    a board item. It makes no gh call at all and returns "ok"."""
+    return "ok"
 
 # ---------------------------------------------------------------- check 3: own green, mergeable, unmerged PRs
 OWN_PR_LIST_FIELDS = "number,author,headRefOid,mergeable,closingIssuesReferences"

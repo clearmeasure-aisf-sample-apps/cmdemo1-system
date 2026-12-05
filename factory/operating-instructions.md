@@ -333,8 +333,9 @@ to read and maintainable"):**
   touched file why nothing is worth changing.
 - Small, in-scope refactors are done in the same PR first, with tests kept green and no test skipped, deleted or
   weakened; if verification stays red they are reverted and left to a follow-up.
-- Larger ones are filed as follow-up issues labeled `enhancement` and assigned to `cm-ai-ops-bot` (at most 5 per item,
-  no duplicate titles), so none are lost; they enter the pipeline below like any enhancement.
+- Larger ones are listed, not filed (since Dec 4 2026 the driver files no follow-up issues: `FOLLOWUP_MAX = 0`, and any issue
+  creation stays off unless `FACTORY_ALLOW_NEW_ISSUES=1` is set and the `NO_NEW_ISSUES` file does not exist). The research
+  journal and the PR body carry them, and state.json keeps their titles as `followups_listed`.
 - The independent review checks that the section exists and is substantive; missing or thin is a Review FAIL.
 
 **Independent review:** after the evidence passes, Pi on a **different GPU** than the one that wrote the code
@@ -351,8 +352,7 @@ A Pi hand-off (implement, fix, research) that has not really started (no model o
 Jeffrey, 20 Nov 2026 3:49pm CT: "start feeding it enhancements to the software continually - having it auto merge and
 deploy all the way through prod ensuring all green and quality along the way."
 
-Open issues labeled `enhancement` and assigned to `cm-ai-ops-bot` (including the follow-ups the refactoring research
-files) are worked end to end, with no human step, through the same driver and the same rules as any item:
+Open issues labeled `enhancement` and assigned to `cm-ai-ops-bot` (the follow-ups the refactoring research used to file are now only listed) are worked end to end, with no human step, through the same driver and the same rules as any item:
 
 1. Pickup under WIP 3 per repository (8 for dashboard) and one active item per GPU (above).
 2. PR with every required check green, Qodana zero new problems and Refactoring rationale green (hard gates), the

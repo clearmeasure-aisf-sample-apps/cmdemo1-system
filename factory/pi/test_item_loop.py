@@ -11,7 +11,7 @@ from item_loop_test_fakes import PLAN, PromptMentions, fake_home, fake_modules, 
 from test_item_loop_process_group import RunTaskTimeout, SharedTaskTimeout, RunCmdGroupKill, DriverShGroupKill, VerifyEvidenceRunCmd, GpuGate, SharedRunCmd   # #1021: the process-group kill family moved out; re-exported so the CI command that names this file still runs them
 from test_scrub import ScrubEnvValues, Scrubbing, SharedScrubModule, ScrubRuleGaps   # #1022: the scrub rule tests moved out; re-exported the same way
 from test_refactoring_research import RefactoringResearch, ResearchInnerH2, ResearchBodyInnerH2, ResearchHeadingLine   # #1027: the refactoring-research tests moved out; re-exported the same way
-from test_ensure import EnsureIssueTests, EnsurePrTests, EnsurePrNumberParse
+from test_ensure import EnsureIssueTests, EnsurePrTests, EnsurePrNumberParse, NoNewIssuesTests
 from test_claim_gate import BoardRead, ClaimWip, DriverGate   # #1295: the claim gate tests; re-exported so the CI command that names this file runs them
 from test_github import BuildCommand, RunOne, RetryRateLimit, WaitAlive, Shown   # #1134: the GhRunner isolation tests moved out; re-exported so the CI command that names this file runs them
 
