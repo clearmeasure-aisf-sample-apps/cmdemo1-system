@@ -714,6 +714,23 @@ def with_research(body, research):
     rest = body[end:]
     return body[:i] + research + ("\n\n" + rest if rest else "\n")   # keep the blank line before the driver's next H2
 
+def _as_list(v):
+    """v when it is a list, else [] (a string or object where a list belongs is no list of entries)."""
+    return v if isinstance(v, list) else []
+
+def load_followups(path):
+    """cmdemo1-system#1343: the research's follow-ups file as {"in_scope": [...], "followups": [...]} holding only the
+    object entries, plus how many entries were dropped. Pi sometimes writes plain strings instead of the
+    {name, prompt} / {title, body} objects the prompt asks for; those never reach a `.get` call. A missing,
+    unreadable or non-object file gives empty lists."""
+    try:
+        with open(path) as f: raw = json.load(f)
+    except Exception: raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+    kept = {k: [x for x in _as_list(raw.get(k)) if isinstance(x, dict)] for k in ("in_scope", "followups")}
+    dropped = sum(len(_as_list(raw.get(k))) for k in kept) - sum(len(v) for v in kept.values())
+    return kept, dropped
+
 def new_followups(items, existing_titles, limit=FOLLOWUP_MAX):
     """Follow-up refactoring issues to file: valid ones (title + body), not already open by title, at most `limit`."""
     if limit <= 0: return []

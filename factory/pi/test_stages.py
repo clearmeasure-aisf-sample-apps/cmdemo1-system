@@ -293,3 +293,48 @@ class StGpuInjectedCache(unittest.TestCase):   # the injected-cache st_gpu runs 
             L._HEALTH.now, L._HEALTH.health, L._HEALTH.at, L._HEALTH.h = old
         self.assertEqual(d.s["stage"], "pickup")
         self.assertEqual(d.s["gpu"], G.pick_gpu(G.classify_size(PLAN), list(G.GPUS), set()))
+
+class FollowupsFileShape(unittest.TestCase):   # cmdemo1-system#1343: string entries in refactoring-followups.json never crash research
+    MIXED = {"in_scope": ["rename x", {"name": "Extract helper", "prompt": "extract it"}],
+             "followups": ["a plain string", {"title": "Split module", "body": "why"}]}
+
+    def write(self, tmp, data):
+        p = os.path.join(tmp, L.FOLLOWUPS_FILE)
+        with open(p, "w") as f: f.write(data if isinstance(data, str) else json.dumps(data))
+        return p
+
+    def test_string_entries_are_dropped_and_object_entries_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kept, dropped = L.load_followups(self.write(tmp, self.MIXED))
+        self.assertEqual(kept, {"in_scope": [{"name": "Extract helper", "prompt": "extract it"}],
+                                "followups": [{"title": "Split module", "body": "why"}]})
+        self.assertEqual(dropped, 2)
+
+    def test_non_object_missing_or_broken_file_gives_empty_lists(self):
+        empty = {"in_scope": [], "followups": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(L.load_followups(self.write(tmp, ["just", "strings"])), (empty, 0))
+            self.assertEqual(L.load_followups(self.write(tmp, {"in_scope": "not a list"})), (empty, 0))
+            self.assertEqual(L.load_followups(self.write(tmp, "{not json")), (empty, 0))
+            self.assertEqual(L.load_followups(os.path.join(tmp, "missing.json")), (empty, 0))
+
+    def test_st_research_with_string_entries_files_and_runs_only_the_objects(self):
+        from unittest import mock
+        with patched_driver_env(time=Clock()) as h, tempfile.TemporaryDirectory() as tmp:
+            d = make_driver(issue=1343)
+            d.s["plan"] = dict(PLAN); d.save()
+            fu = self.write(tmp, self.MIXED)
+            filed, ran, logs = [], [], []
+            d.research_prompt = lambda: (os.path.join(tmp, "research.md"), fu, "prompt")
+            d.research_text = lambda: "## Refactoring research\n- ok"
+            d.comment = lambda *a, **k: None
+            d.file_followups = lambda items: filed.append(items)
+            d.pi = lambda name, prompt, *a, **k: ran.append(name)
+            d.local_green = lambda why: True
+            d.log = logs.append
+            with mock.patch.object(L, "research_ok", lambda text, files: True):
+                d.st_research()
+        self.assertEqual(filed, [[{"title": "Split module", "body": "why"}]])
+        self.assertEqual(ran, [L.task_slug("Extract helper")[:60]])
+        self.assertEqual(d.s["stage"], "implement")
+        self.assertIn("refactoring-followups.json: dropped 2 non-object entries", logs)

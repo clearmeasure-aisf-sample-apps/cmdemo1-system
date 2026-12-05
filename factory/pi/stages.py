@@ -131,9 +131,8 @@ class Stages:
             self.pi(f"refactoring-research-{self.s['counts']['research']}", prompt, self.budgets.research_s)
             self.git.checkout(".", check=False); self.git.clean(check=False)
             text = self.research_text()
-        try:
-            with open(fu) as f: extra = json.load(f)
-        except Exception: extra = {}
+        extra, dropped = L.load_followups(fu)   # cmdemo1-system#1343: string entries are dropped, never crash the driver
+        if dropped: self.log(f"{L.FOLLOWUPS_FILE}: dropped {dropped} non-object entr{'y' if dropped == 1 else 'ies'}")
         if not self.s.get("research_posted"):
             self.comment(f"Refactoring research (journal)\n\n{text.strip()}"); self.save(research_posted=True)
         if not self.s.get("followups_filed"):

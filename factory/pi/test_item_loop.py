@@ -14,6 +14,7 @@ from test_refactoring_research import RefactoringResearch, ResearchInnerH2, Rese
 from test_ensure import EnsureIssueTests, EnsurePrTests, EnsurePrNumberParse, NoNewIssuesTests
 from test_claim_gate import BoardRead, ClaimWip, DriverGate   # #1295: the claim gate tests; re-exported so the CI command that names this file runs them
 from test_github import BuildCommand, RunOne, RetryRateLimit, WaitAlive, Shown   # #1134: the GhRunner isolation tests moved out; re-exported so the CI command that names this file runs them
+from test_stages import FollowupsFileShape   # #1343: the follow-ups file shape tests; re-exported so the CI command that names this file runs them
 
 @contextlib.contextmanager
 def patched_driver_env(run=None, sleep=None, gpu_health=None, time=None, gpu_for_item=None, research_ok=None):
