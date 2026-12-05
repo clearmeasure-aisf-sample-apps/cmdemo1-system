@@ -1166,6 +1166,14 @@ def _json_or_none(line):
     try: return json.loads(line)
     except ValueError: return None
 
+def superseded_red(runs, red, sha):
+    """cmdemo1-system#1227: the names in `red` whose newest completed default-branch push run is a green run of a
+    newer commit than `sha`. `runs` is newest first, as the actions/runs API lists them."""
+    newest = {}
+    for r in runs:
+        if r.get("status") == "completed": newest.setdefault(r.get("name"), r)
+    return [n for n in red if newest.get(n, {}).get("conclusion") == "success" and newest[n].get("head_sha") != sha]
+
 def parse_json_list(stdout):
     """A JSON list parsed from `stdout` (the gh JSON output), or [] when the text is not valid JSON."""
     try: return json.loads(stdout or "[]")
@@ -2243,13 +2251,16 @@ class Driver(Stages):
                     "[.workflow_runs[]|{name,conclusion}]", check=False, timeout=TIMEOUTS["api"])
         red = [x["name"] for x in json.loads(r.stdout or "[]") if x["conclusion"] not in ("success", "skipped", "neutral")]
         ev = "\n".join(f"- {t}: `{cmd}` passed — {last}" for t, cmd, last in self.s.get("evidence", []))
+        if red: red = self.still_red(red, sha)
         col = "Done" if (d_only or no_release) and not red else "Merged"
         live = (f"This change touches only paths the system pipeline ignores (`factory/`, docs, pinned environment files) and "
                 f"is live from main (merge `{sha[:8]}`); factory code runs from main on the factory box, and the system "
                 "pipeline does not build a release for it, so no release is needed.\n\n") if no_release and col == "Done" else ""
         self.move(col)
-        self.comment(f"Review → {col}\n\nReview: PASS. Squash-merged PR #{self.s['pr']} (head `{self.s['head'][:8]}`) as `{sha}`. "
-                     f"Required checks green.\n\n{live}{ev}\n\n{self.usage(final=(col == 'Done'))}")
+        if not self.merged_comment_posted(sha):
+            self.comment(f"Review → {col}\n\nReview: PASS. Squash-merged PR #{self.s['pr']} (head `{self.s['head'][:8]}`) as `{sha}`. "
+                         f"Required checks green.\n\n{live}{ev}\n\n{self.usage(final=(col == 'Done'))}")
+            self.save(merged_comment=sha)
         key = f"{self.repo} main"
         if red:
             red_set(key, f"{', '.join(red)} red at `{sha[:8]}`")
@@ -2258,6 +2269,23 @@ class Driver(Stages):
                                 "fix-forward issue is filed.", who="the factory bot (fix forward)")
         if runs: red_clear(key)   # a green default-branch run of a newer commit: main is green again
         self.save(stage="done" if d_only or no_release or self.repo not in DEPLOYABLE else "deploy")
+
+    def still_red(self, red, sha):
+        """cmdemo1-system#1227: drop red workflows a newer green default-branch run already superseded, so a resumed
+        driver never re-flags main red (or files a fix-forward issue) from an old merge commit."""
+        r = self.gh("api", f"repos/{self.full}/actions/runs?branch={self.s.get('default', 'main')}&event=push&per_page=50", "--jq",
+                    "[.workflow_runs[]|{name,status,conclusion,head_sha}]", check=False, timeout=TIMEOUTS["api"])
+        gone = superseded_red(parse_json_list(r.stdout), red, sha)
+        if gone: self.log(f"red {', '.join(gone)} of `{sha[:8]}` superseded by a newer green default-branch run")
+        return [n for n in red if n not in gone]
+
+    def merged_comment_posted(self, sha):
+        """cmdemo1-system#1227: True when this item's "Review → <col>" comment for merge `sha` is already on the issue
+        (state, or the issue's comments for a driver resumed from an older state file)."""
+        if self.s.get("merged_comment") == sha: return True
+        r = self.gh("api", f"repos/{self.full}/issues/{self.issue}/comments?per_page=100", "--jq",
+                    f'[.[].body|select(startswith("Review → ") and contains("as `{sha}`"))]', check=False, timeout=TIMEOUTS["api"])
+        return bool(parse_json_list(r.stdout))
 
     def merge_files(self, sha):
         """Files the merge commit changed ([] when GitHub cannot say, so the item still waits for its deploy)."""

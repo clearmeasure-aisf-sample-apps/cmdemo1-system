@@ -2330,6 +2330,64 @@ class ReleaseSkip(unittest.TestCase):   # #914: a system merge the system pipeli
             self.assertNotIn("live from main", comments[0])
 
 
+class StaleRedMain(unittest.TestCase):   # cmdemo1-system#1227: an old merge's red run after a newer green build
+    MERGE, NEWER = "ab" * 20, "ef" * 20
+
+    def test_superseded_red_keeps_only_runs_without_a_newer_green(self):
+        runs = [{"name": "ci", "status": "completed", "conclusion": "success", "head_sha": self.NEWER},
+                {"name": "deploy", "status": "in_progress", "conclusion": None, "head_sha": self.NEWER},
+                {"name": "deploy", "status": "completed", "conclusion": "failure", "head_sha": self.MERGE},
+                {"name": "ci", "status": "completed", "conclusion": "failure", "head_sha": self.MERGE}]
+        self.assertEqual(L.superseded_red(runs, ["ci", "deploy"], self.MERGE), ["ci"])
+        self.assertEqual(L.superseded_red([], ["ci"], self.MERGE), [])
+
+    def run_main(self, branch_runs, comments_json="[]", state=None):
+        d = make_driver(repo="cmdemo1-system", issue=1227)
+        d.s.update(plan=dict(PLAN, repo="cmdemo1-system", issue=1227, files=["src/System/Program.cs"]), merge_sha=self.MERGE,
+                   pr=9, head="cd" * 20, default="main", **(state or {}))
+        calls, comments, filed = [], [], []
+        def gh(*a, **k):
+            calls.append(a)
+            path = a[1] if len(a) > 1 else ""
+            if "actions/runs?head_sha=" in path: out = json.dumps([{"id": 1, "name": "ci", "conclusion": "failure"}])
+            elif "actions/runs?branch=main" in path: out = json.dumps(branch_runs)
+            elif path.endswith("/comments?per_page=100"): out = comments_json
+            else: out = "[]"
+            return subprocess.CompletedProcess(a, 0, out, "")
+        d.gh = gh
+        d.move, d.comment, d.usage = (lambda col: None), (lambda body, **k: comments.append(body)), (lambda **k: "")
+        d.fix_forward_issue = lambda key, what: filed.append(key)
+        d.blocker = lambda what, who="": filed.append("blocker")
+        with patched_driver_env(sleep=lambda s: None):
+            d.st_main()
+        return d, comments, filed
+
+    def test_newer_green_default_branch_run_does_not_reflag_main_red(self):
+        with fake_home():
+            green = [{"name": "ci", "status": "completed", "conclusion": "success", "head_sha": self.NEWER},
+                     {"name": "ci", "status": "completed", "conclusion": "failure", "head_sha": self.MERGE}]
+            d, comments, filed = self.run_main(green)
+            self.assertEqual(filed, [])
+            self.assertEqual(d.s["stage"], "deploy")
+            self.assertEqual(len(comments), 1)
+            self.assertTrue(comments[0].startswith("Review → Merged"))
+
+    def test_merge_commit_still_newest_red_stops_intake(self):
+        with fake_home():
+            red = [{"name": "ci", "status": "completed", "conclusion": "failure", "head_sha": self.MERGE}]
+            d, comments, filed = self.run_main(red)
+            self.assertEqual(filed, ["cmdemo1-system main", "blocker"])
+
+    def test_resumed_driver_does_not_repost_review_merged(self):
+        with fake_home():
+            green = [{"name": "ci", "status": "completed", "conclusion": "success", "head_sha": self.NEWER}]
+            posted = json.dumps(["Review → Merged\n\nReview: PASS. Squash-merged PR #9 as `%s`." % self.MERGE])
+            d, comments, filed = self.run_main(green, comments_json=posted)
+            self.assertEqual(comments, [])
+            d, comments, filed = self.run_main(green, state={"merged_comment": self.MERGE})
+            self.assertEqual(comments, [])
+
+
 class MoveBoardItem(unittest.TestCase):
     """Driver.move: board item lookup failures log and no-op; a found item is moved via item-edit."""
 
