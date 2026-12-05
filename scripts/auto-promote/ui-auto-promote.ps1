@@ -809,11 +809,25 @@ function Get-BusyReason {
     # SignOffRefused: a deployment parked only because Octopus refused this account the Sign-off (#569) does not block.
     param([object[]] $Items, [string] $TargetEnvironmentId, [string] $FirstEnvironmentId, [string] $ProjectId, [string] $Name = $Deployable)
     foreach ($i in @($Items)) {
-        if ((Test-BusyItemSignOffRefused $i) -or (Test-BusyItemIndependent $i)) { continue }
+        if (Test-BusyItemSkipped $i $ProjectId) { continue }
         $detail = Format-BusyItemDetail $i
         if ($i.EnvironmentId -eq $TargetEnvironmentId) { return "a $($i.Kind) of project $($i.ProjectId) to the target environment is not finished$detail" }
         if ($i.Kind -eq 'deployment' -and $i.ProjectId -eq $ProjectId -and $i.EnvironmentId -ne $FirstEnvironmentId) { return "a $Name deployment is not finished in another environment$detail" }
     }
+}
+
+function Test-BusyItemSkipped($Item, [string] $ProjectId) {
+    # True when the busy item never blocks $ProjectId: a deployment parked on a refused Sign-off (#569), or another
+    # project's task when either side is independent -- the digital twin's tasks never block the apps, and (#1394) the
+    # apps' tasks never block the twin, which deploys to its own Container App. A project's own tasks still block it.
+    if (Test-BusyItemSignOffRefused $Item) { return $true }
+    $other = [string] (Get-BusyItemProperty $Item 'ProjectId') -ne $ProjectId
+    $other -and ((Test-BusyItemIndependent $Item) -or (Test-ProjectIndependent $ProjectId))
+}
+
+function Test-ProjectIndependent([string] $ProjectId) {
+    # True when $ProjectId belongs to a project in $IndependentProjectNames (resolved into $script:independentProjectIds).
+    @($script:independentProjectIds) -contains $ProjectId
 }
 
 function Test-BusyItemIndependent($Item) {
@@ -835,7 +849,7 @@ function Test-BusyOnlyRunbookToTarget {
     param([object[]] $Items, [string] $TargetEnvironmentId, [string] $FirstEnvironmentId, [string] $ProjectId)
     $hasRunbook = $false
     foreach ($i in @($Items)) {
-        if ((Test-BusyItemSignOffRefused $i) -or (Test-BusyItemIndependent $i)) { continue }
+        if (Test-BusyItemSkipped $i $ProjectId) { continue }
         if ($i.EnvironmentId -eq $TargetEnvironmentId) {
             if ($i.Kind -eq 'runbook') { $hasRunbook = $true; continue }
             return $false
@@ -1307,7 +1321,7 @@ function Get-BlockingBusyItem {
     # The busy item Get-BusyReason would name first (same skip of refused Sign-offs). $null when nothing blocks.
     param([object[]] $Items, [string] $TargetEnvironmentId, [string] $FirstEnvironmentId, [string] $ProjectId)
     foreach ($i in @($Items)) {
-        if ((Test-BusyItemSignOffRefused $i) -or (Test-BusyItemIndependent $i)) { continue }
+        if (Test-BusyItemSkipped $i $ProjectId) { continue }
         if ($i.EnvironmentId -eq $TargetEnvironmentId) { return $i }
         if ($i.Kind -eq 'deployment' -and $i.ProjectId -eq $ProjectId -and $i.EnvironmentId -ne $FirstEnvironmentId) { return $i }
     }
