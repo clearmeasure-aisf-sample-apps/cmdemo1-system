@@ -2389,6 +2389,24 @@ class StaleRedMain(unittest.TestCase):   # cmdemo1-system#1227: an old merge's r
             self.assertEqual(comments, [])
 
 
+class GpuForItemExcluded(unittest.TestCase):   # cmdemo1-system#926: reserved GPUs are never picked; a resumed item on one is re-picked
+    def test_resumed_item_on_a_reserved_gpu_is_repicked(self):
+        self.assertEqual(L.gpu_for_item("pro6000", "small", ["pro5000", "pro6000", "obs"], set(), excluded={"pro6000"}),
+                         ("pro5000", None))
+
+    def test_large_item_on_a_reserved_gpu_with_pro5000_busy_waits_naming_it(self):
+        g, why = L.gpu_for_item("pro6000", "large", ["pro5000", "pro6000", "obs"], {"pro5000"}, excluded={"pro6000"})
+        self.assertIsNone(g)
+        self.assertEqual(why, "no free GPU for a large item (up: pro5000, obs; reserved: pro6000)")
+
+    def test_new_item_never_gets_a_reserved_gpu(self):
+        self.assertEqual(L.gpu_for_item(None, "small", ["pro5000", "obs"], {"pro5000"}, excluded={"obs"})[0], None)
+
+    def test_recorded_gpu_that_is_down_still_waits(self):
+        self.assertEqual(L.gpu_for_item("pro6000", "small", ["pro5000", "obs"], set(), excluded=set()),
+                         (None, "waiting for the recorded GPU pro6000 (up: pro5000, obs)"))
+
+
 class MoveBoardItem(unittest.TestCase):
     """Driver.move: board item lookup failures log and no-op; a found item is moved via item-edit."""
 

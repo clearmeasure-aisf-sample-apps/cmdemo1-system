@@ -173,4 +173,30 @@ class GpuArg(unittest.TestCase):   # cmdemo1-system#907: one place renders run-t
             self.assertTrue(all(g in G.GPUS for g in arg.split(",")), arg)
 
 
+class ExcludedGpus(unittest.TestCase):   # cmdemo1-system#926: reserved GPUs (gpu-exclude) are never picked
+    def write(self, tmp, text):
+        p = os.path.join(tmp, "gpu-exclude")
+        with open(p, "w") as f: f.write(text)
+        return p
+
+    def test_file_names_with_comments_commas_newlines_and_unknown_names(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.write(tmp, "# reserved for the box lane\npro6000, obs  # tonight\nnot-a-gpu\n#ts3\n")
+            self.assertEqual(G.excluded_gpus(env={}, path=p), {"pro6000", "obs"})
+
+    def test_env_var_overrides_the_file_and_empty_env_excludes_nothing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.write(tmp, "pro6000\n")
+            self.assertEqual(G.excluded_gpus(env={"FACTORY_GPU_EXCLUDE": "ts3, obs"}, path=p), {"ts3", "obs"})
+            self.assertEqual(G.excluded_gpus(env={"FACTORY_GPU_EXCLUDE": ""}, path=p), set())
+
+    def test_missing_file_excludes_nothing(self):
+        self.assertEqual(G.excluded_gpus(env={}, path="/nonexistent/factory/gpu-exclude"), set())
+
+    def test_reviewer_gpus_skip_reserved_gpus(self):
+        self.assertEqual(G.reviewer_gpus("pro5000", ["pro5000", "pro6000", "obs"], excluded={"pro6000"}), ["obs"])
+        self.assertEqual(G.reviewer_gpus("pro5000", ["pro5000", "pro6000", "obs"], excluded=set()), ["pro6000", "obs"])
+
 if __name__ == "__main__": unittest.main()

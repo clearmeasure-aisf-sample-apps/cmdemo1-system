@@ -107,11 +107,30 @@ def reviewer_gpu(author, up):
     """A different healthy GPU for the independent diff review (strongest first), or None."""
     return next((g for g in GPUS if g in up and g != author), None)
 
-def reviewer_gpus(author, up):
-    """Every healthy GPU but the author's, strongest first: the review takes whichever has a free slot first. author is
-    one GPU or a list (every GPU that wrote code for the item, relaunches included): none of them may review."""
+GPU_EXCLUDE_FILE = os.path.expanduser("~/.config/factory/gpu-exclude")   # cmdemo1-system#926: GPUs reserved for other work
+
+def _exclude_file_text(path):
+    """The exclude file's text with `#` comments removed; "" when it is missing or unreadable."""
+    try:
+        with open(path) as f: return "\n".join(line.split("#", 1)[0] for line in f)
+    except OSError: return ""
+
+def excluded_gpus(env=None, path=None):
+    """GPUs reserved for other work, which factory Pi work never picks (cmdemo1-system#926). The env var
+    FACTORY_GPU_EXCLUDE wins when it is set, even to "" (nothing excluded): GPU names separated by commas or
+    whitespace. Otherwise the file at `path` (default GPU_EXCLUDE_FILE): names separated by whitespace, commas or
+    newlines, `#` starts a comment; a missing or unreadable file excludes nothing. Names that are not GPUS keys are ignored."""
+    env = os.environ if env is None else env
+    text = env["FACTORY_GPU_EXCLUDE"] if "FACTORY_GPU_EXCLUDE" in env else _exclude_file_text(path or GPU_EXCLUDE_FILE)
+    return {n for n in re.split(r"[\s,]+", text) if n in GPUS}
+
+def reviewer_gpus(author, up, excluded=None):
+    """Every healthy GPU but the author's and the reserved ones (`excluded`, None means excluded_gpus()), strongest
+    first: the review takes whichever has a free slot first. author is one GPU or a list (every GPU that wrote code
+    for the item, relaunches included): none of them may review."""
     authors = {author} if isinstance(author, str) else set(author or ())
-    return [g for g in GPUS if g in up and g not in authors]
+    skip = authors | (excluded_gpus() if excluded is None else set(excluded))
+    return [g for g in GPUS if g in up and g not in skip]
 
 def gpu_arg(gpus):
     """One GPU name or a GPU list as run-task's `--gpu` argument (a comma list, first-named preferred): the launch then
