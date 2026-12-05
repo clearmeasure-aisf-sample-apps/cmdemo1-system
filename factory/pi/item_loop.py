@@ -1713,14 +1713,15 @@ class Driver(Stages):
         out = self.gh("pr", "view", str(self.s["pr"]), "-R", self.full, "--json", "mergeable", "-q", ".mergeable", check=False, timeout=TIMEOUTS["api"]).stdout.strip()
         return out or Mergeable.UNKNOWN
 
-    def merge_default_if_conflicting(self):
+    def merge_default_if_conflicting(self, force=False):
         """The conflict-unblock policy (cmdemo1-system#921): wait_ci calls it every iteration and it decides for
         itself whether to act -- a no-op ('none') when the PR is not CONFLICTING (UNKNOWN counts as not conflicting:
         the next iteration polls again), otherwise fetch, merge origin/<default> as the bot and push when the merge
         is clean -- the push is what starts CI (a CONFLICTING PR starts no `pull_request` workflows), so no
         verify_cmd here. At most LIMITS['conflict_merge'] merges; a non-zero merge is aborted and blocks.
-        'none' / 'pushed' / 'blocked'."""
-        if self.pr_mergeable() != Mergeable.CONFLICTING: return "none"   # UNKNOWN counts as not conflicting: the next wait_ci iteration polls again
+        'none' / 'pushed' / 'blocked'. `force` (cmdemo1-system#1429: `gh pr merge` said not mergeable) skips the
+        mergeable lookup, which can still read UNKNOWN right after the default branch moved."""
+        if not force and self.pr_mergeable() != Mergeable.CONFLICTING: return "none"   # UNKNOWN counts as not conflicting: the next wait_ci iteration polls again
         if not self.bump("conflict_merge"):
             self.blocker(f"PR #{self.s['pr']} still conflicts with {self.s['default']} after {LIMITS['conflict_merge']} merge attempts.")
             return "blocked"
@@ -1744,8 +1745,11 @@ class Driver(Stages):
         t_end = time.time() + max_s
         while time.time() < t_end:
             state, cs = self.pr_checks()
-            if cs and state != CheckState.PENDING: return state, cs
-            if state == CheckState.PENDING and self.merge_default_if_conflicting() == "blocked": return CheckState.PENDING, []
+            # cmdemo1-system#1429: the conflict check runs on finished checks too, so a green-but-CONFLICTING PR gets the
+            # default branch merged in and CI re-run before any review ("pushed" keeps waiting on the new head).
+            act = self.merge_default_if_conflicting()
+            if act == "blocked": return CheckState.PENDING, []
+            if cs and state != CheckState.PENDING and act == "none": return state, cs
             if cs:
                 try:
                     self.gh("pr", "checks", str(self.s["pr"]), "-R", self.full, "--watch", "--interval", "60",
@@ -2223,9 +2227,17 @@ class Driver(Stages):
             if self.fix_pass("merge_gate", exhausted) is None: return   # was an unbounded ci -> review -> merge spin
             time.sleep(120); return self.save(stage="ci")
         if info["state"] != "MERGED":
-            self.gh(*merge_args(self.full, pr, self.s["head"]), write=True, timeout=TIMEOUTS["api"])
+            r = self.gh(*merge_args(self.full, pr, self.s["head"]), write=True, check=False, timeout=TIMEOUTS["api"])
+            if r.returncode != 0: return self.merge_refused(r)
         sha = self.gh("pr", "view", str(pr), "-R", self.full, "--json", "mergeCommit", "-q", ".mergeCommit.oid", timeout=TIMEOUTS["api"]).stdout.strip()
         self.save(merge_sha=sha, stage="main")
+
+    def merge_refused(self, r):
+        """cmdemo1-system#1429: a `gh pr merge` the PR's conflicts refused ("not mergeable") goes through the conflict
+        merge path (bounded by LIMITS['conflict_merge']) and back to ci; any other merge failure still raises."""
+        out = f"{r.stdout or ''}{r.stderr or ''}"
+        if "not mergeable" not in out: raise RuntimeError(f"gh pr merge failed: {out[-500:]}")
+        if self.merge_default_if_conflicting(force=True) != "blocked": self.save(stage="ci")
 
     def st_main(self):
         sha, d_only = self.s["merge_sha"], docs_only(self.s["plan"]["files"])
