@@ -89,9 +89,10 @@ class RefactoringResearch(PromptMentions, unittest.TestCase):
     def test_followups_are_deduped_and_capped(self):
         items = [{"title": "Refactor: status value object", "body": "b"}, {"title": "Refactor: dup", "body": "b"},
                  {"title": "refactor: STATUS value object", "body": "b"}, {"title": "", "body": "b"}, {"title": "no body"}]
-        self.assertEqual([x["title"] for x in L.new_followups(items, ["Refactor: dup"])], ["Refactor: status value object"])
+        self.assertEqual([x["title"] for x in L.new_followups(items, ["Refactor: dup"], limit=5)], ["Refactor: status value object"])
         many = [{"title": f"Refactor {i}", "body": "b"} for i in range(9)]
-        self.assertEqual(len(L.new_followups(many, [])), L.FOLLOWUP_MAX)
+        self.assertEqual(len(L.new_followups(many, [], limit=5)), 5)
+        self.assertEqual(L.new_followups(many, []), [])   # the default limit is FOLLOWUP_MAX = 0: nothing is filed
 
     def test_research_prompt_names_patterns_and_outputs(self):
         with fake_home() as h:
