@@ -252,6 +252,16 @@ Test-Case 'an independent project is not the blocking item' ($null -eq (Get-Bloc
 Test-Case 'an independent project does not make a runbook-only wait' ([bool] (Test-BusyOnlyRunbookToTarget @($twinBusy, @{ Kind = 'runbook'; ProjectId = 'P-other'; EnvironmentId = 'E-uat' }) 'E-uat' 'E-tdd' 'P-dash')) $true
 Test-Case 'a dependent deployment beside an independent one still blocks' ([bool] (Get-BusyReason @($twinBusy, @{ Kind = 'deployment'; ProjectId = 'P-ui'; EnvironmentId = 'E-uat'; Independent = $false }) 'E-uat' 'E-tdd' 'P-dash')) $true
 Test-Case 'nothing active does not block' ([bool] (Get-BusyReason @() 'E-uat' 'E-tdd' 'P-ui')) $false
+# #1394: the twin (an independent project) is not starved by the apps' deployments to its target environment.
+$script:independentProjectIds = @('P-twin')
+$uiProd = @{ Kind = 'deployment'; ProjectId = 'P-ui'; EnvironmentId = 'E-prod'; Independent = $false }
+$dashRunbook = @{ Kind = 'runbook'; ProjectId = 'P-dash'; EnvironmentId = 'E-prod'; Independent = $false }
+Test-Case 'another app deployment to the target does not block the twin' ([bool] (Get-BusyReason @($uiProd) 'E-prod' 'E-tdd' 'P-twin')) $false
+Test-Case 'another app is not the twin blocking item' ($null -eq (Get-BlockingBusyItem @($uiProd, $dashRunbook) 'E-prod' 'E-tdd' 'P-twin')) $true
+Test-Case 'another app runbook does not make the twin wait' ([bool] (Test-BusyOnlyRunbookToTarget @($dashRunbook) 'E-prod' 'E-tdd' 'P-twin')) $false
+Test-Case 'the twin own deployment to the target still blocks the twin' ([bool] (Get-BusyReason @(@{ Kind = 'deployment'; ProjectId = 'P-twin'; EnvironmentId = 'E-prod'; Independent = $true }) 'E-prod' 'E-tdd' 'P-twin')) $true
+Test-Case 'an app deployment still blocks another app' ([bool] (Get-BusyReason @($uiProd) 'E-prod' 'E-tdd' 'P-dash')) $true
+$script:independentProjectIds = @()
 # Busy reason names the unfinished Octopus task (#701) so a stall can be diagnosed from the run log.
 Test-Case 'busy reason names task release and state to the target' (
     Get-BusyReason @(@{
