@@ -1,0 +1,42 @@
+# Re-applies bootstrap/seed.bicep from bootstrap/deploy-identity-seed.parameters.json when deploy-identity OIDC
+# changes (new app repository release subjects). Jeffrey approved 2026-12-05 for cmdemo1-recommendations.
+# Azure: signs in as the identity in variable AZURE_CLIENT_ID_DEPLOY_IDENTITY_SEED (subscription Owner for seed).
+# Octopus: OCTOPUS_API_KEY creates missing :environment:release identities on cmdemo1-github.
+name: deploy-identity-seed
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - bootstrap/deploy-identity-seed.parameters.json
+      - scripts/apply-deploy-identity-seed.ps1
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-identity-seed
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: deploy-identity-seed
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY_IDENTITY_SEED }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Apply deploy-identity seed
+        shell: pwsh
+        env:
+          OCTOPUS_API_KEY: ${{ secrets.OCTOPUS_API_KEY }}
+        run: ./scripts/apply-deploy-identity-seed.ps1

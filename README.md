@@ -20,7 +20,8 @@ Every change to an environment is a pull request here:
 | `scripts/` | The Octopus step scripts and the checks. The dashboard's deployment (`deploy-staticwebapp.ps1`) writes `topology.json` with each environment's container-app deployables (node `ca-<slug>-<env>-<name>`, `/_healthcheck` and `/_healthcheck/detailed`), taking addresses from the environment's stack and filling gaps from `containers.json` on branch `status`, omitting `system.azureExcludeDeployables` and retired deployables | People, by pull request |
 | `docs/ops/` | Runbooks an operator applies by hand or by `workflow_dispatch` (the cmdemo1-ui feature toggles), and the contract of the work items feed (`workitems.md`, with a sample) | People, by pull request |
 | `docs/architecture/` | The architecture after each phase of the demo-environment skill: C4-PlantUML sources and rendered PNG files | The operator, by pull request after each phase |
-| `bootstrap/seed.bicep` | The resource groups, the registry (only for a system with a container app), the state account and the identities. Applied once by the operator, never by a pipeline | The operator |
+| `bootstrap/seed.bicep` | The resource groups, the registry (only for a system with a container app), the state account and the identities. First apply by the operator; deploy-identity OIDC changes re-apply from `deploy-identity-seed.parameters.json` via workflow `deploy-identity-seed` | Operator; then `deploy-identity-seed` |
+| `bootstrap/deploy-identity-seed.parameters.json` | Subscription parameters for an incremental seed re-run when a new app repository needs ACR push and Octopus release OIDC subjects | Pull request; workflow `deploy-identity-seed` on merge |
 
 ## Pipelines
 

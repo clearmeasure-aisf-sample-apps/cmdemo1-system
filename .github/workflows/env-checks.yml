@@ -88,6 +88,10 @@ jobs:
         shell: pwsh
         run: ./scripts/test-pool.ps1
 
+      - name: Deploy-identity seed parameters
+        shell: pwsh
+        run: ./scripts/test-deploy-identity-seed.ps1
+
       - name: Pool manager (lease, reset, warm, drift exclusion)
         shell: pwsh
         run: ./scripts/test-pool-manager.ps1

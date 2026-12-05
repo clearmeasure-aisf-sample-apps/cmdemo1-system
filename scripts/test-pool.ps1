@@ -231,14 +231,17 @@ Test-Rule 'seed pool outputs' (
 
 $seedApplyingWorkflow = @(
     Get-ChildItem -LiteralPath (Join-Path $Root '.github' 'workflows') -Filter '*.yml' |
+        Where-Object { $_.BaseName -ne 'deploy-identity-seed' } |
         Where-Object {
             $workflow = Get-Content -LiteralPath $_.FullName -Raw
             ($workflow -match 'bootstrap/seed') -and (($workflow -match 'az deployment') -or ($workflow -match 'az stack group create'))
         }
 )
-Test-Rule 'no workflow applies the seed' (($seedApplyingWorkflow.Count -eq 0) -and ($apply -notmatch 'bootstrap/seed')) $(
+Test-Rule 'no workflow applies the seed except deploy-identity-seed' (($seedApplyingWorkflow.Count -eq 0) -and ($apply -notmatch 'bootstrap/seed')) $(
     if ($seedApplyingWorkflow.Count -gt 0) { "applying workflow(s): $(@($seedApplyingWorkflow | ForEach-Object Name) -join ', ')" } else { 'apply-environment.ps1 references bootstrap/seed' }
 )
+$deployIdentityWorkflow = Join-Path $Root '.github' 'workflows' 'deploy-identity-seed.yml'
+Test-Rule 'deploy-identity-seed workflow exists when the pool gate allows it' (Test-Path -LiteralPath $deployIdentityWorkflow) 'Jeffrey approved deploy-identity OIDC re-apply workflow (2026-12-05)'
 
 $poolManager = Get-Content -LiteralPath (Join-Path $Root '.github' 'workflows' 'pool-manager.yml') -Raw
 Test-Rule 'pool-manager runs dry by default' (

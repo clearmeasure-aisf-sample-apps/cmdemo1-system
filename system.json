@@ -397,6 +397,11 @@
   },
   "pipelineRepositories": [
     {
+      "repository": "cmdemo1-recommendations",
+      "pipelineStandard": "std-v1.4",
+      "note": "Work orders demo fork; releases to Octopus project cmdemo1-ui as deployable ui (OIDC trust via bootstrap/deploy-identity-seed.parameters.json, github-release-recommendations)."
+    },
+    {
       "repository": "cmdemo1-digitaltwin",
       "pipelineStandard": "std-v1.2",
       "note": "Deploys through its own Octopus project cmdemo1-digitaltwin; joins deployables when it moves onto cmdemo1-lifecycle (rollout step 10)."
