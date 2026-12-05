@@ -3055,6 +3055,70 @@ class ItemTest(unittest.TestCase):   # cmdemo1-system#869: the Item NamedTuple v
                 L.validate_plan({"repo": "cmdemo1-system", "issue": bad})
 
 
+class GreenConflictingPr(unittest.TestCase):   # cmdemo1-system#1429: green checks + CONFLICTING PR, and a refused merge
+    NOT_MERGEABLE = "X Pull request #920 is not mergeable: the merge commit cannot be cleanly created."
+
+    def setUp(self):
+        self._home = fake_home(); self._home.__enter__(); self.addCleanup(self._home.__exit__, None, None, None)
+
+    def driver(self, h):
+        d = make_driver(issue=1429, repo="cmdemo1-system")
+        d.s.update(plan=dict(PLAN, branch="cm-ai-ops-bot/1429-x"), default="main", pr=920, wt=tempfile.mkdtemp(dir=h),
+                   stage="merge", head="cd" * 20, counts=L.fresh_counts())
+        d.comment = lambda *a, **k: None; d.wake_bot = lambda *a, **k: None
+        d.sh = scripted_sh({"fetch": "", "merge --no-edit": "", "push": "", "rev-parse": "ef" * 20})
+        return d
+
+    def test_green_but_conflicting_pr_merges_default_and_waits_for_the_new_ci(self):
+        with fake_home() as h:
+            d = self.driver(h)
+            green = [{"name": "env-checks", "bucket": "pass"}]
+            polls = []; d.pr_checks = lambda: (polls.append(1), (L.CheckState.GREEN, green))[-1]
+            mergeable = [L.Mergeable.CONFLICTING, L.Mergeable.MERGEABLE]
+            d.pr_mergeable = lambda: mergeable.pop(0) if len(mergeable) > 1 else mergeable[0]
+            d.gh = lambda *a, **k: L.subprocess.CompletedProcess(a, 0, "", "")   # the pr checks --watch slice
+            with fake_modules({(L, "time"): FakeTime()}):
+                self.assertEqual(d.wait_ci(), (L.CheckState.GREEN, green))
+            self.assertEqual(len([c for c in d.sh.calls if c[:2] == ["git", "push"]]), 1)
+            self.assertEqual(d.s["counts"]["conflict_merge"], 1)
+            self.assertEqual(len(polls), 2, "green is only returned after a poll of the merged head")
+
+    def run_merge(self, d, merge_out):
+        d.check_held = lambda: None
+        d.pr_checks = lambda: (L.CheckState.GREEN, [])
+        class Gate:
+            def state(self): return L.CheckState.GREEN
+            def met(self, info, head): return True
+        d.merge_gate = lambda cs: Gate()
+        def gh(*a, **k):
+            if a[:2] == ("pr", "merge"): return L.subprocess.CompletedProcess(a, 1, "", merge_out)
+            return L.subprocess.CompletedProcess(a, 0, json.dumps({"author": {"login": "cm-ai-ops-bot"}, "headRefOid": "cd" * 20, "state": "OPEN"}), "")
+        d.gh = gh
+        d.st_merge()
+
+    def test_not_mergeable_merge_failure_takes_the_conflict_path_back_to_ci(self):
+        with fake_home() as h:
+            d = self.driver(h); d.pr_mergeable = lambda: L.Mergeable.UNKNOWN   # GitHub has not recomputed yet: force wins
+            self.run_merge(d, self.NOT_MERGEABLE)
+            self.assertEqual(d.s["stage"], "ci")
+            self.assertNotIn("merge_sha", d.s)
+            self.assertEqual(d.s["counts"]["conflict_merge"], 1)
+            self.assertEqual(len([c for c in d.sh.calls if c[:2] == ["git", "push"]]), 1)
+
+    def test_not_mergeable_with_the_conflict_limit_spent_blocks_not_errors(self):
+        with fake_home() as h:
+            d = self.driver(h); d.s["counts"]["conflict_merge"] = L.LIMITS["conflict_merge"]
+            self.run_merge(d, self.NOT_MERGEABLE)
+            self.assertEqual(d.s["stage"], "blocked")
+            self.assertFalse(any(c[:2] == ["git", "push"] for c in d.sh.calls))
+
+    def test_other_merge_failures_still_raise(self):
+        with fake_home() as h:
+            d = self.driver(h)
+            with self.assertRaises(RuntimeError):
+                self.run_merge(d, "HTTP 502: Bad Gateway")
+
+
 class ConflictingPrMerge(unittest.TestCase):   # cmdemo1-system#921: a CONFLICTING PR is unblocked by merging the default branch, not a 4 h wait
     def setUp(self):
         self._home = fake_home(); self._home.__enter__(); self.addCleanup(self._home.__exit__, None, None, None)
