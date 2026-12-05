@@ -1,0 +1,99 @@
+{
+  "generated": "2026-12-05T12:41:50Z",
+  "currency": "USD",
+  "asOf": "2026-12-04",
+  "system": {
+    "yesterday": 10.57,
+    "last7Days": 72.43,
+    "monthToDate": 28.94
+  },
+  "environments": [
+    {
+      "name": "tdd",
+      "yesterday": 2.73,
+      "last7Days": 13.15,
+      "monthToDate": 6.06,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 4.2
+        },
+        {
+          "name": "Azure Front Door Service",
+          "monthToDate": 1.01
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 0.64
+        }
+      ]
+    },
+    {
+      "name": "uat",
+      "yesterday": 1.61,
+      "last7Days": 10.22,
+      "monthToDate": 4.93,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 4.14
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 0.64
+        },
+        {
+          "name": "Log Analytics",
+          "monthToDate": 0.14
+        }
+      ]
+    },
+    {
+      "name": "prod",
+      "yesterday": 1.74,
+      "last7Days": 11.14,
+      "monthToDate": 5.07,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 4.14
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 0.64
+        },
+        {
+          "name": "Log Analytics",
+          "monthToDate": 0.28
+        }
+      ]
+    },
+    {
+      "name": "pool",
+      "yesterday": 0.0,
+      "last7Days": 0.0,
+      "monthToDate": 0.0,
+      "topServices": []
+    },
+    {
+      "name": "shared",
+      "yesterday": 4.49,
+      "last7Days": 37.92,
+      "monthToDate": 12.88,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 7.14
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 3.22
+        },
+        {
+          "name": "Container Registry",
+          "monthToDate": 1.24
+        }
+      ]
+    }
+  ]
+}
