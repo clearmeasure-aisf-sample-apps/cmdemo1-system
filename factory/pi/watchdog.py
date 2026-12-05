@@ -499,12 +499,18 @@ def main_state(runs):
         return ("green", [])
     return ("unknown", [])
 
+DEFAULT_BRANCH = {"cmdemo1-system": "main"}   # cmdemo1-system#1223: workorders and dashboard use master
+
+def default_branch(repo):
+    """The repo's default branch name: main for cmdemo1-system, master for the other factory repos."""
+    return DEFAULT_BRANCH.get(repo, "master")
+
 def head_runs(repo, gh):
     """(sha, runs) for the default-branch head: its sha, then that sha's push runs (st_main's query).
     The head commit lookup routes through gh_out; every failure keeps the 'default-branch head lookup
     failed: ' prefix (also on a non-zero rc with output), so gh_out's raise is re-raised prefixed."""
     try:
-        out = gh_out(gh, ["api", f"repos/{L.ORG}/{repo}/commits/main", "--jq", ".sha"], "")
+        out = gh_out(gh, ["api", f"repos/{L.ORG}/{repo}/commits/{default_branch(repo)}", "--jq", ".sha"], "")
     except RuntimeError as e:
         raise RuntimeError("default-branch head lookup failed: " + str(e))
     sha = out.strip()

@@ -104,6 +104,22 @@ class GhOut(unittest.TestCase):
                 W.head_runs("cmdemo1-system", gh)
             self.assertEqual(str(ctx.exception), "default-branch head lookup failed: " + out)
 
+    def test_head_runs_looks_up_the_repos_own_default_branch(self):
+        """cmdemo1-system#1223: dashboard and workorders heads come from commits/master, system from commits/main."""
+        sha = "a" * 40
+        for repo, branch in (("cmdemo1-dashboard", "master"), ("cmdemo1-workorders", "master"), ("cmdemo1-system", "main")):
+            calls = []
+            def gh(args, calls=calls):
+                calls.append(args)
+                return self._cp(sha + "\n" if len(calls) == 1 else "[]", 0)
+            self.assertEqual(W.head_runs(repo, gh), (sha, []))
+            self.assertEqual(calls[0][1], f"repos/{L.ORG}/{repo}/commits/{branch}")
+
+    def test_default_branch_maps_system_to_main_and_others_to_master(self):
+        self.assertEqual(W.default_branch("cmdemo1-system"), "main")
+        self.assertEqual(W.default_branch("cmdemo1-dashboard"), "master")
+        self.assertEqual(W.default_branch("cmdemo1-workorders"), "master")
+
 class Comments(_GapperClean, unittest.TestCase):
 
     def test_no_action_posts_no_comment(self):
