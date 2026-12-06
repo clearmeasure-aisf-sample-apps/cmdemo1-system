@@ -755,6 +755,7 @@ function Get-PromotionDecision {
     $decision = if ($flags.Count -gt 0) { 'hold' } elseif ($waiting.Count -gt 0) { 'wait' } else { 'promote' }
     $reason = if ($decision -eq 'promote') { 'no-flag' } else { $null }
     $note = $null
+    $holdKind = ''
     if (Test-PipelineOnly -Flags @($flags) -Facts $Facts) {
         $o = $Facts['PipelineOverride']
         $sa = $Facts['SecurityAdvisoryOverride']
@@ -772,12 +773,39 @@ function Get-PromotionDecision {
         if ($master -eq 'red') { $note = "$when Not now: master is red$masterWhy." }
         elseif ($master -ne 'green' -and $master -ne 'pending') { $note = "$when Not now: the state of master could not be read$masterWhy (unknown counts as not green)." }
         elseif ($advisory -and $master -eq 'green' -and $waiting.Count -eq 0) { $decision = 'promote'; $reason = 'security-advisory-override' }
-        elseif ($minutes -lt $OverrideMinutes) { $note = $when }
+        elseif ($minutes -lt $OverrideMinutes) {
+            $note = $when
+            # Waiting only for the clock of the pipeline-change window, master green, nothing else pending: the one hold that
+            # does not block a promotion into an earlier environment (Test-HoldFallthrough).
+            if ($master -eq 'green' -and $waiting.Count -eq 0) { $holdKind = 'pipeline-window' }
+        }
         elseif ($master -eq 'pending') { $note = "$when Not yet: master is not green yet (pending$masterWhy)." }
         elseif ($waiting.Count -gt 0) { $note = "$when Not yet: waiting for $(@($waiting) -join '; ')." }
         else { $decision = 'promote'; $reason = 'pipeline-override' }
     }
-    @{ Decision = $decision; Reason = $reason; Note = $note; Flags = @($flags); Waiting = @($waiting); Passed = @($c.Passed | ForEach-Object Name) }
+    @{ Decision = $decision; Reason = $reason; Note = $note; Flags = @($flags); Waiting = @($waiting); Passed = @($c.Passed | ForEach-Object Name); HoldKind = $holdKind }
+}
+
+function Test-HoldFallthrough {
+    <# Whether a candidate's decision lets this run look for a candidate for an earlier environment (prod held, so uat). Only
+       the clock of the pipeline-change window qualifies (Decision hold, HoldKind pipeline-window: the pipeline flag is the
+       only flag, master of the application repository is green, nothing is pending). The release held there is sound; it
+       only has to wait, and a newer release waiting for the environment before is not what it waits for. Never a fall-through:
+       a red build or failed deployment or unhealthy previous environment, a person's Hold label, an incomplete comparison,
+       a red, unknown or pending master, a wait (checks or health reads pending), or any decision but hold. Those stop the
+       run as before: the evidence about the release or the environments is not settled. #>
+    param($Decision)
+    [bool] ($Decision -and [string] $Decision.Decision -eq 'hold' -and $Decision.ContainsKey('HoldKind') -and [string] $Decision.HoldKind -eq 'pipeline-window')
+}
+
+function Get-FallthroughEnvironmentList {
+    <# The environments of the next try after a hold-only candidate for Target: the list up to the environment before Target
+       (tdd, uat when prod was held). Needs a source and a target left, so at least two. Otherwise $null: nothing to fall to. #>
+    param([object[]] $Environments, $Target)
+    $index = -1
+    for ($i = 0; $i -lt @($Environments).Count; $i++) { if ($Environments[$i].Id -eq $Target.Id) { $index = $i; break } }
+    if ($index -lt 2) { return $null }
+    @($Environments | Select-Object -First $index)
 }
 
 function Get-PipelineWindowLength {
@@ -2823,167 +2851,183 @@ if ($candidateEnvs.Count -lt $envs.Count) { Say "Paused for $($Deployable): $(@(
 # Per-deployable failed-retry limit and the never-older-than-the-newest-green rule (digitaltwin, 2026-12-05).
 $retryLimitHere = if ($Settings.ContainsKey('FailedDeploymentRetryLimit')) { [int] $Settings.FailedDeploymentRetryLimit } else { $FailedDeploymentRetryLimit }
 $neverOlderHere = [bool] ($Settings.ContainsKey('NeverOlderThanNewestPrevious') -and $Settings.NeverOlderThanNewestPrevious)
-$candidate = Select-Candidate -Environments $candidateEnvs -Releases $releases -GetDeployments { param($id) Get-ReleaseDeployments $id } -GetTaskState { param($d) Get-TaskState $d } -GetRunningOutside { param($t) Get-RunningOutsideList $t } -PreferHeld $preferHeld -GetWindowComplete $windowComplete -GetRetryBlocker $retryBlocker -GetLiveHealthSeen $liveHealthSeen -RetryLimit $retryLimitHere -NeverOlderThanNewestPrevious:$neverOlderHere
-$candidate.Notes | ForEach-Object { Say $_ }
-if (-not $candidate.Release) {
-    # No new promotion candidate: still cancel an older Sign-off/MI when a newer deployment is already Queued (#733).
-    $queuedCancelCount = 0
-    for ($ei = 1; $ei -lt @($envs).Count; $ei++) {
-        $queuedTarget = $envs[$ei]
-        $queuedBusy = Get-QueuedCandidateBusyItem -Items $busyItems -ProjectId $project.Id -TargetEnvironmentId $queuedTarget.Id
-        if ($null -eq $queuedBusy) { continue }
-        $queuedVersion = [string] (Get-BusyItemProperty $queuedBusy 'ReleaseVersion')
-        $queuedTaskId = [string] (Get-BusyItemProperty $queuedBusy 'TaskId')
-        if (-not $queuedVersion -or -not $queuedTaskId) { continue }
-        $queuedRelease = (@($releases | Where-Object Version -eq $queuedVersion) | Select-Object -First 1)
-        if (-not $queuedRelease) {
-            $queuedRelease = @{ Version = $queuedVersion; Assembled = [datetimeoffset]'2000-01-01T00:00:00Z'; ReleaseNotes = '' }
-        }
-        $queuedLive = $null
-        try {
-            $queuedLive = Get-RunningRelease -Target $queuedTarget -Releases $releases `
-                -GetDeployments { param($id) Get-ReleaseDeployments $id } `
-                -GetTaskState { param($d) Get-TaskState $d } `
-                -GetRunningOutside { param($t) Get-RunningOutsideList $t }
-        } catch {
-            if (-not (Test-RunningLookupError $_)) { throw }
-            Say "The release running in $($queuedTarget.Name) is unknown while cancelling superseded tasks: $($_.Exception.Message)"
-        }
-        $queuedSuperseded = @(Select-SupersededWaitingBusyItems -Items $busyItems -ProjectId $project.Id -TargetEnvironmentId $queuedTarget.Id `
-                -CandidateRelease $queuedRelease -LiveRelease $queuedLive -CandidateTaskId $queuedTaskId `
-                -TestWaitsAtManualIntervention { param([string] $taskId) Test-WaitsAtPendingManualIntervention $taskId })
-        if ($queuedSuperseded.Count -eq 0) { continue }
-        $queuedCancelCount += [int] (Cancel-SupersededWaitingTasks -SupersededItems $queuedSuperseded -Target $queuedTarget -CandidateVersion $queuedVersion)
-    }
-    if ($queuedCancelCount -gt 0 -and -not $DryRun) {
-        try {
-            $listed = Get-ActiveBusyItemsMarked
-            $busyItems = @($listed.Items)
-            $activeTaskIds = @($listed.ActiveTaskIds)
-        } catch { Say "Waiting: Octopus tasks could not be read whole after cancelling superseded tasks ($($_.Exception.Message))" }
-    }
-    Say "No $Deployable release waits for a next environment."
-    Close-HeldIssues $candidate $activeTaskIds
-    Complete-AutoPromoteSuccess
-}
-$release = $candidate.Release; $target = $candidate.Target; $previous = $candidate.Previous
-Close-HeldIssues $candidate $activeTaskIds
-
-# Cancel older releases waiting at a manual intervention/Sign-off so this candidate can run (#731).
-$candidateTaskId = Get-CandidateBusyTaskId -Items $busyItems -ProjectId $project.Id -TargetEnvironmentId $target.Id -CandidateVersion $release.Version
-$supersededWaiting = @(Select-SupersededWaitingBusyItems -Items $busyItems -ProjectId $project.Id -TargetEnvironmentId $target.Id `
-        -CandidateRelease $release -LiveRelease $candidate.Running -CandidateTaskId $candidateTaskId `
-        -TestWaitsAtManualIntervention { param([string] $taskId) Test-WaitsAtPendingManualIntervention $taskId })
-Cancel-SupersededWaitingTasks -SupersededItems $supersededWaiting -Target $target -CandidateVersion $release.Version | Out-Null
-if (@($supersededWaiting).Count -gt 0 -and -not $DryRun) {
-    try {
-        $listed = Get-ActiveBusyItemsMarked
-        $busyItems = @($listed.Items)
-        $activeTaskIds = @($listed.ActiveTaskIds)
-    } catch { Say "Waiting: Octopus tasks could not be read whole after cancelling superseded tasks ($($_.Exception.Message))"; Complete-AutoPromoteSuccess }
-}
-
-$busy = Get-BusyReason -Items $busyItems -TargetEnvironmentId $target.Id -FirstEnvironmentId $first.Id -ProjectId $project.Id
-# A short-lived runbook in the target (Hourly health report) is waited out in this run (#583); a deployment still blocks at once.
-# GetBusyItems is a plain scriptblock (no GetNewClosure): Get-ActiveBusyItemsMarked must resolve script-scope Octopus helpers (#589).
-if ($busy -and (Test-BusyOnlyRunbookToTarget -Items $busyItems -TargetEnvironmentId $target.Id -FirstEnvironmentId $first.Id -ProjectId $project.Id)) {
-    $wait = Wait-BusyRunbookClear -Items $busyItems -TargetEnvironmentId $target.Id -FirstEnvironmentId $first.Id -ProjectId $project.Id `
-        -EnvironmentName $target.Name -Pause $RunbookBusyPause -WriteLog { param([string] $Message) Say $Message } `
-        -GetBusyItems { @((Get-ActiveBusyItemsMarked).Items) }
-    if ($wait.Failed) { Complete-AutoPromoteSuccess }
-    $busyItems = @($wait.Items)
-    $busy = $wait.Busy
-}
-if ($busy) {
-    Say "Nothing to do: $busy."
-    # Stale Queued/Waiting blocker (#747): still blocks, but open one hold when age >= threshold; safely cancel a
-    # Queued deployment of this project when the live release in that environment is the same or newer.
-    $blocker = Get-BlockingBusyItem -Items $busyItems -TargetEnvironmentId $target.Id -FirstEnvironmentId $first.Id -ProjectId $project.Id
-    if ($blocker -and (Test-StaleQueuedHoldNeeded $blocker ([datetime]::UtcNow))) {
-        $blockerTaskId = [string] (Get-BusyItemProperty $blocker 'TaskId')
-        $blockerVersion = [string] (Get-BusyItemProperty $blocker 'ReleaseVersion')
-        $blockerState = [string] (Get-BusyItemProperty $blocker 'State')
-        $blockerAge = Get-BusyItemQueuedAgeMinutes $blocker ([datetime]::UtcNow)
-        $blockerEnv = (@($envs | Where-Object Id -eq $blocker.EnvironmentId) | Select-Object -First 1)
-        $blockerDepName = $Deployable
-        foreach ($dn in @($projectIdByDeployable.Keys)) {
-            if ($projectIdByDeployable[$dn] -eq $blocker.ProjectId) { $blockerDepName = $dn; break }
-        }
-        $blockerProjectName = if ($blockerDepName -and $slug) { "$slug-$blockerDepName" } else { [string] $blocker.ProjectId }
-        $behindSummary = Format-QueuedBehindSummary -Items $busyItems -EnvironmentId $blocker.EnvironmentId -ExcludeTaskId $blockerTaskId
-        if ($blocker.Kind -eq 'deployment' -and $blocker.ProjectId -eq $project.Id -and $blockerEnv) {
-            $blockerLive = $null
+# One pass; another only after a hold-only candidate fell through to the environment before it (Test-HoldFallthrough). Every
+# other path of the pass ends the run (Complete-AutoPromoteSuccess exits), so the loop ends after at most one pass per environment.
+$passEnvs = @($candidateEnvs)
+while ($true) {
+    $candidate = Select-Candidate -Environments $passEnvs -Releases $releases -GetDeployments { param($id) Get-ReleaseDeployments $id } -GetTaskState { param($d) Get-TaskState $d } -GetRunningOutside { param($t) Get-RunningOutsideList $t } -PreferHeld $preferHeld -GetWindowComplete $windowComplete -GetRetryBlocker $retryBlocker -GetLiveHealthSeen $liveHealthSeen -RetryLimit $retryLimitHere -NeverOlderThanNewestPrevious:$neverOlderHere
+    $candidate.Notes | ForEach-Object { Say $_ }
+    if (-not $candidate.Release) {
+        # No new promotion candidate: still cancel an older Sign-off/MI when a newer deployment is already Queued (#733).
+        $queuedCancelCount = 0
+        for ($ei = 1; $ei -lt @($envs).Count; $ei++) {
+            $queuedTarget = $envs[$ei]
+            $queuedBusy = Get-QueuedCandidateBusyItem -Items $busyItems -ProjectId $project.Id -TargetEnvironmentId $queuedTarget.Id
+            if ($null -eq $queuedBusy) { continue }
+            $queuedVersion = [string] (Get-BusyItemProperty $queuedBusy 'ReleaseVersion')
+            $queuedTaskId = [string] (Get-BusyItemProperty $queuedBusy 'TaskId')
+            if (-not $queuedVersion -or -not $queuedTaskId) { continue }
+            $queuedRelease = (@($releases | Where-Object Version -eq $queuedVersion) | Select-Object -First 1)
+            if (-not $queuedRelease) {
+                $queuedRelease = @{ Version = $queuedVersion; Assembled = [datetimeoffset]'2000-01-01T00:00:00Z'; ReleaseNotes = '' }
+            }
+            $queuedLive = $null
             try {
-                $blockerLive = Get-RunningRelease -Target $blockerEnv -Releases $releases `
+                $queuedLive = Get-RunningRelease -Target $queuedTarget -Releases $releases `
                     -GetDeployments { param($id) Get-ReleaseDeployments $id } `
                     -GetTaskState { param($d) Get-TaskState $d } `
                     -GetRunningOutside { param($t) Get-RunningOutsideList $t }
             } catch {
                 if (-not (Test-RunningLookupError $_)) { throw }
-                Say "The release running in $($blockerEnv.Name) is unknown while considering a stale Queued cancel: $($_.Exception.Message)"
+                Say "The release running in $($queuedTarget.Name) is unknown while cancelling superseded tasks: $($_.Exception.Message)"
             }
-            if (Test-QueuedBusySafelySupersededByLive -QueuedItem $blocker -LiveRelease $blockerLive) {
-                $liveVer = [string] $blockerLive.Version
-                Say "Cancelling stale Queued task $blockerTaskId ($Deployable $blockerVersion in $($blockerEnv.Name), queued ${blockerAge}m) superseded by live $liveVer."
-                if (-not $DryRun) {
-                    $cancel = Invoke-CancelOctopusTask -Space $space -TaskId $blockerTaskId
-                    if ($cancel.Outcome -eq 'refused') {
-                        $perm = [string] $cancel.Permission
-                        Say "WARNING: Octopus refused cancel of stale Queued task $blockerTaskId ($Deployable $blockerVersion in $($blockerEnv.Name))$(if ($perm) { ": missing permission $perm" } else { '' })."
-                        $oldRel = (@($releases | Where-Object Version -eq $blockerVersion) | Select-Object -First 1)
-                        if (-not $oldRel) { $oldRel = @{ Version = $blockerVersion; ReleaseNotes = '' } }
-                        $sha = try { Get-Commit $oldRel } catch { '' }
-                        $dep = Get-BusyItemProperty $blocker 'Deployment'
-                        $depId = if ($null -ne $dep) { [string] (Get-BusyItemProperty $dep 'Id') } else { '' }
-                        Set-HeldIssue -Release $oldRel -Target $blockerEnv -Evaluation (New-TaskCancelRefusedEvaluation -Sha $sha -ProjectName $project.Name -ReleaseVersion $blockerVersion -EnvironmentName $blockerEnv.Name -TaskId $blockerTaskId -Permission $perm -Detail ([string] $cancel.Message)) `
-                            -DeploymentNote "The deployment $depId is Queued and superseded by live ${liveVer}: the auto-promote account was refused permission to cancel it."
-                    }
-                }
-                Complete-AutoPromoteSuccess
-            }
+            $queuedSuperseded = @(Select-SupersededWaitingBusyItems -Items $busyItems -ProjectId $project.Id -TargetEnvironmentId $queuedTarget.Id `
+                    -CandidateRelease $queuedRelease -LiveRelease $queuedLive -CandidateTaskId $queuedTaskId `
+                    -TestWaitsAtManualIntervention { param([string] $taskId) Test-WaitsAtPendingManualIntervention $taskId })
+            if ($queuedSuperseded.Count -eq 0) { continue }
+            $queuedCancelCount += [int] (Cancel-SupersededWaitingTasks -SupersededItems $queuedSuperseded -Target $queuedTarget -CandidateVersion $queuedVersion)
         }
-        if (-not $blockerEnv) { $blockerEnv = @{ Name = [string] $blocker.EnvironmentId } }
-        if (-not $blockerVersion) { $blockerVersion = 'unknown' }
-        $blockerRel = (@($releases | Where-Object Version -eq $blockerVersion) | Select-Object -First 1)
-        if (-not $blockerRel) { $blockerRel = @{ Version = $blockerVersion; ReleaseNotes = '' } }
-        $blockerSha = try { Get-Commit $blockerRel } catch { '' }
-        $dep = Get-BusyItemProperty $blocker 'Deployment'
-        $depId = if ($null -ne $dep) { [string] (Get-BusyItemProperty $dep 'Id') } else { '' }
-        Set-HeldIssue -Release $blockerRel -Target $blockerEnv -Name $blockerDepName `
-            -Evaluation (New-QueuedTaskStaleEvaluation -Sha $blockerSha -ProjectName $blockerProjectName -ReleaseVersion $blockerVersion `
-                -EnvironmentName $blockerEnv.Name -TaskId $blockerTaskId -State $blockerState -AgeMinutes ([double] $blockerAge) -BehindSummary $behindSummary) `
-            -DeploymentNote $(if ($depId) { "The deployment $depId is still $blockerState and blocks promotion of every deployable into or past $($blockerEnv.Name)." } else { "Task $blockerTaskId is still $blockerState and blocks promotion." })
+        if ($queuedCancelCount -gt 0 -and -not $DryRun) {
+            try {
+                $listed = Get-ActiveBusyItemsMarked
+                $busyItems = @($listed.Items)
+                $activeTaskIds = @($listed.ActiveTaskIds)
+            } catch { Say "Waiting: Octopus tasks could not be read whole after cancelling superseded tasks ($($_.Exception.Message))" }
+        }
+        Say "No $Deployable release waits for a next environment."
+        Close-HeldIssues $candidate $activeTaskIds
+        Complete-AutoPromoteSuccess
+    }
+    $release = $candidate.Release; $target = $candidate.Target; $previous = $candidate.Previous
+    Close-HeldIssues $candidate $activeTaskIds
+
+    # Cancel older releases waiting at a manual intervention/Sign-off so this candidate can run (#731).
+    $candidateTaskId = Get-CandidateBusyTaskId -Items $busyItems -ProjectId $project.Id -TargetEnvironmentId $target.Id -CandidateVersion $release.Version
+    $supersededWaiting = @(Select-SupersededWaitingBusyItems -Items $busyItems -ProjectId $project.Id -TargetEnvironmentId $target.Id `
+            -CandidateRelease $release -LiveRelease $candidate.Running -CandidateTaskId $candidateTaskId `
+            -TestWaitsAtManualIntervention { param([string] $taskId) Test-WaitsAtPendingManualIntervention $taskId })
+    Cancel-SupersededWaitingTasks -SupersededItems $supersededWaiting -Target $target -CandidateVersion $release.Version | Out-Null
+    if (@($supersededWaiting).Count -gt 0 -and -not $DryRun) {
+        try {
+            $listed = Get-ActiveBusyItemsMarked
+            $busyItems = @($listed.Items)
+            $activeTaskIds = @($listed.ActiveTaskIds)
+        } catch { Say "Waiting: Octopus tasks could not be read whole after cancelling superseded tasks ($($_.Exception.Message))"; Complete-AutoPromoteSuccess }
+    }
+
+    $busy = Get-BusyReason -Items $busyItems -TargetEnvironmentId $target.Id -FirstEnvironmentId $first.Id -ProjectId $project.Id
+    # A short-lived runbook in the target (Hourly health report) is waited out in this run (#583); a deployment still blocks at once.
+    # GetBusyItems is a plain scriptblock (no GetNewClosure): Get-ActiveBusyItemsMarked must resolve script-scope Octopus helpers (#589).
+    if ($busy -and (Test-BusyOnlyRunbookToTarget -Items $busyItems -TargetEnvironmentId $target.Id -FirstEnvironmentId $first.Id -ProjectId $project.Id)) {
+        $wait = Wait-BusyRunbookClear -Items $busyItems -TargetEnvironmentId $target.Id -FirstEnvironmentId $first.Id -ProjectId $project.Id `
+            -EnvironmentName $target.Name -Pause $RunbookBusyPause -WriteLog { param([string] $Message) Say $Message } `
+            -GetBusyItems { @((Get-ActiveBusyItemsMarked).Items) }
+        if ($wait.Failed) { Complete-AutoPromoteSuccess }
+        $busyItems = @($wait.Items)
+        $busy = $wait.Busy
+    }
+    if ($busy) {
+        Say "Nothing to do: $busy."
+        # Stale Queued/Waiting blocker (#747): still blocks, but open one hold when age >= threshold; safely cancel a
+        # Queued deployment of this project when the live release in that environment is the same or newer.
+        $blocker = Get-BlockingBusyItem -Items $busyItems -TargetEnvironmentId $target.Id -FirstEnvironmentId $first.Id -ProjectId $project.Id
+        if ($blocker -and (Test-StaleQueuedHoldNeeded $blocker ([datetime]::UtcNow))) {
+            $blockerTaskId = [string] (Get-BusyItemProperty $blocker 'TaskId')
+            $blockerVersion = [string] (Get-BusyItemProperty $blocker 'ReleaseVersion')
+            $blockerState = [string] (Get-BusyItemProperty $blocker 'State')
+            $blockerAge = Get-BusyItemQueuedAgeMinutes $blocker ([datetime]::UtcNow)
+            $blockerEnv = (@($envs | Where-Object Id -eq $blocker.EnvironmentId) | Select-Object -First 1)
+            $blockerDepName = $Deployable
+            foreach ($dn in @($projectIdByDeployable.Keys)) {
+                if ($projectIdByDeployable[$dn] -eq $blocker.ProjectId) { $blockerDepName = $dn; break }
+            }
+            $blockerProjectName = if ($blockerDepName -and $slug) { "$slug-$blockerDepName" } else { [string] $blocker.ProjectId }
+            $behindSummary = Format-QueuedBehindSummary -Items $busyItems -EnvironmentId $blocker.EnvironmentId -ExcludeTaskId $blockerTaskId
+            if ($blocker.Kind -eq 'deployment' -and $blocker.ProjectId -eq $project.Id -and $blockerEnv) {
+                $blockerLive = $null
+                try {
+                    $blockerLive = Get-RunningRelease -Target $blockerEnv -Releases $releases `
+                        -GetDeployments { param($id) Get-ReleaseDeployments $id } `
+                        -GetTaskState { param($d) Get-TaskState $d } `
+                        -GetRunningOutside { param($t) Get-RunningOutsideList $t }
+                } catch {
+                    if (-not (Test-RunningLookupError $_)) { throw }
+                    Say "The release running in $($blockerEnv.Name) is unknown while considering a stale Queued cancel: $($_.Exception.Message)"
+                }
+                if (Test-QueuedBusySafelySupersededByLive -QueuedItem $blocker -LiveRelease $blockerLive) {
+                    $liveVer = [string] $blockerLive.Version
+                    Say "Cancelling stale Queued task $blockerTaskId ($Deployable $blockerVersion in $($blockerEnv.Name), queued ${blockerAge}m) superseded by live $liveVer."
+                    if (-not $DryRun) {
+                        $cancel = Invoke-CancelOctopusTask -Space $space -TaskId $blockerTaskId
+                        if ($cancel.Outcome -eq 'refused') {
+                            $perm = [string] $cancel.Permission
+                            Say "WARNING: Octopus refused cancel of stale Queued task $blockerTaskId ($Deployable $blockerVersion in $($blockerEnv.Name))$(if ($perm) { ": missing permission $perm" } else { '' })."
+                            $oldRel = (@($releases | Where-Object Version -eq $blockerVersion) | Select-Object -First 1)
+                            if (-not $oldRel) { $oldRel = @{ Version = $blockerVersion; ReleaseNotes = '' } }
+                            $sha = try { Get-Commit $oldRel } catch { '' }
+                            $dep = Get-BusyItemProperty $blocker 'Deployment'
+                            $depId = if ($null -ne $dep) { [string] (Get-BusyItemProperty $dep 'Id') } else { '' }
+                            Set-HeldIssue -Release $oldRel -Target $blockerEnv -Evaluation (New-TaskCancelRefusedEvaluation -Sha $sha -ProjectName $project.Name -ReleaseVersion $blockerVersion -EnvironmentName $blockerEnv.Name -TaskId $blockerTaskId -Permission $perm -Detail ([string] $cancel.Message)) `
+                                -DeploymentNote "The deployment $depId is Queued and superseded by live ${liveVer}: the auto-promote account was refused permission to cancel it."
+                        }
+                    }
+                    Complete-AutoPromoteSuccess
+                }
+            }
+            if (-not $blockerEnv) { $blockerEnv = @{ Name = [string] $blocker.EnvironmentId } }
+            if (-not $blockerVersion) { $blockerVersion = 'unknown' }
+            $blockerRel = (@($releases | Where-Object Version -eq $blockerVersion) | Select-Object -First 1)
+            if (-not $blockerRel) { $blockerRel = @{ Version = $blockerVersion; ReleaseNotes = '' } }
+            $blockerSha = try { Get-Commit $blockerRel } catch { '' }
+            $dep = Get-BusyItemProperty $blocker 'Deployment'
+            $depId = if ($null -ne $dep) { [string] (Get-BusyItemProperty $dep 'Id') } else { '' }
+            Set-HeldIssue -Release $blockerRel -Target $blockerEnv -Name $blockerDepName `
+                -Evaluation (New-QueuedTaskStaleEvaluation -Sha $blockerSha -ProjectName $blockerProjectName -ReleaseVersion $blockerVersion `
+                    -EnvironmentName $blockerEnv.Name -TaskId $blockerTaskId -State $blockerState -AgeMinutes ([double] $blockerAge) -BehindSummary $behindSummary) `
+                -DeploymentNote $(if ($depId) { "The deployment $depId is still $blockerState and blocks promotion of every deployable into or past $($blockerEnv.Name)." } else { "Task $blockerTaskId is still $blockerState and blocks promotion." })
+        }
+        Complete-AutoPromoteSuccess
+    }
+    Say "Candidate: $Deployable $($release.Version) to $($target.Name) (commit $(Get-Commit $release))"
+    # A held candidate that has waited longest gets the free slot before a newly queued release of this deployable. A person's
+    # hold is never bypassed: only pipeline-only holds count, and that deployable's own run still decides promote or hold.
+    $ownHeld = @($preferHeld | Where-Object { $_.Version -eq [string] $release.Version -and $_.Environment -eq [string] $target.Name })
+    if ($ownHeld.Count -eq 0) {
+        $ripe = Get-RipeHeldElsewhere -HeldIssues $heldIssues -Now ([datetime]::UtcNow)
+        if ($ripe) {
+            Say "Yielding the slot: $($ripe.Deployable) $($ripe.Version) (hold #$($ripe.Number), $($ripe.AgeMinutes) minutes) has waited longer than the new $Deployable $($release.Version); it is promoted first."
+            Complete-AutoPromoteSuccess
+        }
+    }
+
+    $running = $candidate.Running
+    if ($candidate.RunningUnknown) { Say "The release running in $($target.Name) is unknown: $($candidate.RunningUnknown)" }
+    $ev = Get-Evaluation -Release $release -Target $target -Previous $previous -RunningRelease $running -RunningUnknown ([string] $candidate.RunningUnknown)
+    if ($ev.Behind) { Say "commit $($ev.Sha) is behind the running $($ev.BaseSha): not promoted."; Complete-AutoPromoteSuccess }
+    $decision = $ev.Decision
+    Say "Decision: $($decision.Decision)"
+    if ($decision.Decision -eq 'wait') { $decision.Waiting | ForEach-Object { Say "  waiting: $_" }; Complete-AutoPromoteSuccess }
+    if ($decision.Decision -eq 'hold') {
+        Set-HeldIssue -Release $release -Target $target -Evaluation $ev
+        # Held only by the clock of the pipeline-change window (prod): the next environment down may still get its candidate
+        # in this run, e.g. a newer release that passed tdd (twin 1.0.340 waited behind the prod hold of 1.0.338, 2026-12-06).
+        $fall = if (Test-HoldFallthrough $decision) { Get-FallthroughEnvironmentList -Environments $passEnvs -Target $target } else { $null }
+        if ($fall) {
+            Say "$Deployable $($release.Version) is held for $($target.Name) only by the pipeline-change window: looking for a candidate for $(@($fall)[-1].Name)."
+            $passEnvs = @($fall)
+            continue
+        }
+        Complete-AutoPromoteSuccess
+    }
+
+    $reason = Format-PromotionReason -Decision $decision -Previous $previous.Name -RunUrl $RunUrl
+    Say $reason
+    if ($DryRun) { Complete-AutoPromoteSuccess }
+    $created = Invoke-Octopus "/api/$space/deployments" 'Post' @{ ReleaseId = $release.Id; EnvironmentId = $target.Id; Comments = "${PromotionMarker}: $RunUrl" }
+    Say "Deployment $($created.Id) to $($target.Name) (task $($created.TaskId))"
+    $signOff = Submit-SignOff -TaskId $created.TaskId -Reason $reason -ProjectName $project.Name -ReleaseVersion $release.Version -EnvironmentName $target.Name
+    if ($signOff -eq 'refused') {
+        Set-HeldIssue -Release $release -Target $target -Evaluation (New-SignOffRefusedEvaluation -Sha (Get-Commit $release) -ProjectName $project.Name -ReleaseVersion $release.Version -EnvironmentName $target.Name) -DeploymentNote "The deployment $($created.Id) waits at its Sign-off: the auto-promote account was refused permission to take it."
     }
     Complete-AutoPromoteSuccess
 }
-Say "Candidate: $Deployable $($release.Version) to $($target.Name) (commit $(Get-Commit $release))"
-# A held candidate that has waited longest gets the free slot before a newly queued release of this deployable. A person's
-# hold is never bypassed: only pipeline-only holds count, and that deployable's own run still decides promote or hold.
-$ownHeld = @($preferHeld | Where-Object { $_.Version -eq [string] $release.Version -and $_.Environment -eq [string] $target.Name })
-if ($ownHeld.Count -eq 0) {
-    $ripe = Get-RipeHeldElsewhere -HeldIssues $heldIssues -Now ([datetime]::UtcNow)
-    if ($ripe) {
-        Say "Yielding the slot: $($ripe.Deployable) $($ripe.Version) (hold #$($ripe.Number), $($ripe.AgeMinutes) minutes) has waited longer than the new $Deployable $($release.Version); it is promoted first."
-        Complete-AutoPromoteSuccess
-    }
-}
-
-$running = $candidate.Running
-if ($candidate.RunningUnknown) { Say "The release running in $($target.Name) is unknown: $($candidate.RunningUnknown)" }
-$ev = Get-Evaluation -Release $release -Target $target -Previous $previous -RunningRelease $running -RunningUnknown ([string] $candidate.RunningUnknown)
-if ($ev.Behind) { Say "commit $($ev.Sha) is behind the running $($ev.BaseSha): not promoted."; Complete-AutoPromoteSuccess }
-$decision = $ev.Decision
-Say "Decision: $($decision.Decision)"
-if ($decision.Decision -eq 'wait') { $decision.Waiting | ForEach-Object { Say "  waiting: $_" }; Complete-AutoPromoteSuccess }
-if ($decision.Decision -eq 'hold') { Set-HeldIssue -Release $release -Target $target -Evaluation $ev; Complete-AutoPromoteSuccess }
-
-$reason = Format-PromotionReason -Decision $decision -Previous $previous.Name -RunUrl $RunUrl
-Say $reason
-if ($DryRun) { Complete-AutoPromoteSuccess }
-$created = Invoke-Octopus "/api/$space/deployments" 'Post' @{ ReleaseId = $release.Id; EnvironmentId = $target.Id; Comments = "${PromotionMarker}: $RunUrl" }
-Say "Deployment $($created.Id) to $($target.Name) (task $($created.TaskId))"
-$signOff = Submit-SignOff -TaskId $created.TaskId -Reason $reason -ProjectName $project.Name -ReleaseVersion $release.Version -EnvironmentName $target.Name
-if ($signOff -eq 'refused') {
-    Set-HeldIssue -Release $release -Target $target -Evaluation (New-SignOffRefusedEvaluation -Sha (Get-Commit $release) -ProjectName $project.Name -ReleaseVersion $release.Version -EnvironmentName $target.Name) -DeploymentNote "The deployment $($created.Id) waits at its Sign-off: the auto-promote account was refused permission to take it."
-}
-Complete-AutoPromoteSuccess

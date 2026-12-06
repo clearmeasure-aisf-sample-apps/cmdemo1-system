@@ -1890,6 +1890,70 @@ $smokeHold = Get-PromotionDecision -Name dashboard -HealthPath '/version.json' -
 Test-Case 'decision: smoke that did not run holds as deployment or health failed' @($smokeHold.Decision, (@($smokeHold.Flags | ForEach-Object Flag) -join ','), ($smokeHold.Flags[0].Evidence[0] -like 'smoke: step Smoke in the previous environment ended did not run')) @('hold', 'Deployment or health failed', $true)
 Test-Case 'decision: smoke not required promotes' (Get-PromotionDecision -Name dashboard -HealthPath '/version.json' -Facts (New-Facts @{ SmokeRequired = $false; SmokeStatus = ''; SmokeStep = 'Smoke' })).Decision 'promote'
 
+# Hold-only fall-through (2026-12-06, twin 1.0.340 and 1.0.343 waited behind the prod hold of 1.0.338): a candidate that ends only
+# in the clock of the pipeline-change window lets the run look at the environment before it (uat). Nothing else does.
+$holdWindow = Get-PromotionDecision -Facts (New-Pipe 40 'green')
+Test-Case 'fall-through: pipeline window, master green, nothing pending: falls through' @($holdWindow.Decision, (Test-HoldFallthrough $holdWindow)) @('hold', $true)
+Test-Case 'fall-through: the window over and master green promotes, no fall-through' @((Get-PromotionDecision -Facts (New-Pipe 60 'green')).Decision, (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Pipe 60 'green')))) @('promote', $false)
+foreach ($m in 'red', 'unknown', 'pending') {
+    Test-Case "fall-through: pipeline window with master $m does not fall through" (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Pipe 40 $m))) $false
+}
+Test-Case 'fall-through: red build with the pipeline flag does not fall through' (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Pipe 40 'green' @{ Checks = @(@{ Name = 'CRAP'; State = 'failure'; Url = 'x' }) }))) $false
+Test-Case 'fall-through: failed deployment in the previous environment does not fall through' (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Pipe 40 'green' @{ PreviousState = 'Failed' }))) $false
+Test-Case 'fall-through: unhealthy previous environment does not fall through' (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Pipe 40 'green' @{ HealthReads = @(@{ At = $t0.AddMinutes(3); Status = 'Healthy' }, @{ At = $t0.AddMinutes(11); Status = 'Unhealthy' }) }))) $false
+Test-Case 'fall-through: a log finding does not fall through' (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Pipe 40 'green' @{ LogFindings = @('Error | step failed') }))) $false
+Test-Case 'fall-through: a person Hold label does not fall through' (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Pipe 40 'green' @{ HoldItems = @(@{ Number = 5; Url = 'i5'; Labels = @('Hold') }) }))) $false
+Test-Case 'fall-through: an incomplete comparison does not fall through' (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Pipe 40 'green' @{ PathsKnown = $false; PathsReason = 'compare failed' }))) $false
+Test-Case 'fall-through: pending checks wait, no fall-through' (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Pipe 40 'green' @{ Checks = @(@{ Name = 'Qodana'; State = 'pending'; Url = 'x' }) }))) $false
+Test-Case 'fall-through: health reads still to come wait, no fall-through' (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Pipe 40 'green' @{ HealthReads = @() }))) $false
+Test-Case 'fall-through: a clean release (promote) does not fall through' (Test-HoldFallthrough (Get-PromotionDecision -Facts (New-Facts))) $false
+Test-Case 'fall-through: no decision does not fall through' (Test-HoldFallthrough $null) $false
+Test-Case 'fall-through: environments after a prod hold are tdd and uat' (@(Get-FallthroughEnvironmentList -Environments $envs3 -Target $envs3[2]) | ForEach-Object { $_.Name }) @('tdd', 'uat')
+Test-Case 'fall-through: nothing below uat' ($null -eq (Get-FallthroughEnvironmentList -Environments $envs3 -Target $envs3[1])) $true
+Test-Case 'fall-through: paused prod (tdd, uat only) has nothing to fall to' ($null -eq (Get-FallthroughEnvironmentList -Environments @($envs3[0], $envs3[1]) -Target $envs3[1])) $true
+
+# Replay of the shape of 2026-12-06 without any hand promotion (Projects-1121): 338 passed uat at 11:54 AM CT and holds for prod
+# (pipeline window), 340 passed tdd at 11:40 AM CT. Without the fall-through the promoter keeps offering 338 to prod and 340 waits.
+$fw = @{}; foreach ($v in 327, 336, 338, 340, 343) { $fw[$v] = @{ Id = "F-$v"; Version = "1.0.$v"; Assembled = "2026-12-06T0$([Array]::IndexOf(@(327, 336, 338, 340, 343), $v)):00:00+00:00" } }
+$fwRels = @($fw[327], $fw[336], $fw[338], $fw[340], $fw[343])
+$fwDeps = @((New-Dep 'F-327' 'E1' '01' 'f1'), (New-Dep 'F-327' 'E2' '02' 'f2'), (New-Dep 'F-327' 'E3' '03' 'f3'), (New-Dep 'F-336' 'E1' '10' 'f4'), (New-Dep 'F-338' 'E1' '11' 'f5'), (New-Dep 'F-338' 'E2' '15' 'f6'), (New-Dep 'F-340' 'E1' '12' 'f7'))
+$fwStates = @{ f1 = 'Success'; f2 = 'Success'; f3 = 'Success'; f4 = 'Success'; f5 = 'Success'; f6 = 'Success'; f7 = 'Success' }
+function Select-Fall($rels, $deps, $states, [bool] $twin = $true, $envList = $envs3) {
+    if ($twin) { Select-Candidate -Environments $envList -Releases $rels -GetDeployments { param($id) @($deps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) $states[$d.TaskId] }.GetNewClosure() -GetRetryBlocker { '' } -RetryLimit 0 -NeverOlderThanNewestPrevious }
+    else { Select-Candidate -Environments $envList -Releases $rels -GetDeployments { param($id) @($deps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) $states[$d.TaskId] }.GetNewClosure() -GetRetryBlocker { '' } }
+}
+foreach ($twinMode in $true, $false) {
+    $label = if ($twinMode) { 'twin' } else { 'other deployable' }
+    $c1 = Select-Fall $fwRels $fwDeps $fwStates $twinMode
+    Test-Case "replay $label, first pass: prod is the candidate, 1.0.338, as before" @($c1.Release.Version, $c1.Target.Name) @('1.0.338', 'prod')
+    $fallEnvs = @(Get-FallthroughEnvironmentList -Environments $envs3 -Target $c1.Target)
+    $c2 = Select-Fall $fwRels $fwDeps $fwStates $twinMode $fallEnvs
+    Test-Case "replay $label, after the prod hold of 1.0.338: 1.0.340 is offered to uat" @($c2.Release.Version, $c2.Target.Name, $c2.Retry) @('1.0.340', 'uat', 0)
+}
+# 340 passed uat at 12:16 PM CT and 343 passed tdd at 1:47 PM CT: prod is 340 (held), uat is 343 (twin and others alike).
+$fwDeps2 = @($fwDeps) + @((New-Dep 'F-340' 'E2' '25' 'f8'), (New-Dep 'F-343' 'E1' '30' 'f9'))
+$fwStates2 = $fwStates.Clone(); $fwStates2.f8 = 'Success'; $fwStates2.f9 = 'Success'
+foreach ($twinMode in $true, $false) {
+    $label = if ($twinMode) { 'twin' } else { 'other deployable' }
+    $c1 = Select-Fall $fwRels $fwDeps2 $fwStates2 $twinMode
+    Test-Case "replay $label, 1.0.340 passed uat: it is the prod candidate, never the older 1.0.338" @($c1.Release.Version, $c1.Target.Name) @('1.0.340', 'prod')
+    $c2 = Select-Fall $fwRels $fwDeps2 $fwStates2 $twinMode @(Get-FallthroughEnvironmentList -Environments $envs3 -Target $c1.Target)
+    Test-Case "replay $label, after the prod hold of 1.0.340: 1.0.343 is offered to uat" @($c2.Release.Version, $c2.Target.Name) @('1.0.343', 'uat')
+}
+# The prod hold expires (60 minutes after uat): promote, and prod is the candidate, so the run never falls through.
+$expired = Get-PromotionDecision -Facts (New-Pipe 60 'green')
+Test-Case 'replay: once the hold expires prod is offered and promoted (1.0.338 judged against uat, not tdd)' @($c1.Target.Name, $expired.Decision, (Test-HoldFallthrough $expired)) @('prod', 'promote', $false)
+# In-flight: 340 is already deploying to uat (Executing): it is not offered again and no other release is offered to uat.
+$fwDeps3 = @($fwDeps) + @((New-Dep 'F-340' 'E2' '25' 'g1'))
+$fwStates3 = $fwStates.Clone(); $fwStates3.g1 = 'Executing'
+$c2 = Select-Fall $fwRels $fwDeps3 $fwStates3 $true @(Get-FallthroughEnvironmentList -Environments $envs3 -Target $envs3[2])
+Test-Case 'in-flight uat deployment of 1.0.340: nothing is offered to uat again' $c2.Release $null
+# A failed 340 in uat: the twin never re-offers it (retry 0), and 338 stays out of uat (already there).
+$fwDeps4 = @($fwDeps) + @((New-Dep 'F-340' 'E2' '25' 'h1'))
+$fwStates4 = $fwStates.Clone(); $fwStates4.h1 = 'Failed'
+$c2 = Select-Fall $fwRels $fwDeps4 $fwStates4 $true @(Get-FallthroughEnvironmentList -Environments $envs3 -Target $envs3[2])
+Test-Case 'failed 1.0.340 in uat: not re-offered by the twin after the fall-through' $c2.Release $null
+
 if ($failures -gt 0) { Write-Host "$failures case(s) failed."; exit 1 }
 Write-Host 'All cases passed.'
 # Actions' pwsh shell would otherwise exit with a leftover LASTEXITCODE from the nested probes above.
