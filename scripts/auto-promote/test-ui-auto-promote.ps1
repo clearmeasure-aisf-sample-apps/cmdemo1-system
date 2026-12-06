@@ -862,7 +862,7 @@ Test-Case 'failed then succeeded in uat: goes on to prod, not to uat again' @($c
 # there again) and NeverOlderThanNewestPrevious (nothing older than the newest release that succeeded in the previous
 # environment). The history below is Octopus Projects-1121 as it stood at each run (Deployments-61147..61165).
 function Select-Twin($rels, $deps, $states, [int] $limit = 0, [bool] $neverOlder = $true) {
-    Select-Candidate -Environments $envs3 -Releases $rels -GetDeployments { param($id) @($deps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) $states[$d.TaskId] }.GetNewClosure() -GetRetryBlocker { param($d) '' } -RetryLimit $limit -NeverOlderThanNewestPrevious:$neverOlder
+    Select-Candidate -Environments $envs3 -Releases $rels -GetDeployments { param($id) @($deps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) $states[$d.TaskId] }.GetNewClosure() -GetRetryBlocker { '' } -RetryLimit $limit -NeverOlderThanNewestPrevious:$neverOlder
 }
 $tw = @{}; foreach ($v in 268, 273, 280, 282, 285, 292, 294, 300) { $tw[$v] = @{ Id = "TW$v"; Version = "1.0.$v"; Assembled = "2026-12-05T00:00:00+00:00" } }
 $twRels = @($tw[268], $tw[273], $tw[280], $tw[282], $tw[285], $tw[292], $tw[294])
@@ -889,15 +889,15 @@ $c = Select-Twin $twRels $twDeps1836 $twStates1852
 Test-Case 'twin after 1.0.294 passed tdd: 1.0.294 goes to uat' @($c.Release.Version, $c.Target.Name, $c.Retry) @('1.0.294', 'uat', 0)
 # Rule (b): an older green tdd release never wins over a newer green one, e.g. through the health-window fallback.
 $bDeps = @((New-Dep 'TW268' 'E1' '01' 'a1'), (New-Dep 'TW268' 'E2' '02' 'a2'), (New-Dep 'TW268' 'E3' '03' 'a3'), (New-Dep 'TW282' 'E1' '15' 'd1'), (New-Dep 'TW294' 'E1' '31' 'g1'))
-$bWindow = { param($r, $p) $r.Id -ne 'TW294' }
-$c = Select-Candidate -Environments $envs3 -Releases @($tw[268], $tw[282], $tw[294]) -GetDeployments { param($id) @($bDeps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) 'Success' } -GetWindowComplete $bWindow
+$bWindow = { $args[0].Id -ne 'TW294' }
+$c = Select-Candidate -Environments $envs3 -Releases @($tw[268], $tw[282], $tw[294]) -GetDeployments { param($id) @($bDeps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { 'Success' } -GetWindowComplete $bWindow
 Test-Case 'twin rule b: without it the window fallback picks the older 1.0.282' $c.Release.Version '1.0.282'
-$c = Select-Candidate -Environments $envs3 -Releases @($tw[268], $tw[282], $tw[294]) -GetDeployments { param($id) @($bDeps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) 'Success' } -GetWindowComplete $bWindow -RetryLimit 0 -NeverOlderThanNewestPrevious
+$c = Select-Candidate -Environments $envs3 -Releases @($tw[268], $tw[282], $tw[294]) -GetDeployments { param($id) @($bDeps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { 'Success' } -GetWindowComplete $bWindow -RetryLimit 0 -NeverOlderThanNewestPrevious
 Test-Case 'twin rule b: an older green tdd release is not offered behind a newer green one' @($c.Release.Version, $c.Target.Name) @('1.0.294', 'uat')
 Test-Case 'twin rule b: the note names the newer release' (@($c.Notes | Where-Object { $_ -like '*1.0.282 is older than 1.0.294, the newest release that succeeded in tdd: it is not offered to uat*' }).Count) 1
 # Rule (b) also overrides a held (#688) preference for an older release.
 $hDeps = @((New-Dep 'TW268' 'E1' '01' 'a1'), (New-Dep 'TW268' 'E2' '02' 'a2'), (New-Dep 'TW268' 'E3' '03' 'a3'), (New-Dep 'TW282' 'E1' '15' 'd1'), (New-Dep 'TW294' 'E1' '31' 'g1'))
-$c = Select-Candidate -Environments $envs3 -Releases @($tw[268], $tw[282], $tw[294]) -GetDeployments { param($id) @($hDeps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) 'Success' } -PreferHeld @(@{ Version = '1.0.282'; Environment = 'uat' }) -RetryLimit 0 -NeverOlderThanNewestPrevious
+$c = Select-Candidate -Environments $envs3 -Releases @($tw[268], $tw[282], $tw[294]) -GetDeployments { param($id) @($hDeps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { 'Success' } -PreferHeld @(@{ Version = '1.0.282'; Environment = 'uat' }) -RetryLimit 0 -NeverOlderThanNewestPrevious
 Test-Case 'twin rule b: a held older release gives way to the newest green tdd release' @($c.Release.Version, $c.Target.Name) @('1.0.294', 'uat')
 # The same rules for prod: the newest green uat release only, no retry after a failed prod deployment.
 $pDeps = @((New-Dep 'TW282' 'E1' '01' 'p1'), (New-Dep 'TW282' 'E2' '02' 'p2'), (New-Dep 'TW282' 'E3' '03' 'p3'), (New-Dep 'TW294' 'E1' '04' 'p4'), (New-Dep 'TW294' 'E2' '05' 'p5'), (New-Dep 'TW294' 'E3' '06' 'p6'))
