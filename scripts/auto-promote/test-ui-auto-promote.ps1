@@ -906,6 +906,29 @@ Test-Case 'twin: a release that failed in prod is not offered to prod again' $c.
 # Other deployables keep their retry (default limit 2) and older-release fallback.
 $c = Select-Retry @($r3) @((New-Dep 'R3' 'E1' '10' 't3'), (New-Dep 'R3' 'E2' '20' 't3u')) @{ t3 = 'Success'; t3u = 'Failed' }
 Test-Case 'other deployables: a failed uat deployment is still retried' @($c.Release.Id, $c.Retry) @('R3', 1)
+# digitaltwin, 2026-12-06 (Projects-1121): the stale-release gates (retry limit 0, never older than the newest success in the
+# previous environment) must not hold back newer releases. 1.0.340 (tdd 11:40 AM CT) and 1.0.343 (tdd 1:47 PM CT) are offered
+# to uat when uat is free, and to prod once they succeeded in uat, in a history that still holds the failed 1.0.282 and 1.0.316.
+$tw6 = @{}; foreach ($v in 316, 327, 332, 336, 338, 340, 343) { $tw6[$v] = @{ Id = "T6-$v"; Version = "1.0.$v"; Assembled = "2026-12-06T0$([Math]::Min(9, [Array]::IndexOf(@(316, 327, 332, 336, 338, 340, 343), $v)))`:00:00+00:00" } }
+$tw6Rels = @($tw6[316], $tw6[327], $tw6[332], $tw6[336], $tw6[338], $tw6[340], $tw6[343])
+$tw6Base = @((New-Dep 'T6-316' 'E1' '01' 'k1'), (New-Dep 'T6-316' 'E2' '02' 'k2'), (New-Dep 'T6-316' 'E3' '03' 'k3'), (New-Dep 'T6-327' 'E1' '04' 'k4'), (New-Dep 'T6-327' 'E2' '05' 'k5'), (New-Dep 'T6-327' 'E3' '06' 'k6'),
+    (New-Dep 'T6-332' 'E1' '10' 'k7'), (New-Dep 'T6-336' 'E1' '11' 'k8'), (New-Dep 'T6-338' 'E1' '12' 'k9'))
+$tw6States = @{ k1 = 'Success'; k2 = 'Success'; k3 = 'Failed'; k4 = 'Success'; k5 = 'Success'; k6 = 'Success'; k7 = 'Success'; k8 = 'Success'; k9 = 'Success' }
+function Select-Twin6($extraDeps, $extraStates) { $st = $tw6States.Clone(); foreach ($k in $extraStates.Keys) { $st[$k] = $extraStates[$k] }; Select-Twin $tw6Rels (@($tw6Base) + @($extraDeps)) $st }
+$c = Select-Twin6 @((New-Dep 'T6-340' 'E1' '20' 'n1')) @{ n1 = 'Success' }
+Test-Case 'twin 2026-12-06: 1.0.340 passed tdd and uat is free: offered to uat' @($c.Release.Version, $c.Target.Name, $c.Retry) @('1.0.340', 'uat', 0)
+$c = Select-Twin6 @((New-Dep 'T6-340' 'E1' '20' 'n1'), (New-Dep 'T6-338' 'E2' '21' 'n2'), (New-Dep 'T6-340' 'E2' '25' 'n3')) @{ n1 = 'Success'; n2 = 'Success'; n3 = 'Success' }
+Test-Case 'twin 2026-12-06: 1.0.340 passed uat: offered to prod, not the older 1.0.338' @($c.Release.Version, $c.Target.Name, $c.Retry) @('1.0.340', 'prod', 0)
+$c340 = @((New-Dep 'T6-340' 'E1' '20' 'n1'), (New-Dep 'T6-340' 'E2' '25' 'n3'), (New-Dep 'T6-340' 'E3' '26' 'n4'), (New-Dep 'T6-343' 'E1' '30' 'n5'))
+$c = Select-Twin6 $c340 @{ n1 = 'Success'; n3 = 'Success'; n4 = 'Success'; n5 = 'Success' }
+Test-Case 'twin 2026-12-06: 1.0.343 passed tdd, 1.0.340 is in prod: 1.0.343 offered to uat' @($c.Release.Version, $c.Target.Name, $c.Retry) @('1.0.343', 'uat', 0)
+$c = Select-Twin6 (@($c340) + @((New-Dep 'T6-343' 'E2' '35' 'n6'))) @{ n1 = 'Success'; n3 = 'Success'; n4 = 'Success'; n5 = 'Success'; n6 = 'Success' }
+Test-Case 'twin 2026-12-06: 1.0.343 passed uat: offered to prod' @($c.Release.Version, $c.Target.Name, $c.Retry) @('1.0.343', 'prod', 0)
+# Stale protection still holds in the same history: 1.0.340 failed in uat, then 1.0.343 passed tdd: 340 is never offered again.
+$c = Select-Twin6 @((New-Dep 'T6-340' 'E1' '20' 'n1'), (New-Dep 'T6-340' 'E2' '25' 'n3'), (New-Dep 'T6-343' 'E1' '30' 'n5')) @{ n1 = 'Success'; n3 = 'Failed'; n5 = 'Success' }
+Test-Case 'twin 2026-12-06: 1.0.340 failed in uat, 1.0.343 passed tdd: only 1.0.343 goes to uat, no retry of 1.0.340' @($c.Release.Version, $c.Target.Name, $c.Retry) @('1.0.343', 'uat', 0)
+$c = Select-Twin6 @((New-Dep 'T6-340' 'E1' '20' 'n1'), (New-Dep 'T6-340' 'E2' '25' 'n3')) @{ n1 = 'Success'; n3 = 'Failed' }
+Test-Case 'twin 2026-12-06: 1.0.340 failed in uat and nothing newer passed tdd: nothing offered' $c.Release $null
 # Get-RetryBlocker: only this workflow's deployment whose only interruption is its Sign-off answered Proceed.
 $ownDep = @{ Id = 'Deployments-59369'; Comments = "${PromotionMarker}: https://example/run"; TaskId = 'ServerTasks-1' }
 $signOff = { param($result, $pending = $false) [pscustomobject] @{ Type = 'ManualIntervention'; Title = 'Sign-off'; IsPending = $pending; Form = [pscustomobject] @{ Values = [pscustomobject] @{ Result = $result; Notes = 'x' } } } }
