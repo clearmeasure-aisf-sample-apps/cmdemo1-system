@@ -857,6 +857,55 @@ $c = Select-With @($r2, $r3) @((New-Dep 'R3' 'E1' '10' 't3'), (New-Dep 'R3' 'E2'
 Test-Case 'failed prod deployment without a blocker check: not retried (fail closed)' $c.Release $null
 $c = Select-Retry @($r3) @((New-Dep 'R3' 'E1' '10' 't3'), (New-Dep 'R3' 'E2' '20' 't3u'), (New-Dep 'R3' 'E2' '25' 't3u2')) @{ t3 = 'Success'; t3u = 'Failed'; t3u2 = 'Success' }
 Test-Case 'failed then succeeded in uat: goes on to prod, not to uat again' @($c.Release.Id, $c.Target.Name, $c.Retry) @('R3', 'prod', 0)
+# digitaltwin (2026-12-05): 1.0.282 failed in uat at 3:40 PM CT and was offered there again at 4:49 and 6:36 PM CT
+# (each failed and reverted). Twin settings: RetryLimit 0 (a release that failed in an environment is never offered
+# there again) and NeverOlderThanNewestPrevious (nothing older than the newest release that succeeded in the previous
+# environment). The history below is Octopus Projects-1121 as it stood at each run (Deployments-61147..61165).
+function Select-Twin($rels, $deps, $states, [int] $limit = 0, [bool] $neverOlder = $true) {
+    Select-Candidate -Environments $envs3 -Releases $rels -GetDeployments { param($id) @($deps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) $states[$d.TaskId] }.GetNewClosure() -GetRetryBlocker { param($d) '' } -RetryLimit $limit -NeverOlderThanNewestPrevious:$neverOlder
+}
+$tw = @{}; foreach ($v in 268, 273, 280, 282, 285, 292, 294, 300) { $tw[$v] = @{ Id = "TW$v"; Version = "1.0.$v"; Assembled = "2026-12-05T00:00:00+00:00" } }
+$twRels = @($tw[268], $tw[273], $tw[280], $tw[282], $tw[285], $tw[292], $tw[294])
+# At 4:49 PM CT: 268 runs everywhere; 280 failed uat twice; 282 succeeded tdd, failed uat once; 285 and 292 failed tdd; 294 not yet built.
+$twDeps1649 = @((New-Dep 'TW268' 'E1' '01' 'a1'), (New-Dep 'TW268' 'E2' '02' 'a2'), (New-Dep 'TW268' 'E3' '03' 'a3'), (New-Dep 'TW273' 'E1' '10' 'b1'),
+    (New-Dep 'TW280' 'E1' '12' 'c1'), (New-Dep 'TW280' 'E2' '13' 'c2'), (New-Dep 'TW280' 'E2' '14' 'c3'), (New-Dep 'TW282' 'E1' '15' 'd1'), (New-Dep 'TW282' 'E2' '20' 'd2'),
+    (New-Dep 'TW285' 'E1' '16' 'e1'), (New-Dep 'TW292' 'E1' '21' 'f1'))
+$twStates1649 = @{ a1 = 'Success'; a2 = 'Success'; a3 = 'Success'; b1 = 'Failed'; c1 = 'Success'; c2 = 'Failed'; c3 = 'Failed'; d1 = 'Success'; d2 = 'Failed'; e1 = 'Failed'; f1 = 'Failed' }
+$c = Select-Twin @($twRels | Select-Object -First 6) $twDeps1649 $twStates1649 2 $false
+Test-Case 'twin 4:49 PM CT replay: the old rules offer 1.0.282 to uat again (the bug)' @($c.Release.Version, $c.Target.Name, $c.Retry) @('1.0.282', 'uat', 1)
+$c = Select-Twin @($twRels | Select-Object -First 6) $twDeps1649 $twStates1649
+Test-Case 'twin 4:49 PM CT replay: 1.0.282 already failed in uat, nothing is offered' $c.Release $null
+Test-Case 'twin 4:49 PM CT replay: the note says it is never offered there again' (@($c.Notes | Where-Object { $_ -like '*1.0.282 already failed in uat (1 failed deployment): a release that failed there is never offered there again*' }).Count) 1
+# At 6:36 PM CT: 282 failed uat twice; 294 is still deploying to tdd.
+$twDeps1836 = @($twDeps1649) + @((New-Dep 'TW282' 'E2' '30' 'd3'), (New-Dep 'TW294' 'E1' '31' 'g1'))
+$twStates1836 = $twStates1649.Clone(); $twStates1836.d3 = 'Failed'; $twStates1836.g1 = 'Executing'
+$c = Select-Twin $twRels $twDeps1836 $twStates1836 2 $false
+Test-Case 'twin 6:36 PM CT replay: the old rules offer 1.0.282 to uat a third time (the bug)' @($c.Release.Version, $c.Target.Name, $c.Retry) @('1.0.282', 'uat', 2)
+$c = Select-Twin $twRels $twDeps1836 $twStates1836
+Test-Case 'twin 6:36 PM CT replay: nothing is offered while 1.0.294 is still in tdd' $c.Release $null
+# After 294 succeeded in tdd: 294 is offered to uat, 282 never again.
+$twStates1852 = $twStates1836.Clone(); $twStates1852.g1 = 'Success'
+$c = Select-Twin $twRels $twDeps1836 $twStates1852
+Test-Case 'twin after 1.0.294 passed tdd: 1.0.294 goes to uat' @($c.Release.Version, $c.Target.Name, $c.Retry) @('1.0.294', 'uat', 0)
+# Rule (b): an older green tdd release never wins over a newer green one, e.g. through the health-window fallback.
+$bDeps = @((New-Dep 'TW268' 'E1' '01' 'a1'), (New-Dep 'TW268' 'E2' '02' 'a2'), (New-Dep 'TW268' 'E3' '03' 'a3'), (New-Dep 'TW282' 'E1' '15' 'd1'), (New-Dep 'TW294' 'E1' '31' 'g1'))
+$bWindow = { param($r, $p) $r.Id -ne 'TW294' }
+$c = Select-Candidate -Environments $envs3 -Releases @($tw[268], $tw[282], $tw[294]) -GetDeployments { param($id) @($bDeps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) 'Success' } -GetWindowComplete $bWindow
+Test-Case 'twin rule b: without it the window fallback picks the older 1.0.282' $c.Release.Version '1.0.282'
+$c = Select-Candidate -Environments $envs3 -Releases @($tw[268], $tw[282], $tw[294]) -GetDeployments { param($id) @($bDeps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) 'Success' } -GetWindowComplete $bWindow -RetryLimit 0 -NeverOlderThanNewestPrevious
+Test-Case 'twin rule b: an older green tdd release is not offered behind a newer green one' @($c.Release.Version, $c.Target.Name) @('1.0.294', 'uat')
+Test-Case 'twin rule b: the note names the newer release' (@($c.Notes | Where-Object { $_ -like '*1.0.282 is older than 1.0.294, the newest release that succeeded in tdd: it is not offered to uat*' }).Count) 1
+# Rule (b) also overrides a held (#688) preference for an older release.
+$hDeps = @((New-Dep 'TW268' 'E1' '01' 'a1'), (New-Dep 'TW268' 'E2' '02' 'a2'), (New-Dep 'TW268' 'E3' '03' 'a3'), (New-Dep 'TW282' 'E1' '15' 'd1'), (New-Dep 'TW294' 'E1' '31' 'g1'))
+$c = Select-Candidate -Environments $envs3 -Releases @($tw[268], $tw[282], $tw[294]) -GetDeployments { param($id) @($hDeps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) 'Success' } -PreferHeld @(@{ Version = '1.0.282'; Environment = 'uat' }) -RetryLimit 0 -NeverOlderThanNewestPrevious
+Test-Case 'twin rule b: a held older release gives way to the newest green tdd release' @($c.Release.Version, $c.Target.Name) @('1.0.294', 'uat')
+# The same rules for prod: the newest green uat release only, no retry after a failed prod deployment.
+$pDeps = @((New-Dep 'TW282' 'E1' '01' 'p1'), (New-Dep 'TW282' 'E2' '02' 'p2'), (New-Dep 'TW282' 'E3' '03' 'p3'), (New-Dep 'TW294' 'E1' '04' 'p4'), (New-Dep 'TW294' 'E2' '05' 'p5'), (New-Dep 'TW294' 'E3' '06' 'p6'))
+$c = Select-Twin @($tw[282], $tw[294]) $pDeps @{ p1 = 'Success'; p2 = 'Success'; p3 = 'Success'; p4 = 'Success'; p5 = 'Success'; p6 = 'Failed' }
+Test-Case 'twin: a release that failed in prod is not offered to prod again' $c.Release $null
+# Other deployables keep their retry (default limit 2) and older-release fallback.
+$c = Select-Retry @($r3) @((New-Dep 'R3' 'E1' '10' 't3'), (New-Dep 'R3' 'E2' '20' 't3u')) @{ t3 = 'Success'; t3u = 'Failed' }
+Test-Case 'other deployables: a failed uat deployment is still retried' @($c.Release.Id, $c.Retry) @('R3', 1)
 # Get-RetryBlocker: only this workflow's deployment whose only interruption is its Sign-off answered Proceed.
 $ownDep = @{ Id = 'Deployments-59369'; Comments = "${PromotionMarker}: https://example/run"; TaskId = 'ServerTasks-1' }
 $signOff = { param($result, $pending = $false) [pscustomobject] @{ Type = 'ManualIntervention'; Title = 'Sign-off'; IsPending = $pending; Form = [pscustomobject] @{ Values = [pscustomobject] @{ Result = $result; Notes = 'x' } } } }
