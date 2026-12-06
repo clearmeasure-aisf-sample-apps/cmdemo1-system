@@ -1,0 +1,99 @@
+{
+  "generated": "2026-12-06T06:59:23Z",
+  "currency": "USD",
+  "asOf": "2026-12-05",
+  "system": {
+    "yesterday": 36.21,
+    "last7Days": 95.83,
+    "monthToDate": 65.15
+  },
+  "environments": [
+    {
+      "name": "tdd",
+      "yesterday": 3.94,
+      "last7Days": 14.03,
+      "monthToDate": 9.99,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 6.1
+        },
+        {
+          "name": "Azure Front Door Service",
+          "monthToDate": 2.14
+        },
+        {
+          "name": "Log Analytics",
+          "monthToDate": 0.95
+        }
+      ]
+    },
+    {
+      "name": "uat",
+      "yesterday": 1.78,
+      "last7Days": 10.24,
+      "monthToDate": 6.71,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 5.44
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 0.8
+        },
+        {
+          "name": "Log Analytics",
+          "monthToDate": 0.46
+        }
+      ]
+    },
+    {
+      "name": "prod",
+      "yesterday": 2.1,
+      "last7Days": 11.22,
+      "monthToDate": 7.17,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 5.44
+        },
+        {
+          "name": "Log Analytics",
+          "monthToDate": 0.91
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 0.8
+        }
+      ]
+    },
+    {
+      "name": "pool",
+      "yesterday": 0.0,
+      "last7Days": 0.0,
+      "monthToDate": 0.0,
+      "topServices": []
+    },
+    {
+      "name": "shared",
+      "yesterday": 28.39,
+      "last7Days": 60.34,
+      "monthToDate": 41.28,
+      "topServices": [
+        {
+          "name": "Log Analytics",
+          "monthToDate": 24.13
+        },
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 11.54
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 4.06
+        }
+      ]
+    }
+  ]
+}
