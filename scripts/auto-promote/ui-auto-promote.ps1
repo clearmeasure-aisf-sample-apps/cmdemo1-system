@@ -44,7 +44,10 @@
     always takes a fresh read, so the environment must still be Healthy now; any non-Healthy read since it finished fails it.
     Failed retry (2026-11-24, after #957): a release whose every deployment to the next environment ended Failed or
     TimedOut is offered there again on a later run, at most $FailedDeploymentRetryLimit times, with every flag and the
-    health window checked again; a Canceled deployment is still a person's no and is never retried.
+    health window checked again; a Canceled deployment is still a person's no and is never retried. A deployable's
+    settings can lower the limit (FailedDeploymentRetryLimit; digitaltwin: 0, never offered again where it failed) and
+    can forbid any release older than the newest one that succeeded in the previous environment
+    (NeverOlderThanNewestPrevious; digitaltwin, 2026-12-05: 1.0.282 was offered to uat three times).
     Nothing is promoted while any deployment or runbook run (any project) to the target environment, or any ui
     deployment to a later-than-first environment, is queued, running, cancelling or waiting at an interruption; a call that
     fails or a listing that is incomplete also stops the run (fail closed). When the only busy reason is a short-lived
@@ -244,6 +247,12 @@ $DeployableSettings = @{
         BuildPath          = ''
         SmokeStep          = ''
         PausedEnvironments = @()
+        # Twin 1.0.282 (2026-12-05) failed in uat at 3:40 PM CT and was offered there twice more (4:49 and 6:36 PM CT),
+        # each failed and reverted, about 4.5 hours of uat. A twin release that failed in an environment is never offered
+        # there again (0 retries), and a release older than the newest one that succeeded in the previous environment
+        # (tdd before uat, uat before prod) is never offered (Select-Candidate -NeverOlderThanNewestPrevious).
+        FailedDeploymentRetryLimit   = 0
+        NeverOlderThanNewestPrevious = $true
     }
     # AISF and fworker (deprecated) are excluded (#560): do not add them.
 }
@@ -1682,8 +1691,13 @@ function Select-Candidate {
        that no longer runs in the previous environment (a newer release succeeded there) and was never read Healthy while
        live there can never close its health window, so it is superseded: the preference is dropped and the newest green
        release in the previous environment is the candidate under the normal rules (its own flags and pipeline-change
-       window). Without it the preference is kept as before. #>
-    param([object[]] $Environments, [object[]] $Releases, [scriptblock] $GetDeployments, [scriptblock] $GetTaskState, [scriptblock] $GetRunningOutside = $null, [object[]] $PreferHeld = @(), [scriptblock] $GetWindowComplete = $null, [scriptblock] $GetRetryBlocker = $null, [scriptblock] $GetLiveHealthSeen = $null)
+       window). Without it the preference is kept as before.
+       RetryLimit: the failed-retry limit for this deployable (default $FailedDeploymentRetryLimit; 0: a release that failed
+       in the target is never offered there again; digitaltwin, 2026-12-05).
+       NeverOlderThanNewestPrevious: a release older than the newest release whose latest deployment to the previous
+       environment succeeded is never offered to the target, not even as a held (#688) or retried candidate (digitaltwin,
+       2026-12-05: 1.0.282 was offered to uat after newer releases had gone to tdd). #>
+    param([object[]] $Environments, [object[]] $Releases, [scriptblock] $GetDeployments, [scriptblock] $GetTaskState, [scriptblock] $GetRunningOutside = $null, [object[]] $PreferHeld = @(), [scriptblock] $GetWindowComplete = $null, [scriptblock] $GetRetryBlocker = $null, [scriptblock] $GetLiveHealthSeen = $null, [int] $RetryLimit = $FailedDeploymentRetryLimit, [switch] $NeverOlderThanNewestPrevious)
     $sorted = @(Get-ReleasesNewestFirst $Releases)
     $cache = @{}; $outside = @{}
     $deps = { param($r) if (-not $cache.ContainsKey($r.Id)) { $cache[$r.Id] = @(& $GetDeployments $r.Id) }; $cache[$r.Id] }
@@ -1727,22 +1741,36 @@ function Select-Candidate {
             if ($heldRel.Count -gt 0) { $tryOrder = @($heldRel[0]) + @($sorted | Where-Object { $_.Id -ne $heldRel[0].Id }) }
         }
         $skipped = $null
-        $fallback = $null; $inWindow = [Collections.Generic.List[string]]::new()
+        $fallback = $null; $fallbackOwn = @(); $inWindow = [Collections.Generic.List[string]]::new()
+        $newestPrev = $null
+        if ($NeverOlderThanNewestPrevious) {
+            foreach ($o in $sorted) {
+                $op = @(& $deps $o | Where-Object { $_.EnvironmentId -eq $previous.Id } | Sort-Object { [datetimeoffset] $_.Created } -Descending) | Select-Object -First 1
+                if ($op -and (& $GetTaskState $op) -eq 'Success') { $newestPrev = $o; break }
+            }
+        }
         foreach ($r in $tryOrder) {
             $here = @(& $deps $r)
             $prev = @($here | Where-Object { $_.EnvironmentId -eq $previous.Id } | Sort-Object { [datetimeoffset] $_.Created } -Descending) | Select-Object -First 1
             if (-not $prev) { continue }
             $state = & $GetTaskState $prev
             if ($state -ne 'Success') { if (-not $skipped) { $skipped = "$($r.Version) ended $state in $($previous.Name)" }; continue }
+            if ($newestPrev -and $newestPrev.Id -ne $r.Id -and (Compare-Release $newestPrev $r) -gt 0) {
+                $notes.Add("$($r.Version) is older than $($newestPrev.Version), the newest release that succeeded in $($previous.Name): it is not offered to $($target.Name)")
+                continue
+            }
             $inTarget = @($here | Where-Object { $_.EnvironmentId -eq $target.Id })
             $retry = 0
             $own = [Collections.Generic.List[string]]::new()
             if ($inTarget.Count -gt 0) {
                 # Preferred held already in the target: fall through to the newest-first remainder (issue #688).
                 if ($preferVersion -and $r.Version -eq $preferVersion) { continue }
-                $fr = Get-FailedTargetRetry -TargetStates @($inTarget | ForEach-Object { [string] (& $GetTaskState $_) })
+                $fr = Get-FailedTargetRetry -TargetStates @($inTarget | ForEach-Object { [string] (& $GetTaskState $_) }) -Limit $RetryLimit
                 if (-not $fr.Retry) {
-                    if ($fr.Failed -gt 0 -and $fr.Failed -eq $inTarget.Count) { $notes.Add("$($r.Version) failed $($fr.Failed) deployments to $($target.Name): the retry limit ($FailedDeploymentRetryLimit) is reached, it is not offered again") }
+                    if ($fr.Failed -gt 0 -and $fr.Failed -eq $inTarget.Count) {
+                        if ($RetryLimit -le 0) { $notes.Add("$($r.Version) already failed in $($target.Name) ($($fr.Failed) failed deployment$(if ($fr.Failed -ne 1) { 's' })): a release that failed there is never offered there again") }
+                        else { $notes.Add("$($r.Version) failed $($fr.Failed) deployments to $($target.Name): the retry limit ($RetryLimit) is reached, it is not offered again") }
+                    }
                     break
                 }
                 if (-not $GetRetryBlocker) { break }
@@ -1776,15 +1804,16 @@ function Select-Candidate {
                 }
             } elseif ($skipped) { $own.Add("newer release ${skipped}: the older release $($r.Version) is considered for $($target.Name)") }
             $isPreferred = [bool] ($preferVersion -and $r.Version -eq $preferVersion)
-            if ($retry -gt 0) { $own.Add("$($r.Version) is offered to $($target.Name) again after $retry failed deployment$(if ($retry -ne 1) { 's' }) there (retry $retry of $FailedDeploymentRetryLimit)") }
+            if ($retry -gt 0) { $own.Add("$($r.Version) is offered to $($target.Name) again after $retry failed deployment$(if ($retry -ne 1) { 's' }) there (retry $retry of $RetryLimit)") }
             $complete = $isPreferred -or -not $GetWindowComplete -or [bool] (& $GetWindowComplete $r $prev)
             if ($complete -and $inWindow.Count -gt 0) { $own.Add("newer $($inWindow -join ', ') in $($previous.Name) still in the health window: $($r.Version), whose window is complete, is considered for $($target.Name)") }
             $found = @{ Release = $r; Target = $target; Previous = $previous; RunningReleaseId = $runningId; Running = $running; RunningUnknown = $unknown; Notes = @(@($notes) + @($own)); Retry = $retry }
             if ($complete) { return $found }
-            if (-not $fallback) { $fallback = $found }
+            if (-not $fallback) { $fallback = $found; $fallbackOwn = @($own) }
             $inWindow.Add([string] $r.Version)
         }
-        if ($fallback) { return $fallback }
+        # The notes of releases looked at after the fallback was found (e.g. an older release passed over) are kept too.
+        if ($fallback) { $fallback.Notes = @(@($notes) + @($fallbackOwn)); return $fallback }
     }
     @{ Release = $null; Notes = @($notes) }
 }
@@ -2791,7 +2820,10 @@ $retryBlocker = {
 # PausedEnvironments (a deployable's settings): no candidate for a paused environment or any after it.
 $candidateEnvs = @(Get-PromotableEnvironments -Environments $envs -Paused @($Settings.ContainsKey('PausedEnvironments') ? $Settings.PausedEnvironments : @()))
 if ($candidateEnvs.Count -lt $envs.Count) { Say "Paused for $($Deployable): $(@($envs | Select-Object -Skip $candidateEnvs.Count | ForEach-Object Name) -join ', ') (settings PausedEnvironments)." }
-$candidate = Select-Candidate -Environments $candidateEnvs -Releases $releases -GetDeployments { param($id) Get-ReleaseDeployments $id } -GetTaskState { param($d) Get-TaskState $d } -GetRunningOutside { param($t) Get-RunningOutsideList $t } -PreferHeld $preferHeld -GetWindowComplete $windowComplete -GetRetryBlocker $retryBlocker -GetLiveHealthSeen $liveHealthSeen
+# Per-deployable failed-retry limit and the never-older-than-the-newest-green rule (digitaltwin, 2026-12-05).
+$retryLimitHere = if ($Settings.ContainsKey('FailedDeploymentRetryLimit')) { [int] $Settings.FailedDeploymentRetryLimit } else { $FailedDeploymentRetryLimit }
+$neverOlderHere = [bool] ($Settings.ContainsKey('NeverOlderThanNewestPrevious') -and $Settings.NeverOlderThanNewestPrevious)
+$candidate = Select-Candidate -Environments $candidateEnvs -Releases $releases -GetDeployments { param($id) Get-ReleaseDeployments $id } -GetTaskState { param($d) Get-TaskState $d } -GetRunningOutside { param($t) Get-RunningOutsideList $t } -PreferHeld $preferHeld -GetWindowComplete $windowComplete -GetRetryBlocker $retryBlocker -GetLiveHealthSeen $liveHealthSeen -RetryLimit $retryLimitHere -NeverOlderThanNewestPrevious:$neverOlderHere
 $candidate.Notes | ForEach-Object { Say $_ }
 if (-not $candidate.Release) {
     # No new promotion candidate: still cancel an older Sign-off/MI when a newer deployment is already Queued (#733).
