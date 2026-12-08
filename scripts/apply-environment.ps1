@@ -274,6 +274,17 @@ $hasDatabase = @($deployablesHere | Where-Object {
     }).Count -gt 0
 $password = if ($hasDatabase) { Get-SqlPassword -Outputs $outputs } else { Write-Host "No app in $environmentName uses a database: no SQL server, no SQL password."; '' }
 $secrets = Get-DeployableSecret -Outputs $outputs -Deployables $deployablesHere
+# system.llm.environments: the llama.cpp model server (infra/own/main.bicep) of those environments has one more
+# generated secret, its API key, kept in the vault like the others: the vault's value, or a new one (64 hexadecimal
+# characters) on the first apply.
+if ($system.system.ContainsKey('llm') -and @($system.system.llm.environments) -contains $environmentName) {
+    $llmKey = Read-VaultSecret -Outputs $outputs -Name 'llm-api-key'
+    if (-not $llmKey) {
+        $llmKey = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+    }
+    $secrets.Generated['llm-api-key'] = $llmKey
+    $llmKey = $null
+}
 foreach ($name in $secrets.Missing.Keys) {
     $absent = @($secrets.Missing[$name])
     $how = "the operator writes each one to the vault with the kit's set-demo-secret.ps1 (-Environment $environmentName -Deployable $name -Name <secret>), then this release is deployed to $environmentName again"
