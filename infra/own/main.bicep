@@ -194,16 +194,18 @@ resource scorecardSpaceWriter 'Microsoft.Authorization/roleAssignments@2022-04-0
 // Gemma 4 E2B instruct Q4_K_M (Apache 2.0, https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF) from an Azure Files
 // share, on the Consumption profile (CPU only, 4 vCPU / 8 GiB), scale to zero, one replica at most. The address is
 // public but every call except /health needs the API key (llama-server --api-key, read from LLAMA_API_KEY), a
-// secret of the vault that the app reads by reference as an identity of its own. The model file is put on the share
-// by an operator (data plane: az storage file upload); until then the app has no replica to fail, because it
-// scales to zero. A LoRA adapter, when there is one, is a --lora argument pointing into the same share.
+// secret of the vault that the app reads by reference as an identity of its own. The model file reaches the share when the
+// server downloads it on its first start (-hf, cached on the share); a LoRA adapter, when there is one, is a --lora
+// argument pointing into the same share.
 // Cost (retail, South Central US): nothing at zero replicas; about $0.43 an hour while active (4 vCPU, 8 GiB), plus
 // the share (pennies: Standard LRS).
 // ---------------------------------------------------------------------------------------------------------------------
 var hasLlm = !empty(llmEnvironmentName) && stack.environmentName == 'tdd'
 var llmShareName = 'models'
 var llmAccountName = take(toLower('stllm${stack.slug}${uniqueString(resourceGroup().id)}'), 24)
-var llmModelFile = 'gemma-4-E2B-it-Q4_K_M.gguf'
+// The server downloads this model on its first start into LLAMA_CACHE (the share) and loads it from there afterwards:
+// the stack's deny assignment keeps operators from reading the account key to upload a file by hand.
+var llmModelRepo = 'unsloth/gemma-4-E2B-it-GGUF:Q4_K_M'
 // Pinned by digest (the "server" tag of ghcr.io/ggml-org/llama.cpp on Dec 7 2026): a moving tag would change the
 // server under a drift check.
 var llmImage = 'ghcr.io/ggml-org/llama.cpp@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a'
@@ -253,7 +255,7 @@ resource llmMount 'Microsoft.App/managedEnvironments/storages@2024-03-01' = if (
       accountName: llmAccountName
       accountKey: llmAccount!.listKeys().keys[0].value
       shareName: llmShareName
-      accessMode: 'ReadOnly'
+      accessMode: 'ReadWrite'
     }
   }
   dependsOn: [
@@ -323,8 +325,8 @@ resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
           name: 'llama'
           image: llmImage
           args: [
-            '-m'
-            '/models/${llmModelFile}'
+            '-hf'
+            llmModelRepo
             '-a'
             'gemma-4-e2b'
             '-t'
@@ -343,6 +345,10 @@ resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
             {
               name: 'LLAMA_API_KEY'
               secretRef: 'llm-api-key'
+            }
+            {
+              name: 'LLAMA_CACHE'
+              value: '/models'
             }
           ]
           resources: {
