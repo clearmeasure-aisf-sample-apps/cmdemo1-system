@@ -136,6 +136,30 @@
       "pipelineStandard": "std-v1.4"
     },
     {
+      "name": "recommend",
+      "repository": "cmdemo1-recommendations",
+      "port": 8080,
+      "healthPath": "/_healthcheck",
+      "buildPath": "/_build",
+      "telemetryPath": "/_telemetry",
+      "trafficPaths": [
+        "/",
+        "/api/work-orders/status-counts"
+      ],
+      "databasePackage": "Recommendations.Database",
+      "databaseAssembly": "ClearMeasure.Bootcamp.Database.dll",
+      "acceptanceTestsPackage": "Recommendations.AcceptanceTests",
+      "acceptanceTestsAssembly": "ClearMeasure.Bootcamp.AcceptanceTests.dll",
+      "dataLoaderAssembly": "ClearMeasure.Bootcamp.IntegrationTests.dll",
+      "acceptanceTestsFilter": "TestCategory=Smoke",
+      "environments": [
+        "tdd",
+        "uat"
+      ],
+      "pipelineSignOff": true,
+      "pipelineStandard": "std-v1.4"
+    },
+    {
       "name": "aisf",
       "retired": true,
       "repository": "cmdemo1-aisf",
@@ -405,7 +429,7 @@
     {
       "repository": "cmdemo1-recommendations",
       "pipelineStandard": "std-v1.4",
-      "note": "Work orders demo fork; releases to Octopus project cmdemo1-ui as deployable ui (OIDC trust via bootstrap/deploy-identity-seed.parameters.json, github-release-recommendations)."
+      "note": "Work orders demo fork; releases to its own Octopus project cmdemo1-recommend as deployable recommend (tdd and uat only; OIDC trust via bootstrap/deploy-identity-seed.parameters.json, github-release-recommendations)."
     },
     {
       "repository": "cmdemo1-digitaltwin",
