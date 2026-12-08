@@ -53,7 +53,9 @@ locals {
   migrated_deployables = { for name, d in local.deployables : name => d if try(d.databasePackage, "") != "" }
   # The deployables whose deployment records the database's tables for the dashboard's database view (decision 0040):
   # those that migrate it, unless the system switched the view off ("databaseView": false on "system").
-  schema_deployables = try(local.system.system.databaseView, true) == false ? {} : local.migrated_deployables
+  # A for expression, not a conditional: deployables of different shapes (one with "environments") make an object
+  # whose type an empty {} does not match.
+  schema_deployables = { for name, d in local.migrated_deployables : name => d if try(local.system.system.databaseView, true) != false }
   # deployables[].environments: a deployable that exists in some environments only (a container or a static site; the rule
   # is in scripts/test-system.ps1). It gets a lifecycle of its own with those environments, in the system's order, so
   # Octopus offers its releases nowhere else.
@@ -61,8 +63,8 @@ locals {
   # Environments whose app deployments run the acceptance tests (system.json environments[].acceptanceTests), and the
   # deployables that ship an acceptance-test package (deployables[].acceptanceTestsPackage).
   test_environments = [for name, e in local.environments : name if try(e.acceptanceTests, false)]
-  tested_deployables = length(local.test_environments) == 0 ? {} : {
-    for name, d in local.deployables : name => d if try(d.acceptanceTestsPackage, "") != ""
+  tested_deployables = {
+    for name, d in local.deployables : name => d if length(local.test_environments) > 0 && try(d.acceptanceTestsPackage, "") != ""
   }
   # Every other environment gets the demo employees from the app's own seeder (step "Seed demo employees", right after
   # "Migrate database"), run from the acceptance-test package of a deployable that owns the database and ships a data
