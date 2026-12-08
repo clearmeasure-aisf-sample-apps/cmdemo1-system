@@ -10,6 +10,13 @@
     "llm": {
       "environments": [
         "tdd"
+      ],
+      "consumers": [
+        {
+          "deployable": "ui",
+          "env": "AI_Intake_ApiKey",
+          "urlEnv": "AI_Intake_Url"
+        }
       ]
     },
     "links": [

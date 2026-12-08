@@ -134,6 +134,11 @@ var containerSecrets = flatten(map(
 // generated secret of the vault, named llm-api-key; apply-environment.ps1 reads or generates it like the others.
 var llmEnvironments = union({ llm: { environments: [] } }, system.system).llm.environments
 var hasLlm = contains(llmEnvironments, environmentName)
+// system.llm.consumers: container deployables that call the model server. In an environment with one, each gets the
+// vault secret llm-api-key as the environment variable <env>, by a Key Vault reference read by its own identity (it
+// must declare a secret of its own, which gives it that identity), and the server's address as <urlEnv> (own/main.bicep).
+var llmConsumers = hasLlm ? union({ llm: {} }, system.system).llm.?consumers ?? [] : []
+var llmConsumerSecrets = map(llmConsumers, c => { name: 'llm-api-key', env: c.env, vaultName: 'llm-api-key', deployable: c.deployable })
 var generatedSecretNames = concat(
   map(filter(containerSecrets, s => s.generate), s => s.vaultName),
   hasLlm ? ['llm-api-key'] : []
@@ -158,9 +163,9 @@ var containerApps = map(containerDeployables, d => {
     items(union(d.settings, d.environmentSettings[?environmentName] ?? {})),
     s => { name: s.key, value: string(s.value) }
   )
-  secrets: filter(
-    containerSecrets,
-    s => s.deployable == d.name && (s.generate || contains(presentSecrets, s.vaultName))
+  secrets: concat(
+    filter(containerSecrets, s => s.deployable == d.name && (s.generate || contains(presentSecrets, s.vaultName))),
+    filter(llmConsumerSecrets, s => s.deployable == d.name)
   )
 })
 var staticDeployables = filter(hostedDeployables, d => d.hosting == 'staticwebapp')
@@ -242,9 +247,12 @@ module vault 'modules/keyvault.bicep' = {
       }
     ]
     // Only the secrets that exist: the generated ones, and the supplied ones the operator has written.
-    secretGrants: map(
-      filter(containerSecrets, s => s.generate || contains(presentSecrets, s.vaultName)),
-      s => { deployable: s.deployable, vaultName: s.vaultName }
+    secretGrants: concat(
+      map(
+        filter(containerSecrets, s => s.generate || contains(presentSecrets, s.vaultName)),
+        s => { deployable: s.deployable, vaultName: s.vaultName }
+      ),
+      map(llmConsumerSecrets, s => { deployable: s.deployable, vaultName: s.vaultName })
     )
   }
 }
