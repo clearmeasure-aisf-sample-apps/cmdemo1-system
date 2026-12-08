@@ -190,14 +190,18 @@ resource scorecardSpaceWriter 'Microsoft.Authorization/roleAssignments@2022-04-0
 }]
 
 // ---------------------------------------------------------------------------------------------------------------------
-// llama.cpp model server (decision of Jeffrey, Dec 7 2026): the official llama.cpp server image serving the base
-// Gemma 4 E2B instruct Q4_K_M (Apache 2.0, https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF) from an Azure Files
-// share, on the Consumption profile (CPU only, 4 vCPU / 8 GiB), scale to zero, one replica at most. The address is
-// public but every call except /health needs the API key (llama-server --api-key, read from LLAMA_API_KEY), a
-// secret of the vault that the app reads by reference as an identity of its own. The model file reaches the share when the
-// server downloads it on its first start (-hf, cached on the share); a LoRA adapter, when there is one, is a --lora
-// argument pointing into the same share.
-// Cost (retail, South Central US): nothing at zero replicas; about $0.43 an hour while active (4 vCPU, 8 GiB), plus
+// llama.cpp model server (decisions of Jeffrey, Dec 7 2026): the official llama.cpp server image, CPU only on the
+// Consumption profile, scale to zero, one replica at most. Since cmdemo1-workorders #2317 it serves the work-order
+// intake parser: Gemma 3 270M, fully fine-tuned by Clear Measure for intake JSON (Q8_0 GGUF, 292 MB; a Model
+// Derivative of google/gemma-3-270m-it under the Gemma Terms of Use, ai.google.dev/gemma/terms). The model is not
+// public: it is a layer of an image in the system's private registry (cmdemo1/llm-intake-270m, the pinned llama.cpp
+// server image plus /model/workorder-intake-270m-q8_0.gguf with its NOTICE and README), which the server pulls as its
+// own identity (AcrPull on the registry), so no secret is involved. The address is public but every call except
+// /health needs the API key (llama-server --api-key, read from LLAMA_API_KEY), a secret of the vault that the app reads
+// by reference as that identity.
+// The Azure Files share and its environment storage 'models-rw' of the Gemma 4 E2B server (#1500-#1505) stay as they
+// are, no longer mounted: retiring them is a decision of its own.
+// Cost (retail, South Central US): nothing at zero replicas; about $0.22 an hour while active (2 vCPU, 4 GiB), plus
 // the share (pennies: Standard LRS).
 // ---------------------------------------------------------------------------------------------------------------------
 var hasLlm = !empty(llmEnvironmentName) && stack.environmentName == 'tdd'
@@ -206,12 +210,11 @@ var llmShareName = 'models'
 // read-write mount has a name of its own; the read-only 'models' of the first apply is removed with this apply.
 var llmMountName = 'models-rw'
 var llmAccountName = take(toLower('stllm${stack.slug}${uniqueString(resourceGroup().id)}'), 24)
-// The server downloads this model on its first start into LLAMA_CACHE (the share) and loads it from there afterwards:
-// the stack's deny assignment keeps operators from reading the account key to upload a file by hand.
-var llmModelRepo = 'unsloth/gemma-4-E2B-it-GGUF:Q4_K_M'
-// Pinned by digest (the "server" tag of ghcr.io/ggml-org/llama.cpp on Dec 7 2026): a moving tag would change the
-// server under a drift check.
-var llmImage = 'ghcr.io/ggml-org/llama.cpp@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a'
+// The intake parser image, by digest (tag 1.0.0, write- and delete-locked in the registry): the "server" image of
+// ghcr.io/ggml-org/llama.cpp for linux/amd64 on Dec 7 2026 (sha256:3edeb449...) plus the model layer.
+var llmImage = '${system.azure.registry.loginServer}/${stack.slug}/llm-intake-270m@sha256:7bf3b698510ad1286fc332c666b52c2e8941c81fb83ad7aede69e962a3c917ed'
+var llmModelPath = '/model/workorder-intake-270m-q8_0.gguf'
+var acrPull = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
 var keyVaultSecretsUser = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
 
 resource llmAccount 'Microsoft.Storage/storageAccounts@2024-01-01' = if (hasLlm) {
@@ -292,6 +295,22 @@ resource llmKeyReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if 
   }
 }
 
+resource llmRegistry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = if (hasLlm) {
+  name: system.azure.registry.name
+}
+
+// The model server pulls its image (and with it the model) from the system's registry as its own identity.
+resource llmImagePuller 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (hasLlm) {
+  scope: llmRegistry
+  name: guid(llmRegistry.id, 'llm', acrPull)
+  properties: {
+    principalId: llmIdentity!.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: acrPull
+    description: 'id-${stack.slug}-${stack.environmentName}-llm: pull the intake parser image'
+  }
+}
+
 resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
   name: 'ca-${stack.slug}-${stack.environmentName}-llm'
   location: stack.location
@@ -313,6 +332,12 @@ resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
         transport: 'http'
         allowInsecure: false
       }
+      registries: [
+        {
+          server: system.azure.registry.loginServer
+          identity: llmIdentity.id
+        }
+      ]
       secrets: [
         {
           name: 'llm-api-key'
@@ -328,21 +353,20 @@ resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
           name: 'llama'
           image: llmImage
           args: [
-            '-hf'
-            llmModelRepo
+            '-m'
+            llmModelPath
             '-a'
-            'gemma-4-e2b'
+            'workorder-intake-270m'
             '-t'
-            '4'
+            '2'
+            // One intake request is about 550 tokens (the rules prompt, the request and the JSON reply).
             '-c'
-            '4096'
+            '2048'
             '-np'
             '1'
-            // Read the model plainly instead of memory-mapping it from an SMB share (replaces --no-mmap, gone in b13043);
-            // the multimodal projector -hf would also fetch is not used.
-            '-lm'
-            'none'
-            '--no-mmproj'
+            // A full-size cache for Gemma's sliding-window layers: without it the shared system prompt is not reused
+            // between requests (cache_prompt), with it a parse skips most of its prompt processing.
+            '--swa-full'
             '--host'
             '0.0.0.0'
             '--port'
@@ -353,24 +377,14 @@ resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
               name: 'LLAMA_API_KEY'
               secretRef: 'llm-api-key'
             }
-            {
-              name: 'LLAMA_CACHE'
-              value: '/models'
-            }
           ]
           resources: {
-            cpu: json('4')
-            memory: '8Gi'
+            cpu: json('2')
+            memory: '4Gi'
           }
-          volumeMounts: [
-            {
-              volumeName: llmShareName
-              mountPath: '/models'
-            }
-          ]
           probes: [
             {
-              // /health needs no key. The first start reads the 3 GB model from the share.
+              // /health needs no key. It answers 503 until the model is loaded.
               type: 'Startup'
               httpGet: {
                 path: '/health'
@@ -378,7 +392,7 @@ resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
               }
               initialDelaySeconds: 5
               periodSeconds: 5
-              failureThreshold: 120
+              failureThreshold: 60
             }
           ]
         }
@@ -397,18 +411,11 @@ resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
           }
         ]
       }
-      volumes: [
-        {
-          name: llmShareName
-          storageType: 'AzureFile'
-          storageName: llmMountName
-        }
-      ]
     }
   }
   dependsOn: [
-    llmMount
     llmKeyReader
+    llmImagePuller
   ]
 }
 
