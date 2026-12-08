@@ -156,7 +156,6 @@
         "tdd",
         "uat"
       ],
-      "pipelineSignOff": true,
       "pipelineStandard": "std-v1.4"
     },
     {
