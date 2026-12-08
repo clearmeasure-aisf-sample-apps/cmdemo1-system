@@ -335,7 +335,11 @@ resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
             '4096'
             '-np'
             '1'
-            '--no-mmap'
+            // Read the model plainly instead of memory-mapping it from an SMB share (replaces --no-mmap, gone in b13043);
+            // the multimodal projector -hf would also fetch is not used.
+            '-lm'
+            'none'
+            '--no-mmproj'
             '--host'
             '0.0.0.0'
             '--port'
