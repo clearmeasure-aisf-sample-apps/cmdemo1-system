@@ -49,7 +49,8 @@
         "cmdemo1-aisf",
         "cmdemo1-dashboard",
         "cmdemo1-scorecard",
-        "cmdemo1-fworker"
+        "cmdemo1-fworker",
+        "cmdemo1-recommend"
       ]
     },
     "environments": {
