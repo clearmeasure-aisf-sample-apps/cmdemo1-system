@@ -280,7 +280,6 @@ $secrets = Get-DeployableSecret -Outputs $outputs -Deployables $deployablesHere
 if ($system.system.ContainsKey('llm') -and @($system.system.llm.environments) -contains $environmentName) {
     $llmKey = Read-VaultSecret -Outputs $outputs -Name 'llm-api-key'
     if (-not $llmKey) {
-        Write-Host 'Generating secret llm-api-key.'
         $llmKey = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
     }
     $secrets.Generated['llm-api-key'] = $llmKey
