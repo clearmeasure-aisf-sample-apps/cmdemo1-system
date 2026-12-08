@@ -14,7 +14,8 @@
 param(
     [string] $Root = (Split-Path -Parent $PSScriptRoot),
     [switch] $SkipAzure,
-    [switch] $SkipOctopus
+    [switch] $SkipOctopus,
+    [switch] $GroupAcrPatchOnly
 )
 
 Set-StrictMode -Version Latest
@@ -42,13 +43,65 @@ $subscriptionId = [string] (Get-Content -LiteralPath $systemFile -Raw | ConvertF
 
 if ([string]::IsNullOrWhiteSpace($subscriptionId)) { Fail-Step 'system.json azure.subscriptionId is required.' }
 
-if (-not $SkipAzure) {
-    Write-Host "Applying seed deployment seed-$slug for deploy-identity OIDC..."
-    az account set --subscription $subscriptionId
-    $deploymentName = "seed-$slug-deploy-identity-$(Get-Date -Format 'yyyyMMddHHmmss')"
-    az deployment sub create --name $deploymentName --location $location `
-        --template-file $templateFile --parameters "@$parametersFile" --output none
-    Write-Host "Azure seed deployment $deploymentName finished."
+if ($GroupAcrPatchOnly) {
+  if ($SkipAzure) { Fail-Step '-GroupAcrPatchOnly cannot be combined with -SkipAzure.' }
+
+  $groupTemplate = Join-Path $Root 'bootstrap' 'deploy-identity-acr-fic.bicep'
+  if (-not (Test-Path -LiteralPath $groupTemplate)) { Fail-Step "Missing $groupTemplate" }
+
+  $nonprodGroup = [string] $parameters.parameters.nonprodResourceGroupName.value
+  if ([string]::IsNullOrWhiteSpace($nonprodGroup)) { Fail-Step 'nonprodResourceGroupName is required for -GroupAcrPatchOnly.' }
+
+  $prefixes = $parameters.parameters.githubSubjectPrefixes.value
+  $named = $parameters.parameters.acrPushNamedRepositories.value
+  $defaultBranch = @{}
+  if ($parameters.parameters.ContainsKey('acrPushDefaultBranchRepositories')) {
+    $defaultBranch = $parameters.parameters.acrPushDefaultBranchRepositories.value
+  }
+
+  $namedSubjects = @{}
+  foreach ($entry in $named.GetEnumerator()) {
+    $repository = [string] $entry.Value
+    if (-not $prefixes.ContainsKey($repository)) { Fail-Step "githubSubjectPrefixes has no entry for named repository $repository." }
+    $namedSubjects[$entry.Key] = "$($prefixes[$repository]):environment:release"
+  }
+
+  $defaultBranchSubjects = @{}
+  foreach ($entry in $defaultBranch.GetEnumerator()) {
+    $repository = [string] $entry.Value
+    if (-not $prefixes.ContainsKey($repository)) { Fail-Step "githubSubjectPrefixes has no entry for default-branch repository $repository." }
+    $defaultBranchSubjects[$entry.Key] = "$($prefixes[$repository]):ref:refs/heads/master"
+  }
+
+  $patchParams = @{
+    '$schema' = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
+    contentVersion = '1.0.0.0'
+    parameters = @{
+      slug = @{ value = $slug }
+      githubIssuer = @{ value = 'https://token.actions.githubusercontent.com' }
+      audience = @{ value = 'api://AzureADTokenExchange' }
+      acrPushNamedSubjects = @{ value = $namedSubjects }
+      acrPushDefaultBranchSubjects = @{ value = $defaultBranchSubjects }
+    }
+  }
+  $patchFile = Join-Path $env:RUNNER_TEMP "deploy-identity-acr-fic-$(Get-Random).parameters.json"
+  $patchParams | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $patchFile -Encoding utf8
+
+  Write-Host "Patching acr-push federated credentials in $nonprodGroup..."
+  az account set --subscription $subscriptionId
+  $deploymentName = "seed-$slug-acr-fic-$(Get-Date -Format 'yyyyMMddHHmmss')"
+  az deployment group create --name $deploymentName --resource-group $nonprodGroup `
+    --template-file $groupTemplate --parameters "@$patchFile" --output none
+  Remove-Item -LiteralPath $patchFile -Force -ErrorAction SilentlyContinue
+  Write-Host "Azure group deployment $deploymentName finished."
+}
+elseif (-not $SkipAzure) {
+  Write-Host "Applying seed deployment seed-$slug for deploy-identity OIDC..."
+  az account set --subscription $subscriptionId
+  $deploymentName = "seed-$slug-deploy-identity-$(Get-Date -Format 'yyyyMMddHHmmss')"
+  az deployment sub create --name $deploymentName --location $location `
+    --template-file $templateFile --parameters "@$parametersFile" --output none
+  Write-Host "Azure seed deployment $deploymentName finished."
 }
 
 if (-not $SkipOctopus) {
