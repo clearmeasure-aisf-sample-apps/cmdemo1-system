@@ -43,12 +43,20 @@ Test-Case 'githubSubjectPrefixes cmdemo1-recommendations' ([string] $prefixes['c
 Test-Case 'acrPushNamedRepositories recommendations' ([string] $named['recommendations']) 'cmdemo1-recommendations'
 
 $workflowText = Get-Content -LiteralPath $workflowFile -Raw
-Test-True 'workflow uses deploy-identity-seed environment' ($workflowText -match 'environment:\s*deploy-identity-seed')
-Test-True 'workflow runs apply-deploy-identity-seed.ps1' ($workflowText -match 'apply-deploy-identity-seed\.ps1')
+Test-True 'workflow runs Octopus trust without Azure' ($workflowText -match 'apply-deploy-identity-seed\.ps1 -SkipAzure')
+Test-True 'workflow patches acr OIDC in deploy-identity-seed environment' ($workflowText -match 'environment:\s*deploy-identity-seed')
+Test-True 'workflow has subscription seed fallback on octopus environment' ($workflowText -match 'environment:\s*octopus')
+
+$defaultBranch = $parameters.parameters.acrPushDefaultBranchRepositories.value
+Test-Case 'acrPushDefaultBranchRepositories recommendations' ([string] $defaultBranch['recommendations']) 'cmdemo1-recommendations'
+
+$groupTemplate = Join-Path $Root 'bootstrap' 'deploy-identity-acr-fic.bicep'
+Test-True 'deploy-identity-acr-fic.bicep exists' (Test-Path -LiteralPath $groupTemplate)
 
 $applyText = Get-Content -LiteralPath $applyFile -Raw
 Test-True 'apply script references parameters file' ($applyText -match 'deploy-identity-seed\.parameters\.json')
 Test-True 'apply script sets Octopus release subject' ($applyText -match ':environment:release')
+Test-True 'apply script supports group acr patch' ($applyText -match 'GroupAcrPatchOnly')
 
 if ($failures -gt 0) {
     Write-Host "$failures deploy-identity seed check(s) failed."

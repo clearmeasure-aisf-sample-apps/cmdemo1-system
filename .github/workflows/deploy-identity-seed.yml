@@ -1,7 +1,8 @@
 # Re-applies bootstrap/seed.bicep from bootstrap/deploy-identity-seed.parameters.json when deploy-identity OIDC
 # changes (new app repository release subjects). Jeffrey approved 2026-12-05 for cmdemo1-recommendations.
-# Azure: signs in as the identity in variable AZURE_CLIENT_ID_DEPLOY_IDENTITY_SEED (subscription Owner for seed).
-# Octopus: OCTOPUS_API_KEY creates missing :environment:release identities on cmdemo1-github.
+# Octopus trust: OCTOPUS_API_KEY ensures cmdemo1-github :environment:release identities exist (no Azure login).
+# Azure: prefer id-<slug>-deploy-nonprod (RG Owner) via environment deploy-identity-seed; fall back to subscription
+# seed as id-<slug>-octopus-config (environment octopus) when deploy-nonprod GitHub OIDC is not configured yet.
 name: deploy-identity-seed
 
 on:
@@ -9,6 +10,7 @@ on:
     branches: [main]
     paths:
       - bootstrap/deploy-identity-seed.parameters.json
+      - bootstrap/deploy-identity-acr-fic.bicep
       - scripts/apply-deploy-identity-seed.ps1
   workflow_dispatch:
 
@@ -21,22 +23,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  apply:
+  octopus-trust:
+    name: Octopus release OIDC
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Ensure Octopus release identities
+        shell: pwsh
+        env:
+          OCTOPUS_API_KEY: ${{ secrets.OCTOPUS_API_KEY }}
+        run: ./scripts/apply-deploy-identity-seed.ps1 -SkipAzure
+
+  azure-acr-patch:
+    name: Azure ACR OIDC (nonprod deploy)
+    needs: octopus-trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment: deploy-identity-seed
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - name: Sign in to Azure
+      - name: Sign in to Azure as deploy-nonprod
         uses: azure/login@v3
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY_IDENTITY_SEED }}
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY_NONPROD != '' && vars.AZURE_CLIENT_ID_DEPLOY_NONPROD || vars.AZURE_CLIENT_ID_DEPLOY_IDENTITY_SEED }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Apply deploy-identity seed
+      - name: Patch acr-push federated credentials (resource group)
         shell: pwsh
-        env:
-          OCTOPUS_API_KEY: ${{ secrets.OCTOPUS_API_KEY }}
-        run: ./scripts/apply-deploy-identity-seed.ps1
+        run: ./scripts/apply-deploy-identity-seed.ps1 -SkipOctopus -GroupAcrPatchOnly
+
+  azure-seed:
+    name: Azure subscription seed
+    needs: octopus-trust
+    if: always() && needs.octopus-trust.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: octopus
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Sign in to Azure as octopus-config
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_OCTOPUS_CONFIG }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Apply deploy-identity seed (subscription)
+        shell: pwsh
+        run: ./scripts/apply-deploy-identity-seed.ps1 -SkipOctopus

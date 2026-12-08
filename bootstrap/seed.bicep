@@ -40,6 +40,12 @@ param githubSubjectPrefixes object = {}
 @description('App repositories that push images under a named credential of the acr-push identity (credential name suffix to repository name): github-release-<name>, subject <prefix of the repository>:environment:release. Pipeline standard step 9: {"twin": "cmdemo1-digitaltwin"}.')
 param acrPushNamedRepositories object = {}
 
+@description('App repositories whose default-branch workflows sign in as the acr-push identity (credential name suffix to repository name): github-default-branch-<name>, subject <prefix>:ref:refs/heads/master. Used by scheduled jobs such as tdd SQL dependency budget.')
+param acrPushDefaultBranchRepositories object = {}
+
+@description('GitHub OIDC subjects that may sign in as the nonprod deploy identity (id-<slug>-deploy-nonprod), in addition to Octopus subjects. The deploy-identity-seed workflow uses this to patch acr-push federated credentials without subscription Owner.')
+param githubDeployNonprodSubjects array = []
+
 @description('Octopus server URL without a trailing slash; it is the OIDC issuer of the Octopus Azure accounts.')
 param octopusUrl string
 
@@ -194,6 +200,9 @@ module nonprod 'modules/seed-nonprod.bicep' = {
     containerRegistry: hasRegistry
     acrPushSubjects: [for repository in appRepositories: '${githubSubjectPrefixes[?repository] ?? 'repo:${githubOrg}/${repository}'}:environment:release']
     acrPushNamedSubjects: toObject(items(acrPushNamedRepositories), item => item.key, item => '${githubSubjectPrefixes[?item.value] ?? 'repo:${githubOrg}/${item.value}'}:environment:release')
+    acrPushDefaultBranchSubjects: toObject(items(acrPushDefaultBranchRepositories), item => item.key, item => '${githubSubjectPrefixes[?item.value] ?? 'repo:${githubOrg}/${item.value}'}:ref:refs/heads/master')
+    deployIdentitySeedSubject: '${githubSubjectPrefixes[?systemRepository] ?? 'repo:${githubOrg}/${systemRepository}'}:environment:deploy-identity-seed'
+    githubDeployNonprodSubjects: githubDeployNonprodSubjects
     deploySubjects: flatten(map(nonprodEnvironments, e => map(octopusProjectSlugs, p => 'space:${octopusSpaceSlug}:project:${p}:environment:${e.name}')))
     appEnvironments: map(nonprodEnvironments, e => e.name)
     servedEnvironments: map(environments, e => e.name)

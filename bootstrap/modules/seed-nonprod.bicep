@@ -22,6 +22,16 @@ param acrPushSubjects array
 
 @description('Named release subjects of the acr-push identity, credential name suffix to OIDC subject: each becomes federated credential github-release-<name> (pipeline standard step 9: {"twin": "<cmdemo1-digitaltwin subject>"}). Unlike acrPushSubjects, whose credentials are numbered by position, a name stays put when the list changes.')
 param acrPushNamedSubjects object = {}
+
+@description('Default-branch subjects of the acr-push identity: github-default-branch-<name>, subject <prefix>:ref:refs/heads/master.')
+param acrPushDefaultBranchSubjects object = {}
+
+@description('When set, a second federated credential on the octopus-config identity trusts this GitHub subject (environment deploy-identity-seed).')
+param deployIdentitySeedSubject string = ''
+
+@description('GitHub OIDC subjects allowed to sign in as the nonprod deploy identity (Owner of this resource group).')
+param githubDeployNonprodSubjects array = []
+
 param deploySubjects array
 param appEnvironments array
 
@@ -203,6 +213,17 @@ resource octopusConfigCredential 'Microsoft.ManagedIdentity/userAssignedIdentiti
   }
 }
 
+resource octopusConfigDeployIdentitySeedCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = if (!empty(deployIdentitySeedSubject)) {
+  parent: octopusConfig
+  name: 'github-deploy-identity-seed'
+  properties: {
+    issuer: githubIssuer
+    subject: deployIdentitySeedSubject
+    audiences: [audience]
+  }
+  dependsOn: [octopusConfigCredential]
+}
+
 resource stateWriter 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(state.id, octopusConfig.id, 'blob-data-contributor')
   scope: state
@@ -245,6 +266,20 @@ resource acrPushNamedCredentials 'Microsoft.ManagedIdentity/userAssignedIdentiti
       audiences: [audience]
     }
     dependsOn: [acrPushCredentials]
+  }
+]
+
+@batchSize(1)
+resource acrPushDefaultBranchCredentials 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = [
+  for item in items(acrPushDefaultBranchSubjects): if (containerRegistry) {
+    parent: acrPush
+    name: 'github-default-branch-${item.key}'
+    properties: {
+      issuer: githubIssuer
+      subject: item.value
+      audiences: [audience]
+    }
+    dependsOn: [acrPushNamedCredentials]
   }
 ]
 
@@ -336,9 +371,11 @@ module tier 'seed-tier.bicep' = {
     tier: 'nonprod'
     location: location
     tags: tags
+    githubIssuer: githubIssuer
     octopusIssuer: octopusIssuer
     audience: audience
     deploySubjects: deploySubjects
+    githubDeployOidcSubjects: githubDeployNonprodSubjects
     appEnvironments: appEnvironments
   }
 }

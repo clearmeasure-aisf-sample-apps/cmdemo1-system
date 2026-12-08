@@ -30,6 +30,16 @@
         "recommendations": "cmdemo1-recommendations"
       }
     },
+    "acrPushDefaultBranchRepositories": {
+      "value": {
+        "recommendations": "cmdemo1-recommendations"
+      }
+    },
+    "githubDeployNonprodSubjects": {
+      "value": [
+        "repo:clearmeasure-aisf-sample-apps@267457105/cmdemo1-system@1402687264:environment:deploy-identity-seed"
+      ]
+    },
     "octopusUrl": { "value": "https://clearmeasure.octopus.app" },
     "octopusSpaceSlug": { "value": "cmdemo1-demo" },
     "octopusProjectSlugs": {

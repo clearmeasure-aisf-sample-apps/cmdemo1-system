@@ -7,11 +7,15 @@ param slug string
 param tier string
 param location string
 param tags object
+param githubIssuer string = ''
 param octopusIssuer string
 param audience string
 
 @description('Octopus OIDC subjects allowed to sign in as the deploy identity of this tier.')
 param deploySubjects array
+
+@description('GitHub OIDC subjects allowed to sign in as the deploy identity of this tier (same resource group Owner role).')
+param githubDeployOidcSubjects array = []
 
 @description('Names of the environments of this tier; each gets a runtime identity id-<slug>-<env>-app.')
 param appEnvironments array
@@ -34,6 +38,20 @@ resource deployCredentials 'Microsoft.ManagedIdentity/userAssignedIdentities/fed
       subject: subject
       audiences: [audience]
     }
+  }
+]
+
+@batchSize(1)
+resource deployGithubCredentials 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = [
+  for (subject, i) in githubDeployOidcSubjects: if (!empty(githubIssuer)) {
+    parent: deploy
+    name: 'github-deploy-${i}'
+    properties: {
+      issuer: githubIssuer
+      subject: subject
+      audiences: [audience]
+    }
+    dependsOn: [deployCredentials]
   }
 ]
 
