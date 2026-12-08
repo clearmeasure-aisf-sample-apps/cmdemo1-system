@@ -207,9 +207,9 @@ resource scorecardSpaceWriter 'Microsoft.Authorization/roleAssignments@2022-04-0
 // ---------------------------------------------------------------------------------------------------------------------
 var hasLlm = !empty(llmEnvironmentName) && stack.environmentName == 'tdd'
 var llmConsumers = union({ llm: {} }, system.system).llm.?consumers ?? []
-// The intake parser image, by digest (tag 1.0.0, write- and delete-locked in the registry): the "server" image of
+// The intake parser image, by digest (tag 1.1.0, write- and delete-locked in the registry; 1.0.0 stays beside it for a rollback): the "server" image of
 // ghcr.io/ggml-org/llama.cpp for linux/amd64 on Dec 7 2026 (sha256:3edeb449...) plus the model layer.
-var llmImage = '${system.azure.registry.loginServer}/${stack.slug}/llm-intake-270m@sha256:7bf3b698510ad1286fc332c666b52c2e8941c81fb83ad7aede69e962a3c917ed'
+var llmImage = '${system.azure.registry.loginServer}/${stack.slug}/llm-intake-270m@sha256:4d5d433d06ce22b9228416093577b1a17792c5604c0d2ad25bff61d89ba30a3a'
 var llmModelPath = '/model/workorder-intake-270m-q8_0.gguf'
 var acrPull = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
 var keyVaultSecretsUser = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
