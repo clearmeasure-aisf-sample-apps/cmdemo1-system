@@ -199,18 +199,14 @@ resource scorecardSpaceWriter 'Microsoft.Authorization/roleAssignments@2022-04-0
 // own identity (AcrPull on the registry), so no secret is involved. The address is public but every call except
 // /health needs the API key (llama-server --api-key, read from LLAMA_API_KEY), a secret of the vault that the app reads
 // by reference as that identity.
-// The Azure Files share and its environment storage 'models-rw' of the Gemma 4 E2B server (#1500-#1505) stay as they
-// are, no longer mounted: retiring them is a decision of its own.
+// The Azure Files share, its storage account and the environment storage 'models-rw' of the Gemma 4 E2B server
+// (#1500-#1505) are retired by this file: nothing mounts them any more, so the stack deletes them
+// (cmdemo1-workorders#2317).
 // Cost (retail, South Central US): nothing at zero replicas; about $0.22 an hour while active (2 vCPU, 4 GiB), plus
-// the share (pennies: Standard LRS).
+// nothing else: the old share is gone.
 // ---------------------------------------------------------------------------------------------------------------------
 var hasLlm = !empty(llmEnvironmentName) && stack.environmentName == 'tdd'
 var llmConsumers = union({ llm: {} }, system.system).llm.?consumers ?? []
-var llmShareName = 'models'
-// The environment's storage that mounts the share. Its access mode cannot be updated in place (Azure refuses), so the
-// read-write mount has a name of its own; the read-only 'models' of the first apply is removed with this apply.
-var llmMountName = 'models-rw'
-var llmAccountName = take(toLower('stllm${stack.slug}${uniqueString(resourceGroup().id)}'), 24)
 // The intake parser image, by digest (tag 1.0.0, write- and delete-locked in the registry): the "server" image of
 // ghcr.io/ggml-org/llama.cpp for linux/amd64 on Dec 7 2026 (sha256:3edeb449...) plus the model layer.
 var llmImage = '${system.azure.registry.loginServer}/${stack.slug}/llm-intake-270m@sha256:7bf3b698510ad1286fc332c666b52c2e8941c81fb83ad7aede69e962a3c917ed'
@@ -218,56 +214,8 @@ var llmModelPath = '/model/workorder-intake-270m-q8_0.gguf'
 var acrPull = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
 var keyVaultSecretsUser = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
 
-resource llmAccount 'Microsoft.Storage/storageAccounts@2024-01-01' = if (hasLlm) {
-  name: llmAccountName
-  location: stack.location
-  tags: stack.tags
-  kind: 'StorageV2'
-  sku: {
-    name: 'Standard_LRS'
-  }
-  properties: {
-    accessTier: 'Hot'
-    allowBlobPublicAccess: false
-    // Container Apps mounts an Azure Files share with the account key only.
-    allowSharedKeyAccess: true
-    minimumTlsVersion: 'TLS1_2'
-    supportsHttpsTrafficOnly: true
-  }
-}
-
-resource llmFiles 'Microsoft.Storage/storageAccounts/fileServices@2024-01-01' = if (hasLlm) {
-  parent: llmAccount
-  name: 'default'
-}
-
-resource llmShare 'Microsoft.Storage/storageAccounts/fileServices/shares@2024-01-01' = if (hasLlm) {
-  parent: llmFiles
-  name: llmShareName
-  properties: {
-    shareQuota: 10
-    enabledProtocols: 'SMB'
-  }
-}
-
 resource llmEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' existing = if (hasLlm) {
   name: llmEnvironmentName
-}
-
-resource llmMount 'Microsoft.App/managedEnvironments/storages@2024-03-01' = if (hasLlm) {
-  parent: llmEnvironment
-  name: llmMountName
-  properties: {
-    azureFile: {
-      accountName: llmAccountName
-      accountKey: llmAccount!.listKeys().keys[0].value
-      shareName: llmShareName
-      accessMode: 'ReadWrite'
-    }
-  }
-  dependsOn: [
-    llmShare
-  ]
 }
 
 resource llmIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = if (hasLlm) {
@@ -421,7 +369,6 @@ resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
 }
 
 output llmAppFqdn string = hasLlm ? llmApp!.properties.configuration.ingress.fqdn : ''
-output llmStorageAccount string = hasLlm ? llmAccountName : ''
 
 @description('Settings for container deployables, by deployable and then by name: { "<deployable>": { "<NAME>": "<value>" } }. Each becomes an environment variable of that deployable\'s container app. Never a secret: a value here is readable in the deployment.')
 output settings object = union(
