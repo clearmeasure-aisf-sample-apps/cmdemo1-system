@@ -114,6 +114,10 @@ foreach ($entry in $system.environments) {
         }
     }
 
+    # system.llm.environments: the model server's API key is one more generated secret (throwaway value here).
+    $hasLlm = $system.system.ContainsKey('llm') -and @($system.system.llm.environments) -contains $name
+    if ($hasLlm) { $generatedSecrets['llm-api-key'] = "Preview-$([Guid]::NewGuid().ToString('N'))" }
+
     $parameters = @{
         '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
         contentVersion = '1.0.0.0'
@@ -176,10 +180,20 @@ foreach ($entry in $system.environments) {
                 }
                 @{ deployable = $deployable; principalId = [string] $identity.principalId; clientId = [string] $identity.clientId; resourceId = [string] $identity.resourceId }
             })
+        # The model server (infra/own/main.bicep) needs the Container Apps environment and the vault as Azure has them.
+        $llmEnvironmentName = ''; $llmVaultName = ''; $llmVaultUri = ''
+        if ($hasLlm) {
+            $llmEnvironmentName = [string] (az containerapp env list --resource-group $resourceGroup --query "[?starts_with(name, 'cae-$($system.system.slug)-$name')].name | [0]" --output tsv)
+            $llmVaultName = [string] (az keyvault list --resource-group $resourceGroup --query "[?starts_with(name, 'kv$($system.system.slug)$name')].name | [0]" --output tsv)
+            $llmVaultUri = "https://$llmVaultName.vault.azure.net/"
+        }
         $ownParameters = @{
             '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
             contentVersion = '1.0.0.0'
             parameters     = @{
+                llmEnvironmentName = @{ value = $llmEnvironmentName }
+                vaultName          = @{ value = $llmVaultName }
+                vaultUri           = @{ value = $llmVaultUri }
                 stack = @{
                     value = @{
                         slug = [string] $system.system.slug; environmentName = $name; location = [string] $system.system.location
