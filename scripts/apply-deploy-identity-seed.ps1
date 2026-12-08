@@ -108,6 +108,7 @@ if (-not $SkipOctopus) {
     $system = Get-Content -LiteralPath $systemFile -Raw | ConvertFrom-Json
     $octopusUrl = [string] $system.octopus.url
     $configuredServiceAccountId = [string] $system.octopus.serviceAccountId
+    $serviceAccountApiId = [string] $system.octopus.serviceAccountApiId
     $spaceId = [string] $system.octopus.spaceId
     $prefixes = $parameters.parameters.githubSubjectPrefixes.value
     $named = $parameters.parameters.acrPushNamedRepositories.value
@@ -126,9 +127,14 @@ if (-not $SkipOctopus) {
         'Octopus-SpaceId'  = $spaceId
     }
 
-    $serviceAccountId = $configuredServiceAccountId
-    if ($serviceAccountId -notmatch '^Users-\d+$') {
-        $users = @(Invoke-RestMethod -Uri "$octopusUrl/api/$spaceId/users/all" -Headers $headers -Method Get)
+    if (-not [string]::IsNullOrWhiteSpace($serviceAccountApiId) -and $serviceAccountApiId -match '^Users-\d+$') {
+        $serviceAccountId = $serviceAccountApiId
+    }
+    elseif ($configuredServiceAccountId -match '^Users-\d+$') {
+        $serviceAccountId = $configuredServiceAccountId
+    }
+    else {
+        $users = @(Invoke-RestMethod -Uri "$octopusUrl/api/users/all" -Headers $headers -Method Get)
         $match = @($users | Where-Object {
                 $_.Id -eq $configuredServiceAccountId -or
                 ($_.ExternalId -and [string] $_.ExternalId -eq $configuredServiceAccountId) -or
