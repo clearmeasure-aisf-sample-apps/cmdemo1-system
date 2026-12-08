@@ -202,6 +202,9 @@ resource scorecardSpaceWriter 'Microsoft.Authorization/roleAssignments@2022-04-0
 // ---------------------------------------------------------------------------------------------------------------------
 var hasLlm = !empty(llmEnvironmentName) && stack.environmentName == 'tdd'
 var llmShareName = 'models'
+// The environment's storage that mounts the share. Its access mode cannot be updated in place (Azure refuses), so the
+// read-write mount has a name of its own; the read-only 'models' of the first apply is removed with this apply.
+var llmMountName = 'models-rw'
 var llmAccountName = take(toLower('stllm${stack.slug}${uniqueString(resourceGroup().id)}'), 24)
 // The server downloads this model on its first start into LLAMA_CACHE (the share) and loads it from there afterwards:
 // the stack's deny assignment keeps operators from reading the account key to upload a file by hand.
@@ -249,7 +252,7 @@ resource llmEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' existing 
 
 resource llmMount 'Microsoft.App/managedEnvironments/storages@2024-03-01' = if (hasLlm) {
   parent: llmEnvironment
-  name: llmShareName
+  name: llmMountName
   properties: {
     azureFile: {
       accountName: llmAccountName
@@ -398,7 +401,7 @@ resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
         {
           name: llmShareName
           storageType: 'AzureFile'
-          storageName: llmShareName
+          storageName: llmMountName
         }
       ]
     }
