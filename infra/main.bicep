@@ -130,7 +130,14 @@ var containerSecrets = flatten(map(
   containerDeployables,
   d => map(d.secrets, s => union({ generate: false }, s, { deployable: d.name, vaultName: '${d.name}-${s.name}' }))
 ))
-var generatedSecretNames = map(filter(containerSecrets, s => s.generate), s => s.vaultName)
+// system.llm.environments: the environments with the llama.cpp model server (own/main.bicep). Its API key is one more
+// generated secret of the vault, named llm-api-key; apply-environment.ps1 reads or generates it like the others.
+var llmEnvironments = union({ llm: { environments: [] } }, system.system).llm.environments
+var hasLlm = contains(llmEnvironments, environmentName)
+var generatedSecretNames = concat(
+  map(filter(containerSecrets, s => s.generate), s => s.vaultName),
+  hasLlm ? ['llm-api-key'] : []
+)
 // A container deployable that declares secrets reads them as an identity of its own, id-<slug>-<env>-<deployable>,
 // which may read exactly its own secrets (a role on each secret, modules/keyvault.bicep). The environment's shared
 // runtime identity still pulls its image, but its code cannot use that identity (modules/containerapps.bicep), and in
@@ -277,6 +284,10 @@ module own 'own/main.bicep' = {
   name: 'own-${environmentName}'
   params: {
     // After #542 own/main.bicep no longer reads generated secrets (the former fworker incident webhook).
+    // The model server (own/main.bicep) runs in the Container Apps environment of the apps, with its API key in the vault.
+    llmEnvironmentName: hasLlm ? managedEnvironmentName : ''
+    vaultName: vault.outputs.name
+    vaultUri: vault.outputs.vaultUri
     stack: {
       slug: slug
       environmentName: environmentName

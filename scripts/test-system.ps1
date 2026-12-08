@@ -469,6 +469,17 @@ if ($system.system.ContainsKey('links')) {
     Test-Rule 'system.links' $valid 'a list of 1 to 10 objects { "text": the words of the link (1 to 40 characters, no space at either end), "url": an absolute https address }; no other key'
 }
 
+# Optional: the environments with the llama.cpp model server (infra/own/main.bicep), { "environments": [ "<name>" ] }:
+# each a declared environment (the server runs in the Container Apps environment of that one's apps, so the one that
+# owns it: infra/own/main.bicep builds it in tdd only).
+if ($system.system.ContainsKey('llm')) {
+    $llm = $system.system.llm
+    $names = @($system.environments | ForEach-Object { [string] $_.name })
+    $valid = $llm -is [Collections.IDictionary] -and @($llm.Keys | Where-Object { $_ -cne 'environments' }).Count -eq 0 -and
+        $llm['environments'] -is [array] -and @($llm['environments'] | Where-Object { $_ -isnot [string] -or $names -cnotcontains $_ }).Count -eq 0
+    Test-Rule 'system.llm' $valid 'an object { "environments": [ names of declared environments ] }; no other key'
+}
+
 # Optional: control-plane actions the stacks' deny assignment lets through (apply-environment.ps1), such as
 # "Microsoft.App/jobs/start/action". Azure takes at most 200, and no wildcard that would open writes or deletes.
 if ($system.system.ContainsKey('denyExcludedActions')) {

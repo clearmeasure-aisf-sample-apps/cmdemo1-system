@@ -7,6 +7,11 @@
     "repository": "cmdemo1-system",
     "sqlLocation": "centralus",
     "sqlSku": "Basic",
+    "llm": {
+      "environments": [
+        "tdd"
+      ]
+    },
     "links": [
       {
         "text": "Scorecard",

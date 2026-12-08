@@ -23,6 +23,12 @@ param stack {
   }[]
 }
 
+@description('Name of the Container Apps environment the llama.cpp model server runs in, in this resource group; empty: no model server in this environment (system.json system.llm.environments).')
+param llmEnvironmentName string = ''
+@description('Name and URI (with its trailing slash) of the environment\'s vault, which holds the generated secret llm-api-key.')
+param vaultName string = ''
+param vaultUri string = ''
+
 // The system's choices: the deployable that gets the store, the container's name, the names of the two settings the
 // app reads, and how many days a deleted or overwritten blob can be brought back.
 var deployable = 'scorecard'
@@ -182,6 +188,219 @@ resource scorecardSpaceWriter 'Microsoft.Authorization/roleAssignments@2022-04-0
     roleDefinitionId: blobDataContributor
   }
 }]
+
+// ---------------------------------------------------------------------------------------------------------------------
+// llama.cpp model server (decision of Jeffrey, Dec 7 2026): the official llama.cpp server image serving the base
+// Gemma 4 E2B instruct Q4_K_M (Apache 2.0, https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF) from an Azure Files
+// share, on the Consumption profile (CPU only, 4 vCPU / 8 GiB), scale to zero, one replica at most. The address is
+// public but every call except /health needs the API key (llama-server --api-key, read from LLAMA_API_KEY), a
+// secret of the vault that the app reads by reference as an identity of its own. The model file is put on the share
+// by an operator (data plane: az storage file upload); until then the app has no replica to fail, because it
+// scales to zero. A LoRA adapter, when there is one, is a --lora argument pointing into the same share.
+// Cost (retail, South Central US): nothing at zero replicas; about $0.43 an hour while active (4 vCPU, 8 GiB), plus
+// the share (pennies: Standard LRS).
+// ---------------------------------------------------------------------------------------------------------------------
+var hasLlm = !empty(llmEnvironmentName) && stack.environmentName == 'tdd'
+var llmShareName = 'models'
+var llmAccountName = take(toLower('stllm${stack.slug}${uniqueString(resourceGroup().id)}'), 24)
+var llmModelFile = 'gemma-4-E2B-it-Q4_K_M.gguf'
+// Pinned by digest (the "server" tag of ghcr.io/ggml-org/llama.cpp on Dec 7 2026): a moving tag would change the
+// server under a drift check.
+var llmImage = 'ghcr.io/ggml-org/llama.cpp@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a'
+var keyVaultSecretsUser = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
+
+resource llmAccount 'Microsoft.Storage/storageAccounts@2024-01-01' = if (hasLlm) {
+  name: llmAccountName
+  location: stack.location
+  tags: stack.tags
+  kind: 'StorageV2'
+  sku: {
+    name: 'Standard_LRS'
+  }
+  properties: {
+    accessTier: 'Hot'
+    allowBlobPublicAccess: false
+    // Container Apps mounts an Azure Files share with the account key only.
+    allowSharedKeyAccess: true
+    minimumTlsVersion: 'TLS1_2'
+    supportsHttpsTrafficOnly: true
+  }
+}
+
+resource llmFiles 'Microsoft.Storage/storageAccounts/fileServices@2024-01-01' = if (hasLlm) {
+  parent: llmAccount
+  name: 'default'
+}
+
+resource llmShare 'Microsoft.Storage/storageAccounts/fileServices/shares@2024-01-01' = if (hasLlm) {
+  parent: llmFiles
+  name: llmShareName
+  properties: {
+    shareQuota: 10
+    enabledProtocols: 'SMB'
+  }
+}
+
+resource llmEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' existing = if (hasLlm) {
+  name: llmEnvironmentName
+}
+
+resource llmMount 'Microsoft.App/managedEnvironments/storages@2024-03-01' = if (hasLlm) {
+  parent: llmEnvironment
+  name: llmShareName
+  properties: {
+    azureFile: {
+      accountName: llmAccountName
+      accountKey: llmAccount!.listKeys().keys[0].value
+      shareName: llmShareName
+      accessMode: 'ReadOnly'
+    }
+  }
+  dependsOn: [
+    llmShare
+  ]
+}
+
+resource llmIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = if (hasLlm) {
+  name: 'id-${stack.slug}-${stack.environmentName}-llm'
+  location: stack.location
+  tags: stack.tags
+}
+
+resource llmVault 'Microsoft.KeyVault/vaults@2023-07-01' existing = if (hasLlm) {
+  name: vaultName
+}
+
+resource llmKeySecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = if (hasLlm) {
+  parent: llmVault
+  name: 'llm-api-key'
+}
+
+// On the secret, not the vault: the model server reads its API key and nothing else.
+resource llmKeyReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (hasLlm) {
+  scope: llmKeySecret
+  name: guid(llmKeySecret.id, 'llm', keyVaultSecretsUser)
+  properties: {
+    principalId: llmIdentity!.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: keyVaultSecretsUser
+  }
+}
+
+resource llmApp 'Microsoft.App/containerApps@2024-03-01' = if (hasLlm) {
+  name: 'ca-${stack.slug}-${stack.environmentName}-llm'
+  location: stack.location
+  tags: stack.tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${llmIdentity.id}': {}
+    }
+  }
+  properties: {
+    environmentId: llmEnvironment.id
+    workloadProfileName: 'Consumption'
+    configuration: {
+      activeRevisionsMode: 'Single'
+      ingress: {
+        external: true
+        targetPort: 8080
+        transport: 'http'
+        allowInsecure: false
+      }
+      secrets: [
+        {
+          name: 'llm-api-key'
+          // Versionless: a rotated value is picked up without a new revision.
+          keyVaultUrl: '${vaultUri}secrets/llm-api-key'
+          identity: llmIdentity.id
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: 'llama'
+          image: llmImage
+          args: [
+            '-m'
+            '/models/${llmModelFile}'
+            '-a'
+            'gemma-4-e2b'
+            '-t'
+            '4'
+            '-c'
+            '4096'
+            '-np'
+            '1'
+            '--no-mmap'
+            '--host'
+            '0.0.0.0'
+            '--port'
+            '8080'
+          ]
+          env: [
+            {
+              name: 'LLAMA_API_KEY'
+              secretRef: 'llm-api-key'
+            }
+          ]
+          resources: {
+            cpu: json('4')
+            memory: '8Gi'
+          }
+          volumeMounts: [
+            {
+              volumeName: llmShareName
+              mountPath: '/models'
+            }
+          ]
+          probes: [
+            {
+              // /health needs no key. The first start reads the 3 GB model from the share.
+              type: 'Startup'
+              httpGet: {
+                path: '/health'
+                port: 8080
+              }
+              initialDelaySeconds: 5
+              periodSeconds: 5
+              failureThreshold: 120
+            }
+          ]
+        }
+      ]
+      scale: {
+        minReplicas: 0
+        maxReplicas: 1
+        rules: [
+          {
+            name: 'http'
+            http: {
+              metadata: {
+                concurrentRequests: '4'
+              }
+            }
+          }
+        ]
+      }
+      volumes: [
+        {
+          name: llmShareName
+          storageType: 'AzureFile'
+          storageName: llmShareName
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    llmMount
+    llmKeyReader
+  ]
+}
+
+output llmAppFqdn string = hasLlm ? llmApp!.properties.configuration.ingress.fqdn : ''
+output llmStorageAccount string = hasLlm ? llmAccountName : ''
 
 @description('Settings for container deployables, by deployable and then by name: { "<deployable>": { "<NAME>": "<value>" } }. Each becomes an environment variable of that deployable\'s container app. Never a secret: a value here is readable in the deployment.')
 output settings object = hasStore
