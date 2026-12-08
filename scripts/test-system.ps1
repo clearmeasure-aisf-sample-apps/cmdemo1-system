@@ -469,15 +469,30 @@ if ($system.system.ContainsKey('links')) {
     Test-Rule 'system.links' $valid 'a list of 1 to 10 objects { "text": the words of the link (1 to 40 characters, no space at either end), "url": an absolute https address }; no other key'
 }
 
-# Optional: the environments with the llama.cpp model server (infra/own/main.bicep), { "environments": [ "<name>" ] }:
-# each a declared environment (the server runs in the Container Apps environment of that one's apps, so the one that
-# owns it: infra/own/main.bicep builds it in tdd only).
+# Optional: the environments with the llama.cpp model server (infra/own/main.bicep), and the container deployables that
+# call it: { "environments": [ "<name>" ], "consumers": [ { "deployable", "env", "urlEnv" } ] }.
+# environments: each a declared environment (the server runs in the Container Apps environment of that one's apps, so the
+# one that owns it: infra/own/main.bicep builds it in tdd only).
+# consumers: each a container deployable that declares a secret of its own (so it has an identity of its own); in the
+# environments above it gets the vault secret llm-api-key as the variable env (a Key Vault reference, infra/main.bicep)
+# and the server's address as the variable urlEnv (infra/own/main.bicep).
 if ($system.system.ContainsKey('llm')) {
     $llm = $system.system.llm
     $names = @($system.environments | ForEach-Object { [string] $_.name })
-    $valid = $llm -is [Collections.IDictionary] -and @($llm.Keys | Where-Object { $_ -cne 'environments' }).Count -eq 0 -and
+    $valid = $llm -is [Collections.IDictionary] -and @($llm.Keys | Where-Object { @('environments', 'consumers') -cnotcontains $_ }).Count -eq 0 -and
         $llm['environments'] -is [array] -and @($llm['environments'] | Where-Object { $_ -isnot [string] -or $names -cnotcontains $_ }).Count -eq 0
-    Test-Rule 'system.llm' $valid 'an object { "environments": [ names of declared environments ] }; no other key'
+    Test-Rule 'system.llm' $valid 'an object { "environments": [ names of declared environments ], "consumers": [ { "deployable", "env", "urlEnv" } ] }; no other key'
+    if ($valid -and $llm.ContainsKey('consumers')) {
+        $withSecrets = @($system.deployables | Where-Object {
+                (-not $_.ContainsKey('hosting') -or $_.hosting -ceq 'containerapp') -and $_['retired'] -ne $true -and @($_['secrets'] | Where-Object { $_ }).Count -gt 0
+            } | ForEach-Object { [string] $_.name })
+        $consumers = $llm.consumers
+        $valid = $consumers -is [array] -and @($consumers | Where-Object {
+                $_ -isnot [Collections.IDictionary] -or @($_.Keys | Where-Object { @('deployable', 'env', 'urlEnv') -cnotcontains $_ }).Count -gt 0 -or
+                $withSecrets -cnotcontains $_['deployable'] -or -not (Test-VariableName $_['env']) -or -not (Test-VariableName $_['urlEnv']) -or $_['env'] -ceq $_['urlEnv']
+            }).Count -eq 0
+        Test-Rule 'system.llm consumers' $valid 'a list of { "deployable": a container deployable with secrets of its own, "env": the variable for the API key, "urlEnv": the variable for the address }; no other key'
+    }
 }
 
 # Optional: control-plane actions the stacks' deny assignment lets through (apply-environment.ps1), such as

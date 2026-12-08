@@ -205,6 +205,7 @@ resource scorecardSpaceWriter 'Microsoft.Authorization/roleAssignments@2022-04-0
 // the share (pennies: Standard LRS).
 // ---------------------------------------------------------------------------------------------------------------------
 var hasLlm = !empty(llmEnvironmentName) && stack.environmentName == 'tdd'
+var llmConsumers = union({ llm: {} }, system.system).llm.?consumers ?? []
 var llmShareName = 'models'
 // The environment's storage that mounts the share. Its access mode cannot be updated in place (Azure refuses), so the
 // read-write mount has a name of its own; the read-only 'models' of the first apply is removed with this apply.
@@ -423,11 +424,15 @@ output llmAppFqdn string = hasLlm ? llmApp!.properties.configuration.ingress.fqd
 output llmStorageAccount string = hasLlm ? llmAccountName : ''
 
 @description('Settings for container deployables, by deployable and then by name: { "<deployable>": { "<NAME>": "<value>" } }. Each becomes an environment variable of that deployable\'s container app. Never a secret: a value here is readable in the deployment.')
-output settings object = hasStore
-  ? {
-      '${deployable}': {
-        '${containerUriSetting}': '${account!.properties.primaryEndpoints.blob}${containerName}'
-        '${clientIdSetting}': identity.clientId
+output settings object = union(
+  hasStore
+    ? {
+        '${deployable}': {
+          '${containerUriSetting}': '${account!.properties.primaryEndpoints.blob}${containerName}'
+          '${clientIdSetting}': identity.clientId
+        }
       }
-    }
-  : {}
+    : {},
+  // system.llm.consumers: each gets the model server's address (its key comes by a vault reference, main.bicep).
+  hasLlm ? toObject(llmConsumers, c => c.deployable, c => { '${c.urlEnv}': 'https://${llmApp!.properties.configuration.ingress.fqdn}' }) : {}
+)
