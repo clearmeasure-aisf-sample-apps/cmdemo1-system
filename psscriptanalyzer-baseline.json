@@ -13,7 +13,7 @@
     "PSAvoidUsingEmptyCatchBlock scripts/auto-promote/ui-auto-promote.ps1": 3,
     "PSAvoidUsingWriteHost infra/own/test-blobstore.ps1": 5,
     "PSAvoidUsingWriteHost infra/own/test-scorecard-site.ps1": 4,
-    "PSAvoidUsingWriteHost scripts/apply-deploy-identity-seed.ps1": 7,
+    "PSAvoidUsingWriteHost scripts/apply-deploy-identity-seed.ps1": 8,
     "PSAvoidUsingWriteHost scripts/apply-environment.ps1": 28,
     "PSAvoidUsingWriteHost scripts/assert-ghcr-anonymous-pull.ps1": 3,
     "PSAvoidUsingWriteHost scripts/auto-promote/test-ui-auto-promote.ps1": 4,

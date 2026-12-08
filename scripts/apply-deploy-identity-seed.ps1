@@ -107,13 +107,15 @@ elseif (-not $SkipAzure) {
 if (-not $SkipOctopus) {
     $system = Get-Content -LiteralPath $systemFile -Raw | ConvertFrom-Json
     $octopusUrl = [string] $system.octopus.url
-    $serviceAccountId = [string] $system.octopus.serviceAccountId
+    $configuredServiceAccountId = [string] $system.octopus.serviceAccountId
+    $spaceId = [string] $system.octopus.spaceId
     $prefixes = $parameters.parameters.githubSubjectPrefixes.value
     $named = $parameters.parameters.acrPushNamedRepositories.value
     $githubIssuer = 'https://token.actions.githubusercontent.com'
 
     if ([string]::IsNullOrWhiteSpace($octopusUrl)) { Fail-Step 'system.json octopus.url is required.' }
-    if ([string]::IsNullOrWhiteSpace($serviceAccountId)) { Fail-Step 'system.json octopus.serviceAccountId is required.' }
+    if ([string]::IsNullOrWhiteSpace($configuredServiceAccountId)) { Fail-Step 'system.json octopus.serviceAccountId is required.' }
+    if ([string]::IsNullOrWhiteSpace($spaceId)) { Fail-Step 'system.json octopus.spaceId is required for Octopus OIDC identities.' }
 
     $octopusKey = $env:OCTOPUS_API_KEY
     if ([string]::IsNullOrWhiteSpace($octopusKey)) { Fail-Step 'OCTOPUS_API_KEY is required for Octopus OIDC identities.' }
@@ -121,7 +123,27 @@ if (-not $SkipOctopus) {
     $headers = @{
         'X-Octopus-ApiKey' = $octopusKey
         'Accept'           = 'application/json'
+        'Octopus-SpaceId'  = $spaceId
     }
+
+    $serviceAccountId = $configuredServiceAccountId
+    if ($serviceAccountId -notmatch '^Users-\d+$') {
+        $users = @(Invoke-RestMethod -Uri "$octopusUrl/api/$spaceId/users/all" -Headers $headers -Method Get)
+        $match = @($users | Where-Object {
+                $_.Id -eq $configuredServiceAccountId -or
+                ($_.ExternalId -and [string] $_.ExternalId -eq $configuredServiceAccountId) -or
+                ([string] $_.Username -eq "${slug}-github")
+            } | Select-Object -First 1)
+        if ($match.Count -eq 0) {
+            Fail-Step "Could not resolve Octopus service account $configuredServiceAccountId in $spaceId."
+        }
+        $serviceAccountId = [string] $match[0].Id
+        Write-Host "Resolved Octopus service account $configuredServiceAccountId to $serviceAccountId in $spaceId."
+    }
+
+    $listUri = "$octopusUrl/api/serviceaccounts/$serviceAccountId/oidcidentities/v1?skip=0&take=100"
+    $identities = Invoke-RestMethod -Uri $listUri -Headers $headers -Method Get
+    $oidcAudience = $configuredServiceAccountId
 
     foreach ($entry in $named.GetEnumerator()) {
         $repository = [string] $entry.Value
@@ -130,8 +152,6 @@ if (-not $SkipOctopus) {
         }
         $subject = "$($prefixes[$repository]):environment:release"
         $identityName = "$repository-release"
-        $listUri = "$octopusUrl/api/serviceaccounts/$serviceAccountId/oidcidentities/v1?skip=0&take=100"
-        $identities = Invoke-RestMethod -Uri $listUri -Headers $headers -Method Get
         $exists = @($identities.OidcIdentities | Where-Object { $_.Subject -eq $subject -and $_.Issuer -eq $githubIssuer })
         if ($exists.Count -gt 0) {
             Write-Host "Octopus OIDC identity already trusts $subject"
@@ -143,10 +163,12 @@ if (-not $SkipOctopus) {
             Name             = $name
             Issuer           = $githubIssuer
             Subject          = $subject
+            Audience         = $oidcAudience
         }
         Invoke-RestMethod -Uri "$octopusUrl/api/serviceaccounts/$serviceAccountId/oidcidentities/create/v1" `
             -Headers $headers -Method Post -Body ($body | ConvertTo-Json) -ContentType 'application/json' | Out-Null
         Write-Host "Octopus OIDC identity created: $subject (name $name)"
+        $identities = Invoke-RestMethod -Uri $listUri -Headers $headers -Method Get
     }
 }
 
