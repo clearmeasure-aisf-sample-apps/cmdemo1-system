@@ -19,6 +19,9 @@
       "generate": true is kept like the SQL passwords: read from the vault, or generated on first use. The others are
       the operator's to write (the kit's set-demo-secret.ps1, straight into the vault): this step only looks which of
       them exist, the app references those, and a deployable with a version stops the apply while one is missing.
+      An environment with "secretsFrom": "<env>" (same tier) copies each missing operator secret from that environment's
+      vault into its own: before the apply when its vault exists, else right after the first apply creates it (the next
+      apply references it). A secret the source does not have either stays missing, as above.
     - Deny settings (denyWriteAndDelete) block changes by anyone but the deploy identity: Git is the way in.
 #>
 # No param block: octopus/projects.tf joins scripts/github-token.ps1 and this file into one script, this one second.
@@ -86,11 +89,11 @@ function Find-EnvironmentVault {
     # the resource group that carries this system's and this environment's tags (a resource group holds several
     # environments). A failed apply leaves the stack with no outputs, and a deleted stack leaves its vault behind:
     # neither is a new environment, and its secrets stay.
-    param([object[]] $StackResources)
+    param([object[]] $StackResources, [string] $Environment = $environmentName)
     $fromStack = @($StackResources | Where-Object { $_ -and [string] $_['id'] -match '/providers/Microsoft\.KeyVault/vaults/([^/]+)$' } |
             ForEach-Object { [string] ([regex]::Match([string] $_['id'], '/vaults/([^/]+)$').Groups[1].Value) })
     if ($fromStack.Count -gt 0) { return $fromStack[0] }
-    $query = "[?tags.system=='$slug' && tags.environment=='$environmentName'].name"
+    $query = "[?tags.system=='$slug' && tags.environment=='$Environment'].name"
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         $PSNativeCommandUseErrorActionPreference = $false
         $read = az keyvault list --resource-group $resourceGroup --query $query --output json 2>&1
@@ -98,7 +101,7 @@ function Find-EnvironmentVault {
         $PSNativeCommandUseErrorActionPreference = $true
         if ($code -eq 0) {
             $names = @(("$read" | ConvertFrom-Json) | Where-Object { $_ })
-            if ($names.Count -gt 1) { Fail-Step "More than one vault in $resourceGroup carries the tags of ${environmentName}: $($names -join ', ')." }
+            if ($names.Count -gt 1) { Fail-Step "More than one vault in $resourceGroup carries the tags of ${Environment}: $($names -join ', ')." }
             return $names.Count -eq 1 ? [string] $names[0] : $null
         }
         if ($attempt -eq 3) { Fail-Step "Cannot list the vaults of ${resourceGroup}: $("$read" -replace '\s+', ' ')" }
@@ -241,6 +244,59 @@ function Get-DeployableSecret {
     return $result
 }
 
+function Get-SecretSourceEnvironment {
+    # environments[].secretsFrom: the environment of the same tier whose vault seeds this one's operator secrets, or $null.
+    param([Parameter(Mandatory)] [hashtable] $System, [Parameter(Mandatory)] [string] $Environment)
+    $entry = @($System.environments | Where-Object { $_.name -eq $Environment })[0]
+    if ($null -eq $entry -or -not $entry.ContainsKey('secretsFrom') -or -not [string] $entry.secretsFrom) { return $null }
+    $source = @($System.environments | Where-Object { $_.name -eq [string] $entry.secretsFrom })[0]
+    if ($null -eq $source -or $source.name -eq $Environment -or $source.tier -ne $entry.tier) {
+        Fail-Step "environments[$Environment].secretsFrom must name another environment of the same tier (was '$($entry.secretsFrom)')."
+    }
+    return [string] $source.name
+}
+
+function Get-MissingSecretVaultName {
+    # The vault names (<deployable>-<secret>) of Get-DeployableSecret's Missing map.
+    param([Collections.IDictionary] $Missing)
+    foreach ($deployableName in @($Missing.Keys)) {
+        foreach ($secretName in @($Missing[$deployableName])) { "$deployableName-$secretName" }
+    }
+}
+
+function Copy-SourceSecret {
+    # Copies each named secret from the source vault to the target vault when the source has it; returns the copied
+    # names. The value goes through a private file (mode 0600, removed afterwards), never a command line or the log.
+    # A new vault's role for the deploy identity can take minutes to apply: a refused write is retried.
+    param([Parameter(Mandatory)] [string] $SourceVault, [Parameter(Mandatory)] [string] $TargetVault, [string[]] $Name)
+    foreach ($secretName in @($Name | Where-Object { $_ })) {
+        $value = Read-VaultSecret -Outputs @{ keyVaultName = @{ value = $SourceVault } } -Name $secretName
+        if (-not $value) { Write-Warning "Secret $secretName is not in $SourceVault either."; continue }
+        $file = Join-Path ([IO.Path]::GetTempPath()) "secret-$([Guid]::NewGuid().ToString('N'))"
+        try {
+            New-Item -ItemType File -Path $file | Out-Null
+            if (-not $IsWindows) { [IO.File]::SetUnixFileMode($file, [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite) }
+            [IO.File]::WriteAllText($file, $value)
+            $value = $null
+            for ($attempt = 1; $attempt -le 6; $attempt++) {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $out = az keyvault secret set --vault-name $TargetVault --name $secretName --file $file --encoding utf-8 --query name --output tsv 2>&1
+                $code = $LASTEXITCODE
+                $PSNativeCommandUseErrorActionPreference = $true
+                if ($code -eq 0) { break }
+                if ($attempt -eq 6) { Fail-Step "Cannot write $secretName to ${TargetVault}: $("$out" -replace '\s+', ' ')" }
+                Write-Warning "Writing $secretName to $TargetVault failed (attempt $attempt of 6); retrying in 30 seconds."
+                Start-Sleep -Seconds 30
+            }
+        }
+        finally {
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        }
+        Write-Highlight "Copied secret $secretName from $SourceVault to $TargetVault (secretsFrom)."
+        $secretName
+    }
+}
+
 $template = Join-Path $root 'infra' 'main.bicep'
 if (-not (Test-Path -LiteralPath $template)) {
     Fail-Step "Package <slug>-system has no infra/main.bicep under $root."
@@ -274,6 +330,19 @@ $hasDatabase = @($deployablesHere | Where-Object {
     }).Count -gt 0
 $password = if ($hasDatabase) { Get-SqlPassword -Outputs $outputs } else { Write-Host "No app in $environmentName uses a database: no SQL server, no SQL password."; '' }
 $secrets = Get-DeployableSecret -Outputs $outputs -Deployables $deployablesHere
+# environments[].secretsFrom: missing operator secrets come from the source environment's vault (same tier, same group).
+$secretSource = Get-SecretSourceEnvironment -System $system -Environment $environmentName
+$secretSourceVault = $null
+if ($secretSource -and $secrets.Missing.Count -gt 0) {
+    $secretSourceVault = Find-EnvironmentVault -StackResources @() -Environment $secretSource
+    if (-not $secretSourceVault) {
+        Write-Highlight "secretsFrom ${secretSource}: $secretSource has no vault in $resourceGroup, so nothing is copied."
+    }
+    elseif ($outputs -and $outputs.ContainsKey('keyVaultName')) {
+        $copied = @(Copy-SourceSecret -SourceVault $secretSourceVault -TargetVault ([string] $outputs.keyVaultName.value) -Name @(Get-MissingSecretVaultName -Missing $secrets.Missing))
+        if ($copied.Count -gt 0) { $secrets = Get-DeployableSecret -Outputs $outputs -Deployables $deployablesHere }
+    }
+}
 # system.llm.environments: the llama.cpp model server (infra/own/main.bicep) of those environments has one more
 # generated secret, its API key, kept in the vault like the others: the vault's value, or a new one (64 hexadecimal
 # characters) on the first apply.
@@ -758,6 +827,10 @@ finally {
     Remove-Item -LiteralPath $parametersFile -Force -ErrorAction SilentlyContinue
 }
 $applied = ($result | ConvertFrom-Json -AsHashtable).outputs
+# A first apply has just created the vault: seed the missing operator secrets now; the next apply references them.
+if ($secretSourceVault -and -not ($outputs -and $outputs.ContainsKey('keyVaultName')) -and $applied -and $applied.ContainsKey('keyVaultName')) {
+    $null = Copy-SourceSecret -SourceVault $secretSourceVault -TargetVault ([string] $applied.keyVaultName.value) -Name @(Get-MissingSecretVaultName -Missing $secrets.Missing)
+}
 # Capability "frontdoor": the environment's public address, one Front Door endpoint per deployable in the system's
 # profile (system.json azure.frontDoor; the seed creates it in a resource group of its own, shared by both tiers). It is
 # a stack of its own in that group, stack-<slug>-<env>-edge, with the apps this stack reports as origins. Its deny
