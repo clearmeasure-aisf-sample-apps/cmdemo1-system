@@ -237,6 +237,11 @@ $DeployableSettings = @{
         HealthRead       = 'none'
         BuildPath        = ''
         SmokeStep        = ''
+        # Staging (Dec 9 2026, temporary): the only system release in uat, 1.0.314, is a red build forever (its
+        # capabilities failed on the then-unbuilt staging), so as the staging candidate it stopped every run and no newer
+        # release reached uat. Paused at staging until a green release is in uat; the next pull request removes this
+        # entry so that release goes to staging, and 1.0.314's holds close as superseded.
+        PausedEnvironments = @('staging')
     }
     # The DevOps Digital Twin (cmdemo1-digitaltwin), pipeline standard step 10 (owner's approval 2026-11-29): its Octopus
     # project is octopus/twin.tf of this repository, not a system.json deployable, so Repository names its repository.
