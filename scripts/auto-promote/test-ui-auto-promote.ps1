@@ -1969,6 +1969,36 @@ $fwStates4 = $fwStates.Clone(); $fwStates4.h1 = 'Failed'
 $c2 = Select-Fall $fwRels $fwDeps4 $fwStates4 $true @(Get-FallthroughEnvironmentList -Environments $envs3 -Target $envs3[2])
 Test-Case 'failed 1.0.340 in uat: not re-offered by the twin after the fall-through' $c2.Release $null
 
+# First deployment into a new environment (owner, Dec 9 2026, staging): nothing deployed in the target, so the base
+# is the release running in the previous environment. Only that case; every other base is unchanged.
+$fdBuild = 'a' * 40; $fdRun = 'b' * 40; $fdPrev = 'c' * 40
+$fdRunRel = @{ Version = '1.0.5'; ReleaseNotes = "Commit ${fdRun}: x" }; $fdPrevRel = @{ Version = '1.0.9'; ReleaseNotes = "Commit ${fdPrev}: y" }
+$b = Resolve-ComparisonBase -BuildSha $fdBuild -RunningRelease $fdRunRel -PreviousRunningRelease $fdPrevRel -TargetName staging -PreviousName uat
+Test-Case 'first-deploy base: a /_build commit wins, as before' @($b.Sha, $b.FirstDeployment) @($fdBuild, $false)
+$b = Resolve-ComparisonBase -BuildSha '' -RunningRelease $fdRunRel -PreviousRunningRelease $fdPrevRel -TargetName staging -PreviousName uat
+Test-Case 'first-deploy base: the release running in the target wins over the previous environment' @($b.Sha, $b.FirstDeployment) @($fdRun, $false)
+$b = Resolve-ComparisonBase -BuildSha '' -RunningRelease $null -PreviousRunningRelease $fdPrevRel -TargetName staging -PreviousName uat
+Test-Case 'first-deploy base: nothing in staging, the base is the release running in uat' @($b.Sha, $b.FirstDeployment) @($fdPrev, $true)
+Test-Case 'first-deploy base: the note names the previous environment and its release' ($b.Note -like '*staging*first deployment*1.0.9*uat*') $true
+$b = Resolve-ComparisonBase -BuildSha '' -RunningRelease $null -RunningUnknown 'the Octopus read failed' -PreviousRunningRelease $fdPrevRel -TargetName staging -PreviousName uat
+Test-Case 'first-deploy base: an unknown running release still names no base (comparison incomplete)' @($b.Sha, $b.FirstDeployment) @($null, $false)
+$b = Resolve-ComparisonBase -BuildSha '' -RunningRelease $null -PreviousRunningRelease $null
+Test-Case 'first-deploy base: no previous release either, no base' $b.Sha $null
+$b = Resolve-ComparisonBase -BuildSha '' -RunningRelease $null -PreviousRunningRelease @{ Version = '1.0.9'; ReleaseNotes = 'no commit' }
+Test-Case 'first-deploy base: a previous release without a commit names no base' @($b.Sha, $b.FirstDeployment) @($null, $false)
+$b = Resolve-ComparisonBase -BuildSha 'not-a-sha' -RunningRelease $fdRunRel
+Test-Case 'first-deploy base: a malformed /_build commit falls back to the running release, as before' $b.Sha $fdRun
+# Select-Candidate gives PreviousRunning only when nothing runs in the target.
+$envs4 = @(@{ Id = 'E1'; Name = 'tdd' }, @{ Id = 'E2'; Name = 'uat' }, @{ Id = 'E4'; Name = 'staging' }, @{ Id = 'E3'; Name = 'prod' })
+$fdR1 = New-Rel 'R1' '1' 1; $fdR2 = New-Rel 'R2' '2' 2
+$fdDeps = @((New-Dep 'R2' 'E1' '10' 'p1'), (New-Dep 'R2' 'E2' '20' 'p2'), (New-Dep 'R1' 'E1' '05' 'p3'), (New-Dep 'R1' 'E2' '06' 'p4'), (New-Dep 'R1' 'E3' '07' 'p5'))
+$fdStates = @{ p1 = 'Success'; p2 = 'Success'; p3 = 'Success'; p4 = 'Success'; p5 = 'Success' }
+$c = Select-Candidate -Environments $envs4 -Releases @($fdR2, $fdR1) -GetDeployments { param($id) @($fdDeps | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) $fdStates[$d.TaskId] }.GetNewClosure()
+Test-Case 'first-deploy select: an empty staging is offered 2, with PreviousRunning the release running in uat' @($c.Release.Version, $c.Target.Name, $c.Running, $c.PreviousRunning.Version) @('2', 'staging', $null, '2')
+$fdDeps2 = @($fdDeps) + @((New-Dep 'R1' 'E4' '08' 'p6')); $fdStates2 = $fdStates.Clone(); $fdStates2.p6 = 'Success'
+$c = Select-Candidate -Environments $envs4 -Releases @($fdR2, $fdR1) -GetDeployments { param($id) @($fdDeps2 | Where-Object { $_.ReleaseId -eq $id }) }.GetNewClosure() -GetTaskState { param($d) $fdStates2[$d.TaskId] }.GetNewClosure()
+Test-Case 'first-deploy select: a staging that runs 1 has no PreviousRunning (base is 1, as before)' @($c.Release.Version, $c.Target.Name, $c.Running.Version, $c.PreviousRunning) @('2', 'staging', '1', $null)
+
 if ($failures -gt 0) { Write-Host "$failures case(s) failed."; exit 1 }
 Write-Host 'All cases passed.'
 # Actions' pwsh shell would otherwise exit with a leftover LASTEXITCODE from the nested probes above.
