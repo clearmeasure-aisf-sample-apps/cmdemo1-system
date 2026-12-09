@@ -505,14 +505,6 @@ function Invoke-StackApply {
 $PSNativeCommandUseErrorActionPreference = $false
 $retiredPlans = @(az resource list --resource-group $resourceGroup --resource-type Microsoft.Web/serverfarms --query "[?tags.environment=='$environmentName'].id" --output json 2>$null | ConvertFrom-Json)
 $PSNativeCommandUseErrorActionPreference = $true
-# GitOps decommission demo (infra/own/app2-ui-demo.json, tdd only): the plan of the app2-ui placeholder stays in the
-# stack while the file lists this environment, so its web app is kept. Without the file (the decommission) the plan
-# leaves the stack like any other, and its web app is deleted first.
-$app2UiDemoFile = Join-Path $root 'infra' 'own' 'app2-ui-demo.json'
-if ((Test-Path -LiteralPath $app2UiDemoFile) -and @((Get-Content -LiteralPath $app2UiDemoFile -Raw | ConvertFrom-Json).environments) -contains $environmentName) {
-    $retiredPlans = @($retiredPlans | Where-Object { ([string] $_ -split '/')[-1] -ine "asp-$slug-$environmentName" })
-    Write-Output "App Service plan asp-$slug-$environmentName is declared (infra/own/app2-ui-demo.json): its web app app-$slug-$environmentName-app2-ui stays."
-}
 if ($retiredPlans.Count -gt 0) {
     $sites = @(az webapp list --resource-group $resourceGroup --query '[].{id: id, name: name, plan: serverFarmId}' --output json | ConvertFrom-Json)
     foreach ($site in @($sites | Where-Object { $plan = [string] $_.plan; @($retiredPlans | Where-Object { $_ -ieq $plan }).Count -gt 0 })) {
