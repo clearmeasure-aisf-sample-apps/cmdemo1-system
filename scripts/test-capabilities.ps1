@@ -60,6 +60,10 @@ if (-not $ListChecks) {
     $deployableProject = "$slug-$deployable"
     $space = [string] $system.octopus.spaceId
     $environments = @($system.environments | ForEach-Object { [string] $_.name })
+    # Every environment of system.json, built or not (Get-UnbuiltEnvironment leaves the unbuilt ones out of
+    # $environments): an environment tag names one of these, so a resource of an unbuilt environment is its own, not
+    # one that no tag places.
+    $declaredEnvironments = $environments
     $first = $environments[0]
     # The first app runs as a container app, or on App Service (deployables[].hosting "appservice"): the checks of
     # the artifact, the size, the idle cost and the placement ask the hosting it has.
@@ -929,7 +933,7 @@ $checks = [ordered] @{
                 }
                 # The tag is a set ("tdd,uat"): a shared resource is drawn in each environment it names.
                 $placed = @($inGroup | Where-Object { -not $nodePlace.ContainsKey([string] $_.name) -or $nodePlace[[string] $_.name] -eq $drawnEnvironment } | Where-Object {
-                        $served = @(([string] $_.environment) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $environments -icontains $_ })
+                        $served = @(([string] $_.environment) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $declaredEnvironments -icontains $_ })
                         $served.Count -eq 0 -or $served -icontains $drawnEnvironment
                     })
                 $missing = @($placed | Where-Object {
@@ -939,7 +943,7 @@ $checks = [ordered] @{
                     } | ForEach-Object {
                         # A resource that no environment tag places is asked of every diagram (its list), whatever its name says:
                         # the message tells it apart (jpcom, 2026-10-12: production's resources read as tdd's).
-                        $tagged = @(([string] $_.environment) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $environments -icontains $_ })
+                        $tagged = @(([string] $_.environment) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $declaredEnvironments -icontains $_ })
                         if ($tagged.Count -eq 0) { "$($_.name) (no environment tag: listed under every diagram)" } else { [string] $_.name }
                     })
                 Assert-That ($missing.Count -eq 0) "the runtime diagram of $drawnEnvironment that the dashboard in $e serves does not show $($missing -join ', '): let workflow delivery run once, then deploy the release of $slug-$dashboardName to $e again"
