@@ -42,14 +42,16 @@
     },
     "octopusUrl": { "value": "https://clearmeasure.octopus.app" },
     "octopusSpaceSlug": { "value": "cmdemo1-demo" },
+    "githubDeployProdSubjects": {
+      "value": [
+        "repo:clearmeasure-aisf-sample-apps@267457105/cmdemo1-system@1402687264:environment:deploy-identity-seed"
+      ]
+    },
     "octopusProjectSlugs": {
       "value": [
         "cmdemo1-system",
         "cmdemo1-ui",
-        "cmdemo1-aisf",
         "cmdemo1-dashboard",
-        "cmdemo1-scorecard",
-        "cmdemo1-fworker",
         "cmdemo1-recommend"
       ]
     },
