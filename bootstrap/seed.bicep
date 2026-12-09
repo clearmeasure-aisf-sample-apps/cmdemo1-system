@@ -46,6 +46,9 @@ param acrPushDefaultBranchRepositories object = {}
 @description('GitHub OIDC subjects that may sign in as the nonprod deploy identity (id-<slug>-deploy-nonprod), in addition to Octopus subjects. The deploy-identity-seed workflow uses this to patch acr-push federated credentials without subscription Owner.')
 param githubDeployNonprodSubjects array = []
 
+@description('GitHub OIDC subjects allowed to sign in as id-<slug>-deploy-prod (Owner of the prod group): the deploy-identity-seed workflow\'s job environment-identities creates the runtime identities and Octopus credentials of planned prod-tier environments with it (scripts/apply-environment-identities.ps1).')
+param githubDeployProdSubjects array = []
+
 @description('Octopus server URL without a trailing slash; it is the OIDC issuer of the Octopus Azure accounts.')
 param octopusUrl string
 
@@ -220,8 +223,10 @@ module prod 'modules/seed-tier.bicep' = {
     tier: 'prod'
     location: location
     tags: union(allTags, { tier: 'prod' })
+    githubIssuer: githubIssuer
     octopusIssuer: octopusUrl
     audience: audience
+    githubDeployOidcSubjects: githubDeployProdSubjects
     deploySubjects: flatten(map(prodEnvironments, e => map(octopusProjectSlugs, p => 'space:${octopusSpaceSlug}:project:${p}:environment:${e.name}')))
     appEnvironments: map(prodEnvironments, e => e.name)
   }

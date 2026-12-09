@@ -12,6 +12,7 @@ on:
       - bootstrap/deploy-identity-seed.parameters.json
       - bootstrap/deploy-identity-acr-fic.bicep
       - scripts/apply-deploy-identity-seed.ps1
+      - scripts/apply-environment-identities.ps1
   workflow_dispatch:
 
 permissions:
@@ -55,6 +56,93 @@ jobs:
       - name: Patch acr-push federated credentials (resource group)
         shell: pwsh
         run: ./scripts/apply-deploy-identity-seed.ps1 -SkipOctopus -GroupAcrPatchOnly
+
+  # What a planned environment (bootstrap/deploy-identity-seed.parameters.json environments) needs before its first
+  # deployment, without the subscription seed below (which no GitHub-trusted identity may apply): per tier, as that
+  # tier's deploy identity (Owner of its group), the runtime identity id-<slug>-<env>-app and the Octopus federated
+  # credentials of its projects; AcrPull on the registry as deploy-nonprod; then the system's App records the runtime
+  # identities in system.json azure.identities.apps on main (as it records the pins). Idempotent; deletes nothing.
+  # Environment deploy-identity-seed is limited to main, and both deploy identities trust only its subject.
+  environment-identities:
+    name: Environment identities (per tier)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: deploy-identity-seed
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the deploy identities
+        id: ids
+        run: |
+          set -euo pipefail
+          echo "prod=$(jq -r '.azure.identities.deploy.prod.clientId' system.json)" >> "$GITHUB_OUTPUT"
+          echo "app=$(jq -r '.github.app.clientId // ""' system.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Sign in to Azure as deploy-prod
+        uses: azure/login@v3
+        with:
+          client-id: ${{ steps.ids.outputs.prod }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Identities of the prod tier
+        shell: pwsh
+        run: ./scripts/apply-environment-identities.ps1 -Mode Tier -Tier prod -AppsPath "$env:RUNNER_TEMP/apps.json"
+
+      - name: Sign in to Azure as deploy-nonprod
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY_NONPROD }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Identities of the nonprod tier
+        shell: pwsh
+        run: ./scripts/apply-environment-identities.ps1 -Mode Tier -Tier nonprod -AppsPath "$env:RUNNER_TEMP/apps.json"
+
+      - name: AcrPull for every runtime identity
+        shell: pwsh
+        run: ./scripts/apply-environment-identities.ps1 -Mode AcrPull -AppsPath "$env:RUNNER_TEMP/apps.json"
+
+      - name: Token of the system's App
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ steps.ids.outputs.app }}
+          private-key: ${{ secrets.SYSTEM_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Record the runtime identities in system.json on main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A refused write (409: main moved) is read again below, so native failures are checked, not thrown.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $repo = '${{ github.repository }}'
+          # Against main as it is now (a pin may have landed since checkout); a lost race is read and merged again.
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+              $file = gh api "repos/$repo/contents/system.json?ref=main" | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0) { throw 'system.json on main could not be read.' }
+              [IO.File]::WriteAllBytes((Join-Path $PWD 'system.json'), [Convert]::FromBase64String(($file.content -replace '\s', '')))
+              $result = ./scripts/apply-environment-identities.ps1 -Mode Record -AppsPath "$env:RUNNER_TEMP/apps.json"
+              if (@($result) -notcontains 'changed=true') { exit 0 }
+              $environments = (Get-Content system.json -Raw | ConvertFrom-Json).azure.identities.apps.environment -join ', '
+              $body = @{
+                  message = "Record the runtime identities of the planned environments ($environments) (deploy-identity-seed run ${{ github.run_id }})"
+                  content = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PWD 'system.json')))
+                  sha     = $file.sha
+                  branch  = 'main'
+              } | ConvertTo-Json
+              $body | gh api -X PUT "repos/$repo/contents/system.json" --input - --jq '.commit.html_url' 2>&1 | Tee-Object -Variable out
+              if ($LASTEXITCODE -eq 0) { exit 0 }
+              Write-Host "Attempt $attempt did not land ($out); reading main again."
+              Start-Sleep -Seconds (5 * $attempt)
+          }
+          throw 'system.json could not be recorded on main after 4 attempts.'
 
   azure-seed:
     name: Azure subscription seed
