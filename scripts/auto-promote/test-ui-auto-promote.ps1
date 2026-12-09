@@ -1679,10 +1679,10 @@ Test-Case 'settings: covered deployables' @($DeployableSettings.Keys | Sort-Obje
 Test-Case 'settings: promote order' $PromoteOrder @('ui', 'dashboard', 'system', 'digitaltwin')
 # The twin (pipeline standard step 10): its own repository; prod no longer paused (its database has room, twin #96).
 Test-Case 'settings: digitaltwin repository' $DeployableSettings.digitaltwin.Repository 'cmdemo1-digitaltwin'
-# Staging (Dec 9 2026): ui, dashboard and the twin are held before staging (and so prod) until PR 7 opens it.
-Test-Case 'settings: digitaltwin paused at staging' @($DeployableSettings.digitaltwin.PausedEnvironments) @('staging')
-Test-Case 'settings: ui paused at staging' @($DeployableSettings.ui.PausedEnvironments) @('staging')
-Test-Case 'settings: dashboard paused at staging' @($DeployableSettings.dashboard.PausedEnvironments) @('staging')
+# Staging is open (Dec 9 2026): ui, dashboard and the twin go tdd -> uat -> staging -> prod.
+Test-Case 'settings: digitaltwin nothing paused' @($DeployableSettings.digitaltwin.PausedEnvironments) @()
+Test-Case 'settings: ui nothing paused' $DeployableSettings.ui.ContainsKey('PausedEnvironments') $false
+Test-Case 'settings: dashboard nothing paused' $DeployableSettings.dashboard.ContainsKey('PausedEnvironments') $false
 Test-Case 'settings: system never paused' $DeployableSettings.system.ContainsKey('PausedEnvironments') $false
 $ps = @(@{ Name = 'tdd' }, @{ Name = 'uat' }, @{ Name = 'staging' }, @{ Name = 'prod' })
 Test-Case 'paused staging: tdd and uat only' @(Get-PromotableEnvironments -Environments $ps -Paused @('staging') | ForEach-Object { $_.Name }) @('tdd', 'uat')
