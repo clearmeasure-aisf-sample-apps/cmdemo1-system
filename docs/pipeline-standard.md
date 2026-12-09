@@ -123,7 +123,7 @@ One pipeline, nine stages, the same gates everywhere. A repo supplies **paramete
 | P2 | The previous environment's deployment succeeded, with a clean task log |
 | P3 | Health soak: ≥2 Healthy reads ≥5 min apart, the later ≥10 min after deploy, **from the deployable's real health endpoint** (no bare httpOk) |
 | P4 | Smoke passed in the previous environment |
-| P5 | No `Hold` label in the chain; pipeline or infra change → the 60-minute hold rule (unchanged owner decisions, including the GHSA exemption and test-project exemption) |
+| P5 | No `Hold` label in the chain; pipeline or infra change → the 60-minute hold rule (unchanged owner decisions, including the GHSA exemption and test-project exemption). The chain is compared with the commit running in the target; when nothing is deployed there yet (a new environment such as staging), with the release running in the previous environment (owner, Dec 9 2026) |
 | P6 | One deployable per environment at a time; a flagged release → `release-held` issue |
 | P7 | **Every deployable is covered**, including digitaltwin (its lifecycle moves to cmdemo1-lifecycle: tdd auto, uat and prod manual) |
 

@@ -108,7 +108,11 @@
                  The comparison is read from a clone of the application repository without blobs (Get-AppComparison), so
                  it has no commit or file cap: GitHub's compare answers 250 commits and 300 files at most, and the jump
                  of ui from 2.4.1120 to 2.4.2060 is 405 commits and 687 files. A comparison that is unknown or incomplete
-                 (no base commit, a read failed) flags as "comparison incomplete".
+                 (no base commit, a read failed) flags as "comparison incomplete". First deployment (owner, Dec 9 2026):
+                 when nothing is deployed in the next environment at all (a new environment, such as staging; no /_build
+                 commit, no running release, the lookup did not fail), the base is the commit of the release running in
+                 the previous environment (for staging, uat), so a first deploy is judged like any other
+                 (Resolve-ComparisonBase). Every other check is unchanged.
       4 hold      Flag: a pull request in the commits between those two, or an issue they close or reference (#N and
                  owner/repo#N in titles, bodies and commit messages, GitHub's closing references) labelled Hold (case
                  ignored). The pull requests of the commits are read in batched GraphQL queries (Get-CommitPulls) and the
@@ -232,6 +236,11 @@ $DeployableSettings = @{
         HealthRead       = 'none'
         BuildPath        = ''
         SmokeStep        = ''
+        # Staging (Dec 9 2026, temporary): the only system release in uat, 1.0.314, is a red build forever (its
+        # capabilities failed on the then-unbuilt staging), so as the staging candidate it stopped every run and no newer
+        # release reached uat. Paused at staging until a green release is in uat; the next pull request removes this
+        # entry so that release goes to staging, and 1.0.314's holds close as superseded.
+        PausedEnvironments = @('staging')
     }
     # The DevOps Digital Twin (cmdemo1-digitaltwin), pipeline standard step 10 (owner's approval 2026-11-29): its Octopus
     # project is octopus/twin.tf of this repository, not a system.json deployable, so Repository names its repository.
@@ -1836,7 +1845,10 @@ function Select-Candidate {
             if ($retry -gt 0) { $own.Add("$($r.Version) is offered to $($target.Name) again after $retry failed deployment$(if ($retry -ne 1) { 's' }) there (retry $retry of $RetryLimit)") }
             $complete = $isPreferred -or -not $GetWindowComplete -or [bool] (& $GetWindowComplete $r $prev)
             if ($complete -and $inWindow.Count -gt 0) { $own.Add("newer $($inWindow -join ', ') in $($previous.Name) still in the health window: $($r.Version), whose window is complete, is considered for $($target.Name)") }
-            $found = @{ Release = $r; Target = $target; Previous = $previous; RunningReleaseId = $runningId; Running = $running; RunningUnknown = $unknown; Notes = @(@($notes) + @($own)); Retry = $retry }
+            # Nothing deployed in the target (a new environment) and no lookup error: the release running in the previous
+            # environment is the comparison base of the first deployment (Resolve-ComparisonBase; owner, Dec 9 2026).
+            $previousRunning = if (-not $running -and -not $unknown) { (& $resolveRunning $previous).Running } else { $null }
+            $found = @{ Release = $r; Target = $target; Previous = $previous; RunningReleaseId = $runningId; Running = $running; RunningUnknown = $unknown; PreviousRunning = $previousRunning; Notes = @(@($notes) + @($own)); Retry = $retry }
             if ($complete) { return $found }
             if (-not $fallback) { $fallback = $found; $fallbackOwn = @($own) }
             $inWindow.Add([string] $r.Version)
@@ -2311,6 +2323,24 @@ function Complete-AutoPromoteSuccess {
     exit 0
 }
 
+function Resolve-ComparisonBase {
+    <# The commit the candidate is compared with (flags 3 and 4): the target's /_build commit (BuildSha), else the commit
+       of the release running in the target. First deployment (owner, Dec 9 2026, staging): when nothing is deployed in
+       the target at all (no /_build commit, no running release, and no lookup error: RunningUnknown empty), the base
+       is the commit of the release running in the previous environment (for staging, uat). Only that case: a running
+       release, a /_build commit or an unknown running release keep the rule as before (an unknown one still names no
+       base). Every other check is unchanged. Returns @{ Sha; FirstDeployment; Note }. #>
+    param([string] $BuildSha, $RunningRelease, [string] $RunningUnknown = '', $PreviousRunningRelease = $null,
+          [string] $TargetName = '', [string] $PreviousName = '')
+    if ($BuildSha -match '^[0-9a-f]{40}$') { return @{ Sha = $BuildSha; FirstDeployment = $false; Note = '' } }
+    if ($RunningRelease) { return @{ Sha = (Get-Commit $RunningRelease); FirstDeployment = $false; Note = '' } }
+    if ($RunningUnknown -or -not $PreviousRunningRelease) { return @{ Sha = $null; FirstDeployment = $false; Note = '' } }
+    $sha = Get-Commit $PreviousRunningRelease
+    if ($sha -notmatch '^[0-9a-f]{40}$') { return @{ Sha = $null; FirstDeployment = $false; Note = '' } }
+    @{ Sha = $sha; FirstDeployment = $true
+        Note = "Nothing is deployed in $TargetName yet (first deployment): the comparison base is $($PreviousRunningRelease.Version), the release running in $PreviousName." }
+}
+
 if ($LoadOnly) { return }
 
 # --- Running ------------------------------------------------------------------------------------------------------
@@ -2483,7 +2513,9 @@ function Get-CommitChecks([string] $Sha) {
 function Get-Evaluation {
     # RunningUnknown: why the release running in the target could not be determined (it then names no base commit).
     # No commit in the release notes: hold (issue #621), never throw and never promote.
-    param($Release, $Target, $Previous, $RunningRelease, [string] $RunningUnknown = '')
+    # PreviousRunningRelease: the release running in Previous, given only when nothing is deployed in Target
+    # (Select-Candidate PreviousRunning); the base of a first deployment (Resolve-ComparisonBase).
+    param($Release, $Target, $Previous, $RunningRelease, [string] $RunningUnknown = '', $PreviousRunningRelease = $null)
     $commitOrHold = Get-EvaluationCommitOrHold $Release -TargetName ([string] $Target.Name)
     if ($commitOrHold.Hold) {
         $h = $commitOrHold.Hold
@@ -2567,7 +2599,10 @@ function Get-Evaluation {
     $baseAddress = Get-ContainerAddress $addresses ([string] $Target.Name) $Deployable
     $buildPath = [string] $Settings.BuildPath
     if ($baseAddress -and $buildPath) { $baseSha = try { [string] (Invoke-RestMethod "$baseAddress$buildPath" -TimeoutSec 30).commit } catch { $null } }
-    if ($baseSha -notmatch '^[0-9a-f]{40}$') { $baseSha = Get-Commit $RunningRelease }
+    $base = Resolve-ComparisonBase -BuildSha $baseSha -RunningRelease $RunningRelease -RunningUnknown $RunningUnknown `
+        -PreviousRunningRelease $PreviousRunningRelease -TargetName ([string] $Target.Name) -PreviousName ([string] $Previous.Name)
+    $baseSha = $base.Sha
+    if ($base.Note) { Say $base.Note }
     $pathsKnown = $false; $paths = @(); $holdItems = @(); $commitPulls = @{}
     $pathsReason = if ($RunningUnknown) { "no base commit: /_build names none and $RunningUnknown" } else { 'no base commit: neither /_build nor the running release names one' }
     if ($baseSha -match '^[0-9a-f]{40}$') {
@@ -3026,7 +3061,7 @@ while ($true) {
 
     $running = $candidate.Running
     if ($candidate.RunningUnknown) { Say "The release running in $($target.Name) is unknown: $($candidate.RunningUnknown)" }
-    $ev = Get-Evaluation -Release $release -Target $target -Previous $previous -RunningRelease $running -RunningUnknown ([string] $candidate.RunningUnknown)
+    $ev = Get-Evaluation -Release $release -Target $target -Previous $previous -RunningRelease $running -RunningUnknown ([string] $candidate.RunningUnknown) -PreviousRunningRelease $(if ($candidate.ContainsKey('PreviousRunning')) { $candidate.PreviousRunning } else { $null })
     if ($ev.Behind) { Say "commit $($ev.Sha) is behind the running $($ev.BaseSha): not promoted."; Complete-AutoPromoteSuccess }
     $decision = $ev.Decision
     Say "Decision: $($decision.Decision)"
