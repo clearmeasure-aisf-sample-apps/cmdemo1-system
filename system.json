@@ -78,6 +78,13 @@
           "name": "id-cmdemo1-prod-app",
           "principalId": "59d2aa2c-9f44-4796-a2fe-8274e2b78873",
           "resourceId": "/subscriptions/4a4dfa6d-d434-4b9e-8a88-63bbf61cfb69/resourceGroups/rg-cmdemo1-prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-cmdemo1-prod-app"
+        },
+        {
+          "clientId": "b0f2af62-de4a-46c3-af0c-dcbe28d25f0c",
+          "environment": "staging",
+          "name": "id-cmdemo1-staging-app",
+          "principalId": "21538607-5beb-446c-9be1-b3a4b99a0bd8",
+          "resourceId": "/subscriptions/4a4dfa6d-d434-4b9e-8a88-63bbf61cfb69/resourcegroups/rg-cmdemo1-prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-cmdemo1-staging-app"
         }
       ],
       "deploy": {
