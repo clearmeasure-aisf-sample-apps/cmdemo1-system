@@ -1,7 +1,7 @@
 # The system pipeline. Every merge to main (except what a deployment records, a commit that changes only
 # environments/*/versions.json, the pin, environments/*/nodes.json, the nodes an application with its own runtime
-# reported, or environments/*/database.json, the tables a deployment read from the database; and a documentation
-# change under docs/ or in Markdown):
+# reported, environments/*/addresses.json, the address Azure gave a static site, or environments/*/database.json,
+# the tables a deployment read from the database; and a documentation change under docs/ or in Markdown):
 #   1. publish-test-runner  builds images/test-runner (Playwright + .NET 10 SDK) and pushes it to GHCR so the
 #                           Acceptance tests steps can pull it (issue #648)
 #   2. octopus-apply        configures Octopus from octopus/ and system.json (environments, lifecycle, accounts, projects)
@@ -21,6 +21,7 @@ on:
     paths-ignore:
       - "environments/*/versions.json"
       - "environments/*/nodes.json"
+      - "environments/*/addresses.json"
       - "environments/*/database.json"
       - "environments/*/drill.json"
       - "**/*.md"

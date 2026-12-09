@@ -888,6 +888,29 @@ resource "octopusdeploy_process_step" "revert_staticwebapp" {
   }
 }
 
+# Static deployables: the address Azure assigned to the site goes to environments/<env>/addresses.json on main, in a step of
+# its own right after "Smoke" and only when every step before it succeeded, so only an address that was deployed and
+# answered is recorded. Like "Record nodes" it receives the GitHub credential (variables.tf, token_steps), has no package
+# and runs nothing of an application's: all it reads is the output variable Url of "Update deployable"
+# (scripts/record-address.ps1). A record that cannot be written is one warning, not a failed deployment.
+resource "octopusdeploy_process_step" "record_address" {
+  for_each = local.static_deployables
+
+  process_id     = octopusdeploy_process.deployable[each.key].id
+  name           = "Record address"
+  type           = "Octopus.Script"
+  worker_pool_id = local.worker_pool_id
+  container      = local.container
+
+  execution_properties = {
+    "Octopus.Action.RunOnServer"         = "true"
+    "Octopus.Action.Script.ScriptSource" = "Inline"
+    "Octopus.Action.Script.Syntax"       = "PowerShell"
+    "Octopus.Action.Script.ScriptBody"   = join("\n", [local.github_token_functions, file("${path.module}/../scripts/record-address.ps1")])
+    "OctopusUseBundledTooling"           = "False"
+  }
+}
+
 # Static deployables: right after "Revert deployable", on failure only (decision 0018 slug verify-revert): the smoke
 # test again, expecting the previous version (scripts/smoke-staticwebapp.ps1 in its "Verify revert" mode).
 resource "octopusdeploy_process_step" "verify_static_revert" {
@@ -951,7 +974,10 @@ resource "octopusdeploy_process_steps_order" "deployable" {
       octopusdeploy_process_step.verify_own[each.key].id,
       octopusdeploy_process_step.record_nodes[each.key].id,
     ] : [octopusdeploy_process_step.verify[each.key].id],
-    contains(keys(local.static_deployables), each.key) ? [octopusdeploy_process_step.smoke_staticwebapp[each.key].id] : [],
+    contains(keys(local.static_deployables), each.key) ? [
+      octopusdeploy_process_step.smoke_staticwebapp[each.key].id,
+      octopusdeploy_process_step.record_address[each.key].id,
+    ] : [],
     # Before the rollback, so a failed acceptance test triggers it. "Close test database" still runs after a failed
     # test (its condition is the variable set when the database was opened). The rollback steps run on failure of any
     # earlier step, including one before the tests.

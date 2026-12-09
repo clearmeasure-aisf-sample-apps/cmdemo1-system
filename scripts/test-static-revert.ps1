@@ -53,6 +53,13 @@ foreach ($case in @(
         ([object[]]@(($null -ne $s), [string] $s.Name, [string] $s.Condition, [string] $s.Set, [bool] $s.TddOnly, @($s.Scripts))) `
         ([object[]]@($true, $case[1], $case[2], 'static_deployables', $true, $case[3]))
 }
+# "Record address" (scripts/record-address.ps1): in every environment, on success, right after "Smoke", with the token.
+$address = $steps['record_address']
+Test-Case "record_address is 'Record address' on Success for static_deployables, in every environment, with its own script" `
+    ([object[]]@(($null -ne $address), [string] $address.Name, [string] $address.Condition, [string] $address.Set, [bool] $address.TddOnly, @($address.Scripts))) `
+    ([object[]]@($true, 'Record address', 'Success', 'static_deployables', $false, @('record-address.ps1')))
+Test-Case 'Record address gets the GitHub App token' `
+    ($variables -match 'record_address\[name\]\.action_id') $true
 Test-Case 'the rollback steps run in every environment (proven in tdd first, rollout step 6)' `
     ($projects -match 'static_rollback_environments = \[for e in octopusdeploy_environment\.this : e\.id\]') $true
 Test-Case 'Revert deployable gets the GitHub App token' `
@@ -60,10 +67,13 @@ Test-Case 'Revert deployable gets the GitHub App token' `
 
 $order = [regex]::Match($projects, '(?ms)^resource "octopusdeploy_process_steps_order" "deployable" \{(?<body>.*?)^\}').Groups['body'].Value
 $sequence = @([regex]::Matches($order, 'octopusdeploy_process_step\.(?<r>\w+)\[each\.key\]\.id') | ForEach-Object { $_.Groups['r'].Value })
-$at = @{}; foreach ($r in 'verify', 'smoke_staticwebapp', 'revert_staticwebapp', 'verify_static_revert', 'revert_pin') { $at[$r] = [array]::IndexOf($sequence, $r) }
+$at = @{}; foreach ($r in 'verify', 'smoke_staticwebapp', 'record_address', 'revert_staticwebapp', 'verify_static_revert', 'revert_pin') { $at[$r] = [array]::IndexOf($sequence, $r) }
 Test-Case 'order: Verify deployable, Smoke ... Revert deployable, Verify revert, Revert pin' `
     ([object[]]@(($at.verify -ge 0), ($at.smoke_staticwebapp -eq $at.verify + 1), ($at.revert_staticwebapp -gt $at.smoke_staticwebapp), ($at.verify_static_revert -eq $at.revert_staticwebapp + 1), ($at.revert_pin -eq $at.verify_static_revert + 1))) `
     ([object[]]@($true, $true, $true, $true, $true))
+Test-Case 'order: Smoke, Record address, then the rollback steps' `
+    ([object[]]@(($at.record_address -eq $at.smoke_staticwebapp + 1), ($at.record_address -lt $at.revert_staticwebapp))) `
+    ([object[]]@($true, $true))
 
 # Nothing to put back: both scripts pass and set Reverted False, before any token or HTTP call.
 function Invoke-Step([string] $Script, [hashtable] $Parameters, [string] $Drill = '') {

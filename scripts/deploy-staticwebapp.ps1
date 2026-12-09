@@ -129,6 +129,9 @@
        the site serves the latest upload. A registry or upload blip (ECONNRESET, a 5xx, an exit code with no reason)
        no longer fails the step on its own (cmdemo1-system #957; dashboard 1.0.1388 and 1.0.1390 in tdd, Nov 26).
     4. The proof: the site serves the topology this step wrote.
+    5. The address the stack reported for the site (-> $url) goes to the next steps as the output variable Url. The
+       step "Record address" (scripts/record-address.ps1) commits it to environments/<env>/addresses.json on main, so
+       the address Azure assigned is in Git.
     With hosting "storagewebsite", 3 and 4 are Publish-StorageWebsite of scripts/deploy-storagewebsite.ps1, which
     octopus/projects.tf joins in before this script: the static website of the storage account the stack created.
 
@@ -2598,6 +2601,9 @@ while ($true) {
     Start-Sleep -Seconds 10
 }
 Write-Highlight "$name $version deployed to $staticSite in ${environmentName}: $url ($summary)"
+# The address the stack reported, for the step "Record address" (scripts/record-address.ps1), which commits it to
+# environments/<env>/addresses.json on main.
+Set-OctopusVariable -name 'Url' -value $url
 
 # Said as an exit code: Octopus ends a step with the exit code of the last program its script ran, which may be one
 # whose refusal was expected and handled (a dormant system's resources that are gone: cmdemo2, 2026-10-15).
