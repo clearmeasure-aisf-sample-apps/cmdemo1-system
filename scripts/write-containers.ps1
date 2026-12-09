@@ -66,13 +66,13 @@ function Write-Skip { param([string] $Message) Write-Host "SKIP $Message" }
 
 function Get-ContainerAddress {
     # The apps of one stack's output "deployables" (an array of { name, hosting, url }), as name -> address: container
-    # apps (default) and static web apps (hosting staticwebapp: the health dashboard). Only an https address counts.
+    # apps (default) and static sites (hosting staticwebapp or storagewebsite: the health dashboard). Only an https address counts.
     # ui-auto-promote reads environments.<env>.<deployable> for health and build checks (#560).
     param([AllowNull()] $Deployable)
     $found = [ordered] @{}
     foreach ($entry in @($Deployable | Where-Object { $_ -is [Collections.IDictionary] })) {
         $hosting = if ([string] $entry['hosting']) { [string] $entry['hosting'] } else { 'containerapp' }
-        if ($hosting -notin 'containerapp', 'staticwebapp') { continue }
+        if ($hosting -notin 'containerapp', 'staticwebapp', 'storagewebsite') { continue }
         $address = ([string] $entry['url']).TrimEnd('/')
         if ($entry['name'] -and $address -match '^https://[^/\s]+$') { $found[[string] $entry['name']] = $address }
     }

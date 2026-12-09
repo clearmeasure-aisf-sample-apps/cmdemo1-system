@@ -98,8 +98,14 @@ var sqlServerFqdn = '${sqlServerName}${az.environment().suffixes.sqlServerHostna
 // is no entry of the output "deployables". Its own project deploys and verifies it.
 // Optional keys via union defaults: reading a key absent from system.json (.?key) is warning BCP053.
 var azureExcludedDeployables = union({ azureExcludeDeployables: [] }, system.system).azureExcludeDeployables
+// deployables[].environmentHosting (static sites): { "<env>": "storagewebsite" } hosts the site in that environment on
+// a storage account's static website instead of the hosting above (staging, Dec 9 2026: the subscription allows no
+// further Free Static Web App). Every other environment keeps the declared hosting.
 var hostedDeployables = filter(
-  map(system.deployables, d => union({ hosting: 'containerapp', environments: [environmentName] }, d)),
+  map(
+    map(system.deployables, d => union({ hosting: 'containerapp', environments: [environmentName], environmentHosting: {} }, d)),
+    d => union(d, { hosting: d.environmentHosting[?environmentName] ?? d.hosting })
+  ),
   d => contains(d.environments, environmentName) && !(d.?retired ?? false) && !contains(azureExcludedDeployables, d.name)
 )
 // A container deployable may declare more (all optional, modules/containerapps.bicep): a size of its own (cpu, and

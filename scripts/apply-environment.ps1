@@ -398,7 +398,7 @@ function Start-AvailabilityProbe {
         foreach ($entry in @($Outputs.deployables.value)) {
             $paths[[string] $entry.name] = [string] $entry.healthPath
             # Static sites keep the URL the stack reports; container apps are listed below.
-            if ($entry['hosting'] -eq 'staticwebapp') { $static[[string] $entry.name] = [string] $entry.url }
+            if ($entry['hosting'] -in 'staticwebapp', 'storagewebsite') { $static[[string] $entry.name] = [string] $entry.url }
         }
     }
     $probe = [hashtable]::Synchronized(@{ Stop = $false; Samples = [Collections.Generic.List[object]]::new(); Error = '' })
