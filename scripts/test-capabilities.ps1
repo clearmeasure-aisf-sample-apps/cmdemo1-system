@@ -171,6 +171,26 @@ class CheckSkipped : System.Exception {
     CheckSkipped([string] $Message) : base($Message) {}
 }
 function Skip-Check([string] $Reason) { throw [CheckSkipped]::new($Reason) }
+function Get-UnbuiltEnvironment([object[]] $Environments, [scriptblock] $HasSystemDeployment) {
+    <# The environments of system.json the system has never deployed (owner, Dec 9 2026, staging): no deployment of the
+       system project to it ever succeeded, so its stack, its Application Insights, its dashboard entry and its cost line
+       do not exist yet (they are what that first deployment creates). That is a fact, like the other preconditions:
+       those environments are left out of every check until their first system deployment succeeds, and the run says
+       so. An environment the system has deployed is checked as before, whatever state it is in now. A read that fails
+       throws: never treated as unbuilt. #>
+    @($Environments | Where-Object { -not (& $HasSystemDeployment ([string] $_.name)) } | ForEach-Object { [string] $_.name })
+}
+function Test-SystemDeployed([string] $Environment) {
+    # Whether any deployment of the system project to the environment succeeded (Octopus, newest 100). An environment
+    # Octopus does not have is not "unbuilt": it counts as deployed so CAP-031 reports it missing.
+    $environmentId = Get-EnvironmentId $Environment
+    if (-not $environmentId) { return $true }
+    $project = Get-Project $systemProject
+    $items = @((Invoke-Octopus "/api/$space/deployments?projects=$($project.Id)&environments=$environmentId&take=100").Items)
+    foreach ($d in $items) { if ((Invoke-Octopus "/api/tasks/$($d.TaskId)").State -eq 'Success') { return $true } }
+    # More than 100 deployments, none of them a success: not a new environment, so it is checked.
+    $items.Count -ge 100
+}
 function Find-LastDeployment([string] $Slug, [string] $Environment) {
     # The latest successful deployment of a project to an environment, or $null when there is none yet.
     $project = Get-Project $Slug
@@ -1373,6 +1393,13 @@ if (-not (Wait-QuietSpace $WaitMinutes)) {
 if ($WaitOnly) {
     Write-Host 'Octopus is quiet.'
     exit 0
+}
+# An environment the system has never deployed is not built yet (Get-UnbuiltEnvironment): its checks wait for it.
+$unbuilt = @(Get-UnbuiltEnvironment -Environments @($system.environments) -HasSystemDeployment { param($e) Test-SystemDeployed $e })
+if ($unbuilt.Count -gt 0) {
+    Write-Output "WAIT $($unbuilt -join ', '): in system.json, but no deployment of $systemProject to it has succeeded yet, so what that deployment creates (its stack, Application Insights, dashboard entry and cost line) does not exist yet. The checks leave it out until then."
+    $system.environments = @($system.environments | Where-Object { $unbuilt -notcontains [string] $_.name })
+    $environments = @($system.environments | ForEach-Object { [string] $_.name })
 }
 # The checks begin here, with the space quiet. Ten seconds back: the clocks of this machine and of Octopus may differ.
 $began = [datetimeoffset]::UtcNow.AddSeconds(-10)
