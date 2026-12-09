@@ -370,6 +370,12 @@ foreach ($environment in $system.environments) {
         $hostEntry = @($system.environments | Where-Object { $_.name -eq $hostName })[0]
         Test-Rule "environment $name shares $hostName" ($null -ne $hostEntry -and [array]::IndexOf($environmentNames, $hostName) -lt $index -and $hostEntry.tier -eq $environment.tier -and -not $hostEntry.ContainsKey('sharesAppEnvironmentWith') -and -not $environment.ContainsKey('appLocation')) 'an earlier environment of the same tier that hosts its own apps; no appLocation of its own'
     }
+    # secretsFrom: the operator secrets of this environment are seeded from another environment of the same tier
+    # (scripts/apply-environment.ps1), so both are in the same resource group and the tier's deploy identity reads both.
+    if ($environment.ContainsKey('secretsFrom')) {
+        $sourceEntry = @($system.environments | Where-Object { $_.name -eq [string] $environment.secretsFrom })[0]
+        Test-Rule "environment $name secretsFrom" ($null -ne $sourceEntry -and $sourceEntry.name -ne $name -and $sourceEntry.tier -eq $environment.tier) 'another environment of the same tier'
+    }
     if ($environment.ContainsKey('sharesAppEnvironmentWith') -or $environment.ContainsKey('appLocation')) {
         foreach ($deployableName in $deployableNames) {
             Test-Rule "environment $name app name length ($deployableName)" (("ca-$slug-$name-$deployableName-xxxx").Length -le 32) 'slug, environment and deployable too long for a suffixed container app name (32 characters)'
