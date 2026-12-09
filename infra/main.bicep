@@ -359,6 +359,20 @@ module edge 'own/edge.bicep' = if (contains(edgeEnvironments, environmentName) &
   }
 }
 
+// GitOps decommission demo (Dec 9 2026, approved by Jeffrey): app2-ui on a Free App Service plan in the environments
+// own/app2-ui-demo.json lists (tdd only), resources of this stack and nothing else (own/app2-ui-demo.bicep). Taking the
+// module out deletes them.
+var app2UiDemoEnvironments = loadJsonContent('own/app2-ui-demo.json').environments
+module app2UiDemo 'own/app2-ui-demo.bicep' = if (contains(app2UiDemoEnvironments, environmentName)) {
+  name: 'app2-ui-demo-${environmentName}'
+  params: {
+    slug: slug
+    environmentName: environmentName
+    location: location
+    tags: tags
+  }
+}
+
 output keyVaultName string = vaultName
 // Without a database (hasDatabase false) the SQL outputs are empty: apply-environment.ps1 and the runbooks then skip
 // every SQL step.

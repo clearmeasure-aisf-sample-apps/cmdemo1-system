@@ -1,0 +1,4 @@
+{
+  "environments": ["tdd"],
+  "why": "GitOps lesson, Wed Dec 9 2026 (approved by Jeffrey Palermo): app2-ui (retired in #512) comes back in tdd only, on the Free plan, so the class can watch Git decommission real Azure resources. Removing this file and own/app2-ui-demo.bicep, and their lines in main.bicep and apply-environment.ps1, is the decommission."
+}
