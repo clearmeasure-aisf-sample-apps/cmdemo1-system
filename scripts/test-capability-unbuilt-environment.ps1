@@ -17,6 +17,7 @@
 #>
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
 
 $scriptPath = Join-Path $PSScriptRoot 'test-capabilities.ps1'
 $tokens = $null; $errors = $null
