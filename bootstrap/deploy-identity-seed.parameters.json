@@ -59,7 +59,8 @@
       "value": [
         { "name": "tdd", "tier": "nonprod" },
         { "name": "uat", "tier": "nonprod" },
-        { "name": "prod", "tier": "prod" }
+        { "name": "prod", "tier": "prod" },
+        { "name": "staging", "tier": "prod" }
       ]
     },
     "frontDoor": { "value": false },
