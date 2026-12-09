@@ -21,6 +21,8 @@
       environments/<env>/ with a versions.json object whose keys are deployables. A nodes.json there, which the
       deployments of the deployables with hosting own write, names only such deployables, each with at least one
       node that has an address.
+      An addresses.json there, which the deployments of the deployables with hosting staticwebapp write, names only
+      such deployables, each with an https address.
     - Each capability has a module: baseline is built in, every other one is infra/modules/<capability>.bicep.
     - employeeMiddleNames, where an environment has it, maps user names to middle names of 1 to 100 characters.
     - acceptanceTestsFilter, where a deployable has it, is a dotnet test filter (for example TestCategory=Smoke) on a
@@ -443,6 +445,25 @@ foreach ($environment in $system.environments) {
                 $valid = $nodes -is [array] -and $nodes.Count -gt 0 -and
                     @($nodes | Where-Object { $_ -isnot [Collections.IDictionary] -or $_['url'] -isnot [string] -or $_['url'] -cnotmatch '^https?://[^\s/]+' }).Count -eq 0
                 Test-Rule "environment $name nodes.json $key" $valid 'nodes: a list of at least one node, each with "url", an absolute http or https address (the deployment of the deployable writes this entry)'
+            }
+        }
+    }
+
+    # addresses.json: the address Azure assigned to each static site (hosting "staticwebapp") in this environment. The
+    # step "Record address" writes it (scripts/record-address.ps1, which checks every field); this rule keeps a change
+    # made by pull request from leaving a file that step cannot read back.
+    $addressesFile = Join-Path $Root 'environments' $name 'addresses.json'
+    if (Test-Path -LiteralPath $addressesFile) {
+        $addresses = try { Get-Content -LiteralPath $addressesFile -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate } catch { $null }
+        Test-Rule "environment $name addresses.json" ($addresses -is [Collections.IDictionary]) 'a JSON object of deployable to its address'
+        if ($addresses -is [Collections.IDictionary]) {
+            $staticNames = @($system.deployables | Where-Object { $_['hosting'] -ceq 'staticwebapp' } | ForEach-Object { [string] $_.name })
+            $strangers = @($addresses.Keys | Where-Object { $staticNames -cnotcontains $_ })
+            Test-Rule "environment $name addresses.json keys" ($strangers.Count -eq 0) "not deployables with hosting staticwebapp: $($strangers -join ', ')"
+            foreach ($key in @($addresses.Keys | Where-Object { $staticNames -ccontains $_ })) {
+                $entry = $addresses[$key]
+                $valid = $entry -is [Collections.IDictionary] -and $entry['url'] -is [string] -and $entry['url'] -cmatch '^https://[^\s/@:?#]+$' -and $entry['url'].Length -le 200
+                Test-Rule "environment $name addresses.json $key" $valid 'an object with "url", an absolute https address of at most 200 characters (the deployment of the deployable writes this entry)'
             }
         }
     }

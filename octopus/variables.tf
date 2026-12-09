@@ -186,6 +186,7 @@ resource "octopusdeploy_variable" "azure_account" {
 # project "Apply environment" (the versions of versions.json), in a deployable's project "Pin version" and "Revert
 # pin" (the commit to versions.json), for a static site "Update deployable" and "Revert deployable" (system.json, the
 # recorded nodes and, for the revert, the previous build's site artifact)
+# and "Record address" (the commit to addresses.json; it runs nothing of an application's)
 # and, for a deployable with hosting "own", "Record nodes" and "Record nodes after revert" (the commit to
 # nodes.json; they run nothing of the application's) and, for a deployable that migrates the database, "Record
 # database schema" (the commit to database.json; it runs nothing of the application's either).
@@ -202,7 +203,7 @@ locals {
     {
       for name in keys(local.deployables) : name => concat(
         [octopusdeploy_process_step.pin[name].action_id, octopusdeploy_process_step.revert_pin[name].action_id],
-        contains(keys(local.static_deployables), name) ? [octopusdeploy_process_step.deploy_staticwebapp[name].action_id, octopusdeploy_process_step.revert_staticwebapp[name].action_id] : [],
+        contains(keys(local.static_deployables), name) ? [octopusdeploy_process_step.deploy_staticwebapp[name].action_id, octopusdeploy_process_step.revert_staticwebapp[name].action_id, octopusdeploy_process_step.record_address[name].action_id] : [],
         contains(keys(local.storage_deployables), name) ? [octopusdeploy_process_step.deploy_storagewebsite[name].action_id] : [],
         contains(keys(local.own_deployables), name) ? [octopusdeploy_process_step.record_nodes[name].action_id, octopusdeploy_process_step.record_reverted_nodes[name].action_id] : [],
         contains(keys(local.schema_deployables), name) ? [octopusdeploy_process_step.record_schema[name].action_id] : [],

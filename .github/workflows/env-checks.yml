@@ -51,6 +51,10 @@ jobs:
         shell: pwsh
         run: ./scripts/test-verify-environment.ps1
 
+      - name: Record address (static site address to addresses.json)
+        shell: pwsh
+        run: ./scripts/test-record-address.ps1
+
       - name: Container revert process
         shell: pwsh
         run: ./scripts/test-container-revert.ps1
