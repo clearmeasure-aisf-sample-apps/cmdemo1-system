@@ -10,7 +10,7 @@ Targeting uses the **rules** model ([feature flags](https://octopus.com/docs/fea
 | `VendorManagement` | `VendorManagement` | on (no rules) | off | off | off |
 | `ShowPriorityBadges` | `showprioritybadges` | on (no rules) | on (no rules) | on (no rules) | off |
 
-Defaults are per flag. BuildingManagement and VendorManagement stay tdd on and uat/prod off. ShowPriorityBadges stays on in tdd, uat, and prod. Ensure and `-ResetDefaults` use each flag's own row of that table, so they do not turn BuildingManagement or VendorManagement off in uat or prod when those rows already match their defaults, and they keep ShowPriorityBadges on in all three.
+Defaults are per flag. BuildingManagement and VendorManagement stay tdd on and uat/prod off. ShowPriorityBadges stays on in tdd, uat, and prod. The environments are system.json's `environments[]`; one without its own row in a flag's `Defaults` takes its tier's value from `TierDefaults` (a prod-tier staging gets prod's values). Ensure and `-ResetDefaults` use each flag's own row of that table, so they do not turn BuildingManagement or VendorManagement off in uat or prod when those rows already match their defaults, and they keep ShowPriorityBadges on in all three.
 
 The app evaluates the **slug**. For BuildingManagement and VendorManagement the script asks Octopus to use the name as the slug. For ShowPriorityBadges the script requests the compact form `showprioritybadges`. If Octopus assigns a different slug, the script prints a NOTE: that printed slug is the evaluation key, and the app lookup (cmdemo1-workorders) has to use it.
 
@@ -58,7 +58,7 @@ Ensure creates a missing toggle at that flag's defaults above (rules shape). Run
 pwsh -NoProfile -File scripts/ensure-ui-feature-toggles.ps1 -ResetDefaults
 ```
 
-After this workflow is on `main`, Actions → **ui-feature-toggles** → Run workflow runs that same Ensure as the system's Octopus service account (`OctopusDeploy/login`, GitHub environment `octopus`). It is a `workflow_dispatch` run only (it does not run on push, so a merge does not reset a demo flip), and it runs Ensure without `-ResetDefaults`, so it keeps existing values. If the run stops with 403, that account can read the project and cannot edit feature toggles: run the script as a user who can. If Octopus answers 404, the instance is not serving the feature-flags API on this project. Create the three toggles in the UI instead (next section) with the same names and the same on/off values, leave each toggle default off, and leave rules empty on environments that should be on.
+After this workflow is on `main`, Actions → **ui-feature-toggles** → Run workflow runs that same Ensure as the system's Octopus service account (`OctopusDeploy/login`, GitHub environment `octopus`). It also runs by itself after every run of workflow `system` on `main` (`workflow_run`), so a new environment in system.json gets its rows once octopus-apply has created it; it runs Ensure without `-ResetDefaults`, so it keeps existing values and a merge does not reset a demo flip. If the run stops with 403, that account can read the project and cannot edit feature toggles: run the script as a user who can. If Octopus answers 404, the instance is not serving the feature-flags API on this project. Create the three toggles in the UI instead (next section) with the same names and the same on/off values, leave each toggle default off, and leave rules empty on environments that should be on.
 
 Read what is stored:
 

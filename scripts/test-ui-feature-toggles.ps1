@@ -14,6 +14,11 @@ $PSNativeCommandArgumentPassing = 'Standard'
 $PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'ensure-ui-feature-toggles.ps1') -LoadOnly
+# A fixture, not the repository's system.json: the planner's environments are system.json's environments[].
+function Get-ToggleSystemFixture([string[]] $Names) {
+    [pscustomobject]@{ environments = @($Names | ForEach-Object { $n = $_ -split ':'; [pscustomobject]@{ name = $n[0]; tier = $n[1] } }) }
+}
+$script:UiFeatureToggleSystem = Get-ToggleSystemFixture @('tdd:nonprod', 'uat:nonprod', 'prod:prod')
 
 $failures = 0
 function Test-Case([string] $Name, $Actual, $Expected) {
@@ -717,6 +722,34 @@ Test-Case 'pwsh file true still binds' (($pwshTrueCode -eq 1) -and ($pwshTrue -m
 # The nested pwsh and bash calls exit 1 on the missing-credential path. Actions' pwsh
 # shell then exits with that LASTEXITCODE, which would fail the step after a passing run.
 $global:LASTEXITCODE = 0
+# A fourth environment (staging, prod tier, between uat and prod): its defaults are prod's, and Ensure adds its row
+# to a toggle that has the other three without touching them.
+$script:UiFeatureToggleSystem = Get-ToggleSystemFixture @('tdd:nonprod', 'uat:nonprod', 'staging:prod', 'prod:prod')
+Test-Case 'four environment names' (@(Get-UiFeatureToggleEnvironmentNames) -join ',') 'tdd,uat,staging,prod'
+$b4 = Get-UiFeatureToggleDefaults (Get-UiFeatureToggleSpecs)[0]
+$p4 = Get-UiFeatureToggleDefaults (Get-UiFeatureToggleSpecs)[2]
+Test-Case 'staging building default is prod''s' @($b4.staging, $b4.prod) @($false, $false)
+Test-Case 'staging priority default is prod''s' @($p4.staging, $p4.prod) @($true, $true)
+$ids4 = @{ tdd = 'Environments-1'; uat = 'Environments-2'; staging = 'Environments-9'; prod = 'Environments-3' }
+$threeRows = [pscustomobject]@{
+    Id = 'FeatureToggles-1'; Name = 'BuildingManagement'; Slug = 'BuildingManagement'; Description = (Get-UiFeatureToggleSpecs)[0].Description; DefaultIsEnabled = $false
+    Environments = @(
+        [pscustomobject]@{ DeploymentEnvironmentId = 'Environments-1'; IsEnabled = $true; Phases = @() }
+        [pscustomobject]@{ DeploymentEnvironmentId = 'Environments-2'; IsEnabled = $true; Phases = @() }
+        [pscustomobject]@{ DeploymentEnvironmentId = 'Environments-3'; IsEnabled = $false; Phases = @() }
+    )
+}
+$plan4 = Get-UiFeatureTogglePlan -Spec (Get-UiFeatureToggleSpecs)[0] -Current $threeRows -EnvironmentIds $ids4 -Mode Ensure
+Test-Case 'ensure adds staging' @($plan4.Environments.Count, (Get-UiFeatureToggleEnvironmentEnabled ($plan4.Environments | Where-Object { $_.DeploymentEnvironmentId -eq 'Environments-9' }))) @(4, $false)
+Test-Case 'ensure keeps flipped uat with staging added' (Get-UiFeatureToggleEnvironmentEnabled ($plan4.Environments | Where-Object { $_.DeploymentEnvironmentId -eq 'Environments-2' })) $true
+$ids3 = @{ tdd = 'Environments-1'; uat = 'Environments-2'; prod = 'Environments-3' }
+$planWait = Get-UiFeatureTogglePlan -Spec (Get-UiFeatureToggleSpecs)[0] -Current $threeRows -EnvironmentIds $ids3 -Mode Ensure 3>$null
+Test-Case 'ensure waits for an environment Octopus does not have yet' $planWait.Environments.Count 3
+$threw = $false
+try { Get-UiFeatureTogglePlan -Spec (Get-UiFeatureToggleSpecs)[0] -Current $threeRows -EnvironmentIds $ids3 -Mode ResetDefaults | Out-Null } catch { $threw = $true }
+Test-Case 'reset refuses an environment Octopus does not have' $threw $true
+$script:UiFeatureToggleSystem = Get-ToggleSystemFixture @('tdd:nonprod', 'uat:nonprod', 'prod:prod')
+
 if ($failures -gt 0) { Write-Host "$failures FAILED"; exit 1 }
 Write-Host 'OK'
 exit 0
