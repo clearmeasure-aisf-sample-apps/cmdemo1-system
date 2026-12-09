@@ -1683,7 +1683,7 @@ Test-Case 'settings: digitaltwin repository' $DeployableSettings.digitaltwin.Rep
 Test-Case 'settings: digitaltwin paused at staging' @($DeployableSettings.digitaltwin.PausedEnvironments) @('staging')
 Test-Case 'settings: ui paused at staging' @($DeployableSettings.ui.PausedEnvironments) @('staging')
 Test-Case 'settings: dashboard paused at staging' @($DeployableSettings.dashboard.PausedEnvironments) @('staging')
-Test-Case 'settings: system paused at staging until a green release is in uat (temporary)' @($DeployableSettings.system.PausedEnvironments) @('staging')
+Test-Case 'settings: system never paused' $DeployableSettings.system.ContainsKey('PausedEnvironments') $false
 $ps = @(@{ Name = 'tdd' }, @{ Name = 'uat' }, @{ Name = 'staging' }, @{ Name = 'prod' })
 Test-Case 'paused staging: tdd and uat only' @(Get-PromotableEnvironments -Environments $ps -Paused @('staging') | ForEach-Object { $_.Name }) @('tdd', 'uat')
 $pe = @(@{ Name = 'tdd' }, @{ Name = 'uat' }, @{ Name = 'prod' })
