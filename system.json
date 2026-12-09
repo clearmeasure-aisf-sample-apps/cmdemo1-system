@@ -237,6 +237,9 @@
       "name": "dashboard",
       "repository": "cmdemo1-dashboard",
       "hosting": "staticwebapp",
+      "environmentHosting": {
+        "staging": "storagewebsite"
+      },
       "healthPath": "/",
       "buildPath": "/build-facts.json",
       "pipelineSignOff": true,

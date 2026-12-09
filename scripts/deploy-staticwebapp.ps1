@@ -930,7 +930,9 @@ function ConvertTo-RuntimeDiagram {
     $size = if (-not $dormant -and $planSkus[$tier]) { [string] $planSkus[$tier] } else { 'F1' }
     $sameTier = @($System.environments | Where-Object { [string] $_['tier'] -eq $tier })
     # A static site may name the environments it exists in (deployables[].environments): it is drawn only there.
-    $statics = @($System.deployables | Where-Object { $_['hosting'] -eq 'staticwebapp' -and (-not $_['environments'] -or @($_['environments']) -contains $Environment) })
+    # One hosted on a storage account's static website in this environment (deployables[].environmentHosting) is no Static
+    # Web App: its storage account is drawn with the other resources of the group.
+    $statics = @($System.deployables | Where-Object { $_['hosting'] -eq 'staticwebapp' -and (-not $_['environments'] -or @($_['environments']) -contains $Environment) -and ($_['environmentHosting'] -isnot [System.Collections.IDictionary] -or $_['environmentHosting'][$Environment] -ne 'storagewebsite') })
     $topologyEnvironment = @($Topology.environments | Where-Object { $_.name -eq $Environment }) | Select-Object -First 1
     # The deployables of the topology by their hosting in system.json: the App Service apps are drawn in the system's
     # own resources (plans, regions, the Front Door profile), the applications that bring their own runtime (hosting
@@ -2517,7 +2519,9 @@ if ($runtimeProblem) {
 if ($entry['hosting'] -eq 'storagewebsite') {
     Publish-StorageWebsite -Account ([string] $entry.storageAccount) -Folder $folder -Url $url -Generated ([string] $topology.generated)
     Write-Highlight "$name $version deployed to the static website of $($entry.storageAccount) in ${environmentName}: $url ($summary)"
-    return
+    # The address the stack reported, for the step "Record address" (addresses.json), as for a Static Web App below.
+    Set-OctopusVariable -name 'Url' -value $url
+    exit 0
 }
 
 # The deployment token of the site: read now, kept in this variable only, handed to the CLI through its environment

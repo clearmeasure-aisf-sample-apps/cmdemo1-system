@@ -211,7 +211,7 @@ foreach ($deployable in @($system.deployables)) {
 #                        <deployable>-<name>. The operator writes its value to the vault (the kit's
 #                        set-demo-secret.ps1); with "generate": true the deployment generates it. Never a value here.
 $environmentNamesDeclared = @($system.environments | ForEach-Object { [string] $_.name })
-$containerKeys = @('environments', 'alwaysOn', 'alwaysOnEnvironments', 'database', 'cpu', 'environmentCpu', 'settings', 'environmentSettings', 'urlSetting', 'secrets', 'dashboardLink')
+$containerKeys = @('environments', 'alwaysOn', 'alwaysOnEnvironments', 'database', 'cpu', 'environmentCpu', 'settings', 'environmentSettings', 'urlSetting', 'secrets', 'dashboardLink', 'environmentHosting')
 $variableName = '^[A-Za-z_][A-Za-z0-9_]{0,254}$'
 # Set by the template itself, by Container Apps, or by Update deployable (the ui feature-toggle client identifier).
 $reservedVariables = @('ConnectionStrings__SqlConnectionString', 'OTEL_SERVICE_NAME', 'APPLICATIONINSIGHTS_CONNECTION_STRING', 'Octopus__FeatureFlags__ClientIdentifier')
@@ -247,10 +247,19 @@ foreach ($deployable in @($system.deployables)) {
     $isContainer = -not $deployable.ContainsKey('hosting') -or $deployable.hosting -ceq 'containerapp'
     # A static site may name its environments too (the dashboard in the first environment only, where the
     # subscription's 10 Free Static Web Apps are used up: jpcom, 2026-10-08). The other keys are a container app's.
-    $staticWithEnvironments = $deployable['hosting'] -cin 'staticwebapp', 'storagewebsite' -and ($used -join ',') -ceq 'environments'
+    $staticWithEnvironments = $deployable['hosting'] -cin 'staticwebapp', 'storagewebsite' -and ($used -join ',') -cmatch '^environments(,environmentHosting)?$|^environmentHosting(,environments)?$'
     if (-not $staticWithEnvironments) {
         Test-Rule "deployable $name $($used -join ', ') on a container app" $isContainer "these keys apply to hosting containerapp only (environments also to staticwebapp and storagewebsite); $name has hosting '$($deployable['hosting'])'"
         if (-not $isContainer) { continue }
+    }
+
+    # deployables[].environmentHosting: for a static site, { "<env>": "storagewebsite" } hosts it in that environment on a
+    # storage account's static website (infra/main.bicep), where the Free Static Web Apps of the subscription are used up.
+    if ($deployable.ContainsKey('environmentHosting')) {
+        $byEnvironment = $deployable.environmentHosting
+        $validHosting = $deployable['hosting'] -ceq 'staticwebapp' -and $byEnvironment -is [Collections.IDictionary] -and $byEnvironment.Count -gt 0 -and
+            @($byEnvironment.GetEnumerator() | Where-Object { $environmentNamesDeclared -cnotcontains $_.Key -or $_.Value -cne 'storagewebsite' }).Count -eq 0
+        Test-Rule "deployable $name environmentHosting" $validHosting 'only for a staticwebapp deployable: an object of environments of system.json to "storagewebsite"'
     }
 
     $here = $environmentNamesDeclared
@@ -345,6 +354,10 @@ if (@($system.deployables | Where-Object { -not $_.ContainsKey('hosting') -or $_
 # A static site is the dashboard of the system's apps: the first deployable is the app the checks and the operator
 # scripts ask, so it is never the static site.
 if (@($system.deployables).Count -gt 0) {
+    # A storage website (deployables[].environmentHosting) records its address like a Static Web App: the step sets the
+    # output Url before it ends, so "Record address" writes environments/<env>/addresses.json.
+    $deployScript = Get-Content -LiteralPath (Join-Path $Root 'scripts/deploy-staticwebapp.ps1') -Raw
+    Test-Rule 'storage website deployment sets the output Url' ($deployScript -cmatch '(?s)Publish-StorageWebsite -Account.*?Set-OctopusVariable -name ''Url'' -value \$url\s+exit 0') 'the storagewebsite branch of scripts/deploy-staticwebapp.ps1 must set Url before it ends'
     Test-Rule 'first deployable is an app' (@($system.deployables)[0]['hosting'] -cnotin 'staticwebapp', 'storagewebsite') 'the first deployable is the system''s first app; add a static site after it'
 }
 # The Free plan of Static Web Apps exists in these regions only (system.staticLocation; centralus when left out).
