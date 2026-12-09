@@ -208,6 +208,9 @@ $DeployableSettings = @{
         HealthRead       = 'overallStatus'
         BuildPath        = '/_build'
         SmokeStep        = ''
+        # Staging (added Dec 9 2026): held until a ui release made after staging existed is in uat (cmdemo1-system PR 7
+        # removes this). A release snapshots its variables, so an older one has no staging-scoped Azure account.
+        PausedEnvironments = @('staging')
     }
     # The health dashboard (cmdemo1-dashboard), Static Web Apps. Owner's decision 2026-11-10 (#560): same promotion
     # rules as ui. Application: the Blazor site under src/. Pipeline: the rest (.github/, scripts/, project files).
@@ -220,6 +223,8 @@ $DeployableSettings = @{
         HealthRead       = 'version'
         BuildPath        = '/build-facts.json'
         SmokeStep        = 'Smoke'
+        # Staging (added Dec 9 2026): held like ui until PR 7.
+        PausedEnvironments = @('staging')
     }
     # The system repository itself (cmdemo1-system project): environments, infra, Octopus. Owner's decision 2026-11-10
     # (#560). Application: the GitOps tree a system release applies. Pipeline: workflow and build files under .github/
@@ -246,7 +251,9 @@ $DeployableSettings = @{
         HealthRead         = 'none'
         BuildPath          = ''
         SmokeStep          = ''
-        PausedEnvironments = @()
+        # Staging (added Dec 9 2026): the twin goes tdd -> uat -> staging -> prod (owner, Dec 9 2026); held like ui until
+        # PR 7, so no twin release older than cmdemo1-digitaltwin #155 (which accepts staging) is offered there.
+        PausedEnvironments = @('staging')
         # Twin 1.0.282 (2026-12-05) failed in uat at 3:40 PM CT and was offered there twice more (4:49 and 6:36 PM CT),
         # each failed and reverted, about 4.5 hours of uat. A twin release that failed in an environment is never offered
         # there again (0 retries), and a release older than the newest one that succeeded in the previous environment
