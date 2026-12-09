@@ -2102,14 +2102,36 @@ function Get-HeldPipelinePrefer {
     }
     @($out)
 }
+function Test-PausedAt {
+    <# Whether deployable Name is paused at Environment: PausedEnvironments names it, or names an environment before it in
+       EnvironmentNames (a paused environment pauses every one after it, Get-PromotableEnvironments). #>
+    param([hashtable] $Settings, [string] $Name, [string] $Environment, [string[]] $EnvironmentNames = @())
+    if (-not $Settings -or -not $Settings.ContainsKey($Name)) { return $false }
+    $entry = $Settings[$Name]
+    $paused = @()
+    if ($entry -is [Collections.IDictionary] -and $entry.Contains('PausedEnvironments')) { $paused = @($entry['PausedEnvironments'] | Where-Object { $_ }) }
+    if ($paused.Count -eq 0) { return $false }
+    if ($paused -contains $Environment) { return $true }
+    $at = [array]::IndexOf(@($EnvironmentNames), $Environment)
+    if ($at -lt 0) { return $false }
+    foreach ($p in $paused) {
+        $pi = [array]::IndexOf(@($EnvironmentNames), [string] $p)
+        if ($pi -ge 0 -and $pi -le $at) { return $true }
+    }
+    $false
+}
 function Get-RipeHeldElsewhere {
     <# The open pipeline-only hold of another deployable that has waited longest past its hold window ($PipelineOverrideMinutes),
        or $null. Used to give that deployable the free slot before a newly queued release of this one: the order of $PromoteOrder
        made system last in every run, so ui and dashboard kept taking the single prod slot first. Only pipeline-only holds count
        (a hold that lists any other flag needs a person or a fix, so nobody waits for it), and only up to
-       $RipeHoldYieldMaxMinutes of age, so a hold that never clears cannot starve the other deployables. #>
+       $RipeHoldYieldMaxMinutes of age, so a hold that never clears cannot starve the other deployables. A hold into an
+       environment its deployable is paused at (PausedEnvironments: that environment or an earlier one of $EnvironmentNames)
+       does not count either: that deployable cannot take the slot, so yielding to it only stalls this one (staging, Dec 9
+       2026: ui yielded to the paused twin's prod hold). #>
     param([object[]] $HeldIssues, [datetime] $Now, [string] $Name = $Deployable, [string[]] $Order = $PromoteOrder,
-          [int] $WindowMinutes = $PipelineOverrideMinutes, [int] $MaxMinutes = $RipeHoldYieldMaxMinutes)
+          [int] $WindowMinutes = $PipelineOverrideMinutes, [int] $MaxMinutes = $RipeHoldYieldMaxMinutes,
+          [hashtable] $Settings = $DeployableSettings, [string[]] $EnvironmentNames = @())
     $best = $null
     foreach ($hi in @($HeldIssues)) {
         if (-not $hi -or -not $hi.createdAt) { continue }
@@ -2119,6 +2141,7 @@ function Get-RipeHeldElsewhere {
             if (-not (Test-PipelineChangeHoldBody ([string] $hi.body))) { continue }
             $age = ($Now - ([datetime] $hi.createdAt).ToUniversalTime()).TotalMinutes
             if ($age -lt $WindowMinutes -or $age -gt $MaxMinutes) { continue }
+            if (Test-PausedAt -Settings $Settings -Name $other -Environment ([string] $parts.Environment) -EnvironmentNames $EnvironmentNames) { continue }
             if (-not $best -or $age -gt $best.AgeMinutes) {
                 $best = @{ Deployable = $other; Version = [string] $parts.Version; Environment = [string] $parts.Environment; Number = $hi.number; AgeMinutes = [int] $age }
             }
@@ -3000,7 +3023,7 @@ while ($true) {
     # hold is never bypassed: only pipeline-only holds count, and that deployable's own run still decides promote or hold.
     $ownHeld = @($preferHeld | Where-Object { $_.Version -eq [string] $release.Version -and $_.Environment -eq [string] $target.Name })
     if ($ownHeld.Count -eq 0) {
-        $ripe = Get-RipeHeldElsewhere -HeldIssues $heldIssues -Now ([datetime]::UtcNow)
+        $ripe = Get-RipeHeldElsewhere -HeldIssues $heldIssues -Now ([datetime]::UtcNow) -EnvironmentNames @($envs | ForEach-Object { [string] $_.Name })
         if ($ripe) {
             Say "Yielding the slot: $($ripe.Deployable) $($ripe.Version) (hold #$($ripe.Number), $($ripe.AgeMinutes) minutes) has waited longer than the new $Deployable $($release.Version); it is promoted first."
             Complete-AutoPromoteSuccess
