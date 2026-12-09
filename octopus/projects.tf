@@ -532,7 +532,7 @@ resource "octopusdeploy_process_step" "deploy_staticwebapp" {
     "Octopus.Action.RunOnServer"         = "true"
     "Octopus.Action.Script.ScriptSource" = "Inline"
     "Octopus.Action.Script.Syntax"       = "PowerShell"
-    "Octopus.Action.Script.ScriptBody"   = join("\n", [local.github_token_functions, file("${path.module}/../scripts/deploy-staticwebapp.ps1")])
+    "Octopus.Action.Script.ScriptBody"   = join("\n", [local.github_token_functions, local.storage_website_functions, file("${path.module}/../scripts/deploy-staticwebapp.ps1")])
     "OctopusUseBundledTooling"           = "False"
   }
 }
@@ -883,7 +883,7 @@ resource "octopusdeploy_process_step" "revert_staticwebapp" {
     "Octopus.Action.RunOnServer"         = "true"
     "Octopus.Action.Script.ScriptSource" = "Inline"
     "Octopus.Action.Script.Syntax"       = "PowerShell"
-    "Octopus.Action.Script.ScriptBody"   = join("\n", [local.github_token_functions, file("${path.module}/../scripts/revert-staticwebapp.ps1"), file("${path.module}/../scripts/deploy-staticwebapp.ps1")])
+    "Octopus.Action.Script.ScriptBody"   = join("\n", [local.github_token_functions, local.storage_website_functions, file("${path.module}/../scripts/revert-staticwebapp.ps1"), file("${path.module}/../scripts/deploy-staticwebapp.ps1")])
     "OctopusUseBundledTooling"           = "False"
   }
 }
