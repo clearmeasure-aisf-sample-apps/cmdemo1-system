@@ -129,26 +129,49 @@ $script:UiFeatureToggleLegacyEnvironmentFields = @(
     'Links'
 )
 
+# The environments come from system.json (environments[], in order). A test sets $script:UiFeatureToggleSystem to a
+# fixture after dot-sourcing this file with -LoadOnly; otherwise the repository's system.json is read once.
+$script:UiFeatureToggleSystem = $null
+
+function Get-UiFeatureToggleSystem {
+    if ($null -eq $script:UiFeatureToggleSystem) {
+        $systemPath = Join-Path $script:UiFeatureToggleScriptRoot '..' 'system.json'
+        $script:UiFeatureToggleSystem = Get-Content -LiteralPath $systemPath -Raw | ConvertFrom-Json
+    }
+    $script:UiFeatureToggleSystem
+}
+
 function Get-UiFeatureToggleEnvironmentNames {
-    @('tdd', 'uat', 'prod')
+    @((Get-UiFeatureToggleSystem).environments | ForEach-Object { [string] $_.name })
+}
+
+function Get-UiFeatureToggleEnvironmentTier([string] $EnvironmentName) {
+    $entry = @((Get-UiFeatureToggleSystem).environments | Where-Object { [string] $_.name -eq $EnvironmentName })
+    if ($entry.Count -ne 1) { throw "system.json has no environment '$EnvironmentName'." }
+    [string] $entry[0].tier
 }
 
 function Get-UiFeatureToggleDefaults {
+    <# The flag's default in every environment of system.json, in its order: the environment's own entry in Defaults
+       when it has one, else the entry of its tier in TierDefaults (a new prod-tier environment, staging, gets prod's
+       value; a new nonprod one gets uat's). An environment with neither is an error. #>
     param(
         [Parameter(Mandatory)]
         $Spec
     )
-    if ($Spec -is [System.Collections.IDictionary]) {
-        if (-not $Spec.Contains('Defaults') -or $null -eq $Spec['Defaults']) {
-            throw "Toggle '$($Spec['Name'])' has no Defaults."
+    $explicit = Get-NoteProperty $Spec 'Defaults'
+    if ($null -eq $explicit) { throw "Toggle '$(Get-NoteProperty $Spec 'Name')' has no Defaults." }
+    $byTier = Get-NoteProperty $Spec 'TierDefaults'
+    $out = [ordered]@{}
+    foreach ($environmentName in (Get-UiFeatureToggleEnvironmentNames)) {
+        if ($explicit.Contains($environmentName)) { $out[$environmentName] = [bool] $explicit[$environmentName]; continue }
+        $tier = Get-UiFeatureToggleEnvironmentTier $environmentName
+        if ($null -eq $byTier -or -not $byTier.Contains($tier)) {
+            throw "Toggle '$(Get-NoteProperty $Spec 'Name')' has no default for $environmentName (no Defaults.$environmentName, no TierDefaults.$tier)."
         }
-        return $Spec['Defaults']
+        $out[$environmentName] = [bool] $byTier[$tier]
     }
-    $property = $Spec.PSObject.Properties['Defaults']
-    if ($null -eq $property -or $null -eq $property.Value) {
-        throw "Toggle '$($Spec.Name)' has no Defaults."
-    }
-    return $property.Value
+    return $out
 }
 
 function Get-UiFeatureToggleSpecs {
@@ -162,6 +185,10 @@ function Get-UiFeatureToggleSpecs {
                 uat  = $false
                 prod = $false
             }
+            TierDefaults = [ordered]@{
+                nonprod = $false
+                prod    = $false
+            }
         }
         @{
             Name        = 'VendorManagement'
@@ -172,6 +199,10 @@ function Get-UiFeatureToggleSpecs {
                 uat  = $false
                 prod = $false
             }
+            TierDefaults = [ordered]@{
+                nonprod = $false
+                prod    = $false
+            }
         }
         @{
             Name        = 'ShowPriorityBadges'
@@ -181,6 +212,10 @@ function Get-UiFeatureToggleSpecs {
                 tdd  = $true
                 uat  = $true
                 prod = $true
+            }
+            TierDefaults = [ordered]@{
+                nonprod = $true
+                prod    = $true
             }
         }
     )
@@ -446,7 +481,12 @@ function Get-UiFeatureTogglePlan {
 
     $changed = $false
     foreach ($environmentName in $names) {
-        if (-not $EnvironmentIds.Contains($environmentName)) { throw "No Octopus environment named '$environmentName'." }
+        if (-not $EnvironmentIds.Contains($environmentName)) {
+            # Ensure runs after every system build (ui-feature-toggles.yml): an environment system.json declares but
+            # Octopus does not have yet (octopus-apply failed or has not run) gets its row on a later run.
+            if ($Mode -eq 'Ensure') { Write-Warning "No Octopus environment named '$environmentName' yet: its row waits for a later run."; continue }
+            throw "No Octopus environment named '$environmentName'."
+        }
         $id = [string]$EnvironmentIds[$environmentName]
         $desired = if ($Mode -eq 'Set') { [bool]$EnvironmentEnabled } else { [bool]$defaults[$environmentName] }
         if ($byId.ContainsKey($id)) {
@@ -812,7 +852,10 @@ function Invoke-UiFeatureToggleCommand {
         }
     }
     foreach ($environmentName in $environmentNames) {
-        if (-not $environmentIds.Contains($environmentName)) { throw "Octopus space $space has no environment '$environmentName'." }
+        if (-not $environmentIds.Contains($environmentName)) {
+            if ($Action -eq 'Ensure' -and -not $ResetDefaults) { Write-Warning "Octopus space $space has no environment '$environmentName' yet."; continue }
+            throw "Octopus space $space has no environment '$environmentName'."
+        }
     }
 
     $base = "$url/api/$space/projects/$($project.Id)"

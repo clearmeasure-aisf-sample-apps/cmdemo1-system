@@ -1,11 +1,16 @@
-# Creates BuildingManagement and VendorManagement on cmdemo1-ui when someone runs this workflow.
-# It is not on push: a merge must not put a flipped uat or prod environment back to the default.
-# Ensure only adds a toggle that is missing (and an environment row that is missing). See
-# docs/ops/ui-feature-toggles.md. Credentials: GitHub OIDC only, the system's Octopus service account
-# (OctopusDeploy/login). No API key in the workflow.
+# Creates BuildingManagement, VendorManagement and ShowPriorityBadges on cmdemo1-ui, and the row of every
+# environment of system.json a toggle does not have yet (a new environment gets its tier's default: staging, prod's).
+# Runs after every run of workflow system on main (so after octopus-apply has created a new environment), and on
+# demand. Ensure only adds a toggle or an environment row that is missing and never resets one, so a merge cannot
+# put a flipped uat or prod environment back to the default. See docs/ops/ui-feature-toggles.md. Credentials: GitHub
+# OIDC only, the system's Octopus service account (OctopusDeploy/login). No API key in the workflow.
 name: ui-feature-toggles
 
 on:
+  workflow_run:
+    workflows: [system]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
