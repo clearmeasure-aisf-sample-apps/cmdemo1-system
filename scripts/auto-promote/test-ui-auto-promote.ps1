@@ -1855,6 +1855,15 @@ Test-Case 'ripe hold elsewhere: older than the cap is not (no starvation)' ($nul
 Test-Case 'ripe hold elsewhere: own deployable hold is not' ($null -eq (Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 834 'system 1.0.250 held before prod' 96)) -Now $ripeNow -Name 'system')) $true
 $r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 9 'dashboard 1.0.1 held before prod' 70), (New-RipeHold 834 'system 1.0.250 held before prod' 96)) -Now $ripeNow -Name 'ui'
 Test-Case 'ripe hold elsewhere: longest waiting wins' $r.Deployable 'system'
+# A deployable paused at the hold's environment (or before it) cannot take the slot: no yield to it (staging, Dec 9 2026).
+$pausedSettings = @{ digitaltwin = @{ PausedEnvironments = @('staging') }; system = @{} }
+$stageNames = @('tdd', 'uat', 'staging', 'prod')
+Test-Case 'ripe hold elsewhere: paused before the hold environment is not' ($null -eq (Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'digitaltwin 1.0.358 held before prod' 96)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames)) $true
+Test-Case 'ripe hold elsewhere: paused at the hold environment is not' ($null -eq (Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'digitaltwin 1.0.358 held before staging' 96)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames)) $true
+$r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'digitaltwin 1.0.358 held before uat' 96)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames
+Test-Case 'ripe hold elsewhere: paused only after the hold environment still counts' $r.Number 1537
+$r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'digitaltwin 1.0.358 held before prod' 96), (New-RipeHold 834 'system 1.0.250 held before prod' 70)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames
+Test-Case 'ripe hold elsewhere: the unpaused hold wins over an older paused one' $r.Deployable 'system'
 
 # --- Pipeline standard step 7: dashboard health from /version.json (P3) and Smoke in the previous environment (P4) ---
 Test-Case 'step 7: dashboard reads /version.json as version' @($DeployableSettings.dashboard.HealthPath, $DeployableSettings.dashboard.HealthRead, $DeployableSettings.dashboard.SmokeStep) @('/version.json', 'version', 'Smoke')
