@@ -1,6 +1,6 @@
 # The DevOps Digital Twin (clearmeasure-aisf-sample-apps/cmdemo1-digitaltwin), pipeline standard step 10: its Octopus
 # project and process belong to this module, like every other deployable's, on the system's lifecycle (tdd automatic,
-# uat and prod promoted). It is not a system.json deployable: it runs its own Container Apps and database (none of
+# uat, staging and prod promoted; the twin goes through staging like the others, owner Dec 9 2026). It is not a system.json deployable: it runs its own Container Apps and database (none of
 # infra/), so nothing else of this module or of infra/ is made for it.
 #
 # Owned elsewhere, on purpose: the project's variables (Azure.*, Twin.*; sensitive ones included) stay in the twin's
@@ -68,7 +68,7 @@ locals {
     }
     verify = {
       name      = "Verify twin"
-      notes     = "Health gate: serving the release, intake and MCP answering (capacity alarms warn only). tdd and uat also run the replay checks."
+      notes     = "Health gate: serving the release, intake and MCP answering (capacity alarms warn only). The non-prod twins (tdd, uat, staging) also run the replay checks."
       script    = "verify.sh"
       condition = "Success"
       envs      = []

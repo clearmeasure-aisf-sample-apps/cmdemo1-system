@@ -397,6 +397,15 @@
       "sharesAppEnvironmentWith": "tdd"
     },
     {
+      "name": "staging",
+      "tier": "prod",
+      "capabilities": [
+        "baseline",
+        "telemetry"
+      ],
+      "secretsFrom": "prod"
+    },
+    {
       "name": "prod",
       "tier": "prod",
       "capabilities": [

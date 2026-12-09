@@ -681,8 +681,8 @@ Test-Case 'whatif prints three creates' (
     ($whatIf.Output -match 'VendorManagement: create') -and
     ($whatIf.Output -match 'ShowPriorityBadges: create')
 ) $true
-Test-Case 'whatif priority all on' ($whatIf.Output -match 'ShowPriorityBadges: create default=off tdd=on uat=on prod=on') $true
-Test-Case 'whatif building uat off' ($whatIf.Output -match 'BuildingManagement: create default=off tdd=on uat=off prod=off') $true
+Test-Case 'whatif priority all on' ($whatIf.Output -match 'ShowPriorityBadges: create default=off tdd=on uat=on staging=on prod=on') $true
+Test-Case 'whatif building uat off' ($whatIf.Output -match 'BuildingManagement: create default=off tdd=on uat=off staging=off prod=off') $true
 
 $bashForms = @(
     @{ Label = 'colon false'; Args = @('-Action', 'Set', '-Name', 'BuildingManagement', '-Environment', 'tdd', '-Enabled:false') }
