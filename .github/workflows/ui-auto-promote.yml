@@ -73,12 +73,13 @@ name: ui-auto-promote
 
 on:
   schedule:
-    # Every 5 minutes (was every 10 until 2026-11-21, throughput review): each environment step waits for the next run
-    # after the health window closes, so the cadence is pure queue time. GitHub's shortest schedule is 5 minutes; a run
-    # that is still going holds the next one in the concurrency group below (one pending at most), and a public
-    # repository pays no Actions minutes. The health rule (two Healthy reads 5 minutes apart, the later one 10 minutes
-    # after the deployment finished) is unchanged; more frequent runs only take those reads sooner.
-    - cron: "1-59/5 * * * *"
+    # Once an hour (every 5 minutes until 2026-12-09): each run reads the health and /_build of every environment but
+    # the last, and a read every few minutes kept the ui apps from ever scaling to zero (cost decision of Jeffrey, Dec 9
+    # 2026). Minute 36 is the minute of the hourly health report runbook (octopus/runbooks.tf schedule_minute), so both
+    # wake the apps in the same window. The health rule (two Healthy reads 5 minutes apart, the later one 10 minutes
+    # after the deployment finished) is unchanged; an environment step now takes about an hour or two. Run it by hand
+    # (workflow_dispatch) to promote sooner.
+    - cron: "36 * * * *"
   workflow_dispatch:
     inputs:
       deployable:
