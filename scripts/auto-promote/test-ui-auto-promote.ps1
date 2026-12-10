@@ -1532,6 +1532,30 @@ Test-Case 'evidence path strips the outside reason' (ConvertFrom-PipelineEvidenc
 Test-Case 'evidence path strips the build-file reason' (ConvertFrom-PipelineEvidencePath "$csprojPath (build or project file)") $csprojPath
 
 Test-Case 'master: all passed is green' (Get-MasterState @(@{ Name = 'a'; State = 'success'; Url = '' }, @{ Name = 'b'; State = 'skipped'; Url = '' })).State 'green'
+
+# Master is judged by the newest commit that ran the workflow that builds the system (system.yml), not by a later bot
+# commit that ran only ci (Dec 9 2026: system 1.0.333 went to prod while its capabilities were red).
+$sysWf = '.github/workflows/system.yml'
+function New-WfCheck($name, $state, $wf) { @{ Name = $name; State = $state; Url = ''; Workflow = $wf } }
+$byCommit = @{
+    'botbot' = @((New-WfCheck 'ci / Pipeline result' 'success' '.github/workflows/ci.yml'))
+    'real02' = @((New-WfCheck 'octopus-apply' 'success' $sysWf), (New-WfCheck 'capabilities / report' 'failure' $sysWf))
+    'real03' = @((New-WfCheck 'ci / Pipeline result' 'success' '.github/workflows/ci.yml'), (New-WfCheck 'octopus-apply' 'success' $sysWf))
+    'pins04' = @()
+}
+$getChecks = { param($Sha) $byCommit[$Sha] }.GetNewClosure()
+$picked = Select-MasterChecks -Head 'botbot' -Earlier @('pins04', 'real02') -GetChecks $getChecks -WorkflowPath $sysWf
+Test-Case 'master commit: a later ci-only bot commit is skipped for the one that ran system.yml' $picked.Sha 'real02'
+Test-Case 'master commit: and its red capabilities make master red' (Get-MasterState -Checks @($picked.Checks)).State 'red'
+$picked = Select-MasterChecks -Head 'real03' -Earlier @('real02') -GetChecks $getChecks -WorkflowPath $sysWf
+Test-Case 'master commit: a head that ran system.yml is judged itself' $picked.Sha 'real03'
+$picked = Select-MasterChecks -Head 'botbot' -Earlier @('pins04') -GetChecks $getChecks -WorkflowPath $sysWf
+Test-Case 'master commit: none ran system.yml: the head with no checks (pending, never green)' @($picked.Sha, @($picked.Checks).Count, (Get-MasterState -Checks @($picked.Checks)).State) @('botbot', 0, 'pending')
+$picked = Select-MasterChecks -Head 'botbot' -Earlier @('pins04', 'real02') -GetChecks $getChecks
+Test-Case 'master commit: no workflow named (the other deployables): the head with checks, as before' $picked.Sha 'botbot'
+$picked = Select-MasterChecks -Head 'pins04' -Earlier @('real02') -GetChecks $getChecks
+Test-Case 'master commit: no workflow named, head without checks: the earlier one, as before' $picked.Sha 'real02'
+Test-Case 'master commit: statuses carry no workflow' (Test-RanWorkflow -Checks @(@{ Name = 'x'; State = 'success'; Url = '' }) -WorkflowPath $sysWf) $false
 Test-Case 'master: one pending is pending' (Get-MasterState @(@{ Name = 'a'; State = 'success'; Url = '' }, @{ Name = 'b'; State = 'pending'; Url = '' })).State 'pending'
 Test-Case 'master: one failed is red' (Get-MasterState @(@{ Name = 'a'; State = 'failure'; Url = '' }, @{ Name = 'b'; State = 'pending'; Url = '' })).State 'red'
 Test-Case 'master: no check is not green' (Get-MasterState @()).State 'pending'
@@ -1775,6 +1799,7 @@ Test-Case 'loaded for dashboard: settings' @($Settings.HealthPath, $Settings.Hea
 Test-Case 'loaded for dashboard: held title by default' (Get-HeldTitle '1.0.27' 'uat') 'dashboard 1.0.27 held before uat'
 . (Join-Path $PSScriptRoot 'ui-auto-promote.ps1') -LoadOnly -Deployable system
 Test-Case 'loaded for system: settings' @($Settings.HealthRead, $Settings.BuildPath) @('none', '')
+Test-Case 'loaded for system: master is judged by the commit that ran system.yml' $Settings.MasterWorkflowPath '.github/workflows/system.yml'
 Test-Case 'loaded for system: held title by default' (Get-HeldTitle '1.0.1' 'uat') 'system 1.0.1 held before uat'
 Test-Case 'loaded for system: pipeline by default' @(Get-PipelineEvidence -Paths @('infra/main.bicep', '.github/workflows/x.yml')).Count 1
 Test-Case 'system: no HTTP health required: promote' (Get-PromotionDecision -Facts (New-Facts @{ HealthRequired = $false; HealthAddressKnown = $false; HealthReads = @(); Paths = @('infra/main.bicep') })).Decision 'promote'
