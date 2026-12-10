@@ -17,6 +17,8 @@
 #>
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandArgumentPassing = 'Standard'
+$PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = 'SilentlyContinue'
 
 $scriptPath = Join-Path $PSScriptRoot 'deploy-storagewebsite.ps1'
