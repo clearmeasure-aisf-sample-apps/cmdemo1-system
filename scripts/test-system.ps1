@@ -616,6 +616,10 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $PSScriptRoot 'test-capability-unbuilt-environment.ps1')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# The restore point of a first deployment (staging, Dec 9 2026): no backup yet is no failure when nothing runs there yet.
+& (Join-Path $PSScriptRoot 'test-record-restore-point.ps1')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 # Every Octopus read of the status workflows has a timeout and bounded retries (#1282): same reason as above.
 & (Join-Path $PSScriptRoot 'test-octopus-reads.ps1')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
