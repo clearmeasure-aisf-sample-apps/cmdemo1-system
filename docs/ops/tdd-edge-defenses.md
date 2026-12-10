@@ -1,4 +1,6 @@
-# TDD edge defenses (FCOS-21)
+# TDD edge defenses (FCOS-21) — removed Dec 9, 2026
+
+> **Removed for cost (Jeffrey, Dec 9 2026, 8:35 PM CT).** `infra/own/edge.bicep` and its call in `infra/main.bicep` are gone; the tdd stack deletes `afd-cmdemo1-tdd` and `wafcmdemo1tdd` on its next apply (deleteResources). tdd is reached at the ui Container App's own address, with no edge rate limit. The rest of this page is the history of what was there.
 
 Approved by Jeffrey on Dec 3 2026 ("I approve all your recommendations"), from the TDD DoS review (cmdemo1-system #1030).
 

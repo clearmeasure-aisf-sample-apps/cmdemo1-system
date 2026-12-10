@@ -349,21 +349,8 @@ module apps 'modules/containerapps.bicep' = if (!empty(containerDeployables)) {
   }
 }
 
-// Edge defenses (own/edge.bicep, the system's file): Front Door Standard with a WAF rate limit in front of the public
-// app of the deployable below, in the environments listed. Decision of Jeffrey, Dec 3 2026 (FCOS-21). tdd only: it is
-// the environment that is public to the internet and the one the DoS review (cmdemo1-system #1030) measured.
-var edgeEnvironments = ['tdd']
-var edgeDeployable = 'ui'
-module edge 'own/edge.bicep' = if (contains(edgeEnvironments, environmentName) && !empty(containerDeployables)) {
-  name: 'edge-${environmentName}'
-  params: {
-    slug: slug
-    environmentName: environmentName
-    tags: tags
-    deployable: edgeDeployable
-    originHostName: replace(replace(first(filter(apps!.outputs.deployables, d => d.name == edgeDeployable))!.url, 'https://', ''), '/', '')
-  }
-}
+// Edge defenses (own/edge.bicep, FCOS-21) were removed for cost (Jeffrey, Dec 9 2026): no Front Door or WAF in front
+// of any environment. The stack deletes afd-<slug>-tdd and its WAF policy on the next tdd apply (deleteResources).
 
 output keyVaultName string = vaultName
 // Without a database (hasDatabase false) the SQL outputs are empty: apply-environment.ps1 and the runbooks then skip
@@ -379,4 +366,3 @@ output deployables array = concat(
   empty(storageDeployables) ? [] : storageSites!.outputs.deployables
 )
 output capabilities array = capabilities
-output edge array = contains(edgeEnvironments, environmentName) && !empty(containerDeployables) ? [edge!.outputs.endpoint] : []

@@ -80,8 +80,9 @@ var telemetryEnv = empty(applicationInsightsConnectionString)
 
 // cmdemo1's own copy of this module (fleet.ownedTemplates; owner's decision of 2026-10-15 on kit #92): in the
 // environments below, the Container Apps environment sends console and system logs to the environment's Log Analytics
-// workspace (capability "telemetry", modules/telemetry.bicep) and has a dedicated D4 workload profile, zero to two
-// nodes, for the factory worker's runner jobs (infra/own/main.bicep). uat's apps and jobs run in tdd's environment, so
+// workspace (capability "telemetry", modules/telemetry.bicep). The dedicated D4 workload profile (zero to two nodes, for
+// the factory worker's runner jobs, gone since #542) was removed for cost (Jeffrey, Dec 9 2026): every app and job runs
+// on Consumption. uat's apps and jobs run in tdd's environment, so
 // their logs land in tdd's workspace too. Only with the telemetry capability, which creates the workspace.
 var ownSettingsEnvironments = ['tdd', 'prod']
 var hasOwnSettings = ownsManagedEnvironment && contains(ownSettingsEnvironments, environmentName) && !empty(applicationInsightsConnectionString)
@@ -106,24 +107,12 @@ resource managedEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = if 
           }
         }
       : {})
-    workloadProfiles: concat(
-      [
-        {
-          name: 'Consumption'
-          workloadProfileType: 'Consumption'
-        }
-      ],
-      hasOwnSettings
-        ? [
-            {
-              name: 'D4'
-              workloadProfileType: 'D4'
-              minimumCount: 0
-              maximumCount: 2
-            }
-          ]
-        : []
-    )
+    workloadProfiles: [
+      {
+        name: 'Consumption'
+        workloadProfileType: 'Consumption'
+      }
+    ]
   }
 }
 
