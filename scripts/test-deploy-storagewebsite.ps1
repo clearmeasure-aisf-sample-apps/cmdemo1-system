@@ -45,7 +45,7 @@ function Test-Case([string] $Name, $Actual, $Expected) {
 $script:azCalls = [Collections.Generic.List[object]]::new()
 function az {
     $script:azCalls.Add([string[]] $args)
-    $global:LASTEXITCODE = 0
+    Set-Variable -Name LASTEXITCODE -Value 0 -Scope Global
     if ($args -contains 'list') { '[', '  { "name": "index.html" },', '  { "name": "_framework/dotnet.wasm" }', ']' }
 }
 
