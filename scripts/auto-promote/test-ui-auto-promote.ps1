@@ -1864,6 +1864,17 @@ $r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'digitaltwin 1.0.358
 Test-Case 'ripe hold elsewhere: paused only after the hold environment still counts' $r.Number 1537
 $r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'digitaltwin 1.0.358 held before prod' 96), (New-RipeHold 834 'system 1.0.250 held before prod' 70)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames
 Test-Case 'ripe hold elsewhere: the unpaused hold wins over an older paused one' $r.Deployable 'system'
+# A ripe hold blocked only by a red master of its repository cannot take the slot: no yield to it (staging, Dec 9 2026).
+$redMasterBody = $pipeHoldBody + "`n`nPipeline change is the only flag: promoted automatically after 2026-12-10 00:25 UTC if master of the application repository is green (owner rule 2026-10-14). Not now: master is red: capabilities / report https://example.invalid/job/1.`n"
+$pendingMasterBody = $pipeHoldBody + "`n`nPipeline change is the only flag: promoted automatically after 2026-12-10 00:25 UTC if master of the application repository is green (owner rule 2026-10-14). Not yet: master is not green yet (pending).`n"
+Test-Case 'red master hold: detected' (Test-HoldBlockedByRedMaster $redMasterBody) $true
+Test-Case 'red master hold: plain pipeline hold is not' (Test-HoldBlockedByRedMaster $pipeHoldBody) $false
+Test-Case 'red master hold: pending master is not' (Test-HoldBlockedByRedMaster $pendingMasterBody) $false
+Test-Case 'ripe hold elsewhere: blocked only by a red master is not yielded to' ($null -eq (Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1551 'system 1.0.333 held before prod' 96 $redMasterBody)) -Now $ripeNow -Name 'dashboard')) $true
+$r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1551 'system 1.0.333 held before prod' 96 $pendingMasterBody)) -Now $ripeNow -Name 'dashboard'
+Test-Case 'ripe hold elsewhere: pending master still counts' $r.Number 1551
+$r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1551 'system 1.0.333 held before prod' 120 $redMasterBody), (New-RipeHold 9 'ui 2.4.1 held before prod' 70)) -Now $ripeNow -Name 'dashboard'
+Test-Case 'ripe hold elsewhere: a green-master hold wins over an older red-master one' @($r.Deployable, $r.Number) @('ui', 9)
 
 # --- Pipeline standard step 7: dashboard health from /version.json (P3) and Smoke in the previous environment (P4) ---
 Test-Case 'step 7: dashboard reads /version.json as version' @($DeployableSettings.dashboard.HealthPath, $DeployableSettings.dashboard.HealthRead, $DeployableSettings.dashboard.SmokeStep) @('/version.json', 'version', 'Smoke')
