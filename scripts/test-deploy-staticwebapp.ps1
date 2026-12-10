@@ -313,5 +313,21 @@ Test-Case 'SWA CLI runs verbose' ($source -match 'deploy \./site --env productio
 Test-Case 'SWA CLI deployment is retried' (($source -match '\$swaAttempts = 3') -and ($source -match 'Get-RetryDelay -Try \$try -DelaySeconds \$swaDelaySeconds')) $true
 Test-Case 'SWA CLI output keeps the token redacted' ($source -match "\.Replace\(\`$token, '\*\*\*'\)") $true
 
+# Get-StaticSiteTarget: staging's storage-account website has no staticSite (the strict-mode failure of Deployments-61441).
+$storageEntry = @{ name = 'dashboard'; hosting = 'storagewebsite'; storageAccount = 'stcmdemo1stagingjavo7shd'; url = 'https://stcmdemo1stagingjavo7shd.z21.web.core.windows.net/'; healthPath = '/'; version = '' }
+$target = Get-StaticSiteTarget -Entry $storageEntry
+Test-Case -Name 'storage website entry without staticSite: no throw, account and url' -Actual @($target.Hosting, $target.StorageAccount, $target.StaticSite, $target.Url, $target.Problem) -Expected @('storagewebsite', 'stcmdemo1stagingjavo7shd', '', 'https://stcmdemo1stagingjavo7shd.z21.web.core.windows.net', '')
+$swaEntry = @{ name = 'dashboard'; hosting = 'staticwebapp'; staticSite = 'swa-cmdemo1-tdd-dashboard'; url = 'https://jolly-island-04887c610.5.azurestaticapps.net' }
+$target = Get-StaticSiteTarget -Entry $swaEntry
+Test-Case -Name 'static web app entry: staticSite, no storage account' -Actual @($target.Hosting, $target.StaticSite, $target.StorageAccount, $target.Problem) -Expected @('staticwebapp', 'swa-cmdemo1-tdd-dashboard', '', '')
+$target = Get-StaticSiteTarget -Entry @{ name = 'dashboard'; hosting = 'staticwebapp'; url = 'https://x' }
+Test-Case -Name 'static web app entry without staticSite: a problem, not a throw' -Actual $target.Problem -Expected 'its entry has no staticSite'
+$target = Get-StaticSiteTarget -Entry @{ name = 'dashboard'; hosting = 'storagewebsite'; url = 'https://x' }
+Test-Case -Name 'storage website entry without storageAccount: a problem' -Actual $target.Problem -Expected 'its entry has no storageAccount'
+$target = Get-StaticSiteTarget -Entry @{ name = 'dashboard'; hosting = 'storagewebsite'; storageAccount = 'st' }
+Test-Case -Name 'entry without url: a problem' -Actual $target.Problem -Expected 'its entry has no url'
+$deploySource = Get-Content -Raw -LiteralPath $scriptPath
+Test-Case -Name 'the step reads the entry through Get-StaticSiteTarget, not $entry.staticSite' -Actual (($deploySource -notmatch '\$entry\.staticSite') -and ($deploySource -match '\$site = Get-StaticSiteTarget -Entry \$entry')) -Expected $true
+
 if ($failures -gt 0) { Write-Host "$failures FAILED"; exit 1 }
 Write-Host 'OK'
