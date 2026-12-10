@@ -520,7 +520,7 @@ function Test-RanWorkflow {
     @(@($Checks) | Where-Object { $_ -and $_.ContainsKey('Workflow') -and $_.Workflow -eq $WorkflowPath }).Count -gt 0
 }
 
-function Select-MasterChecks {
+function Select-MasterCheck {
     <# The commit master's state is judged by, and its checks: the head commit when it has checks (and, when
        $WorkflowPath is set, ran that workflow), else the nearest earlier commit of $Earlier (newest first, the caller
        passes at most 30) that does. A head commit that only monitor workflows ran for (the Pin commits of the Octopus
@@ -2304,7 +2304,7 @@ function Read-MasterStateOnce {
         if (-not (Test-RanWorkflow -Checks $headChecks -WorkflowPath $workflowPath)) {
             $earlier = @((Invoke-Gh @("repos/$appRepo/commits?sha=$head&per_page=30")) | Select-Object -Skip 1 | ForEach-Object { [string] $_.sha })
         }
-        $picked = Select-MasterChecks -Head $head -Earlier $earlier -WorkflowPath $workflowPath -GetChecks { param($Sha) if ($Sha -eq $head) { $headChecks } else { Get-CommitChecks $Sha } }.GetNewClosure()
+        $picked = Select-MasterCheck -Head $head -Earlier $earlier -WorkflowPath $workflowPath -GetChecks { param($Sha) if ($Sha -eq $head) { $headChecks } else { Get-CommitChecks $Sha } }.GetNewClosure()
         $sha = $picked.Sha
         $checks = @($picked.Checks)
         $m = Get-MasterState -Checks $checks

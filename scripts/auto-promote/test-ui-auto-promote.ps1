@@ -1536,24 +1536,24 @@ Test-Case 'master: all passed is green' (Get-MasterState @(@{ Name = 'a'; State 
 # Master is judged by the newest commit that ran the workflow that builds the system (system.yml), not by a later bot
 # commit that ran only ci (Dec 9 2026: system 1.0.333 went to prod while its capabilities were red).
 $sysWf = '.github/workflows/system.yml'
-function New-WfCheck($name, $state, $wf) { @{ Name = $name; State = $state; Url = ''; Workflow = $wf } }
+function Get-WfCheck($name, $state, $wf) { @{ Name = $name; State = $state; Url = ''; Workflow = $wf } }
 $byCommit = @{
-    'botbot' = @((New-WfCheck 'ci / Pipeline result' 'success' '.github/workflows/ci.yml'))
-    'real02' = @((New-WfCheck 'octopus-apply' 'success' $sysWf), (New-WfCheck 'capabilities / report' 'failure' $sysWf))
-    'real03' = @((New-WfCheck 'ci / Pipeline result' 'success' '.github/workflows/ci.yml'), (New-WfCheck 'octopus-apply' 'success' $sysWf))
+    'botbot' = @((Get-WfCheck 'ci / Pipeline result' 'success' '.github/workflows/ci.yml'))
+    'real02' = @((Get-WfCheck 'octopus-apply' 'success' $sysWf), (Get-WfCheck 'capabilities / report' 'failure' $sysWf))
+    'real03' = @((Get-WfCheck 'ci / Pipeline result' 'success' '.github/workflows/ci.yml'), (Get-WfCheck 'octopus-apply' 'success' $sysWf))
     'pins04' = @()
 }
 $getChecks = { param($Sha) $byCommit[$Sha] }.GetNewClosure()
-$picked = Select-MasterChecks -Head 'botbot' -Earlier @('pins04', 'real02') -GetChecks $getChecks -WorkflowPath $sysWf
+$picked = Select-MasterCheck -Head 'botbot' -Earlier @('pins04', 'real02') -GetChecks $getChecks -WorkflowPath $sysWf
 Test-Case 'master commit: a later ci-only bot commit is skipped for the one that ran system.yml' $picked.Sha 'real02'
 Test-Case 'master commit: and its red capabilities make master red' (Get-MasterState -Checks @($picked.Checks)).State 'red'
-$picked = Select-MasterChecks -Head 'real03' -Earlier @('real02') -GetChecks $getChecks -WorkflowPath $sysWf
+$picked = Select-MasterCheck -Head 'real03' -Earlier @('real02') -GetChecks $getChecks -WorkflowPath $sysWf
 Test-Case 'master commit: a head that ran system.yml is judged itself' $picked.Sha 'real03'
-$picked = Select-MasterChecks -Head 'botbot' -Earlier @('pins04') -GetChecks $getChecks -WorkflowPath $sysWf
+$picked = Select-MasterCheck -Head 'botbot' -Earlier @('pins04') -GetChecks $getChecks -WorkflowPath $sysWf
 Test-Case 'master commit: none ran system.yml: the head with no checks (pending, never green)' @($picked.Sha, @($picked.Checks).Count, (Get-MasterState -Checks @($picked.Checks)).State) @('botbot', 0, 'pending')
-$picked = Select-MasterChecks -Head 'botbot' -Earlier @('pins04', 'real02') -GetChecks $getChecks
+$picked = Select-MasterCheck -Head 'botbot' -Earlier @('pins04', 'real02') -GetChecks $getChecks
 Test-Case 'master commit: no workflow named (the other deployables): the head with checks, as before' $picked.Sha 'botbot'
-$picked = Select-MasterChecks -Head 'pins04' -Earlier @('real02') -GetChecks $getChecks
+$picked = Select-MasterCheck -Head 'pins04' -Earlier @('real02') -GetChecks $getChecks
 Test-Case 'master commit: no workflow named, head without checks: the earlier one, as before' $picked.Sha 'real02'
 Test-Case 'master commit: statuses carry no workflow' (Test-RanWorkflow -Checks @(@{ Name = 'x'; State = 'success'; Url = '' }) -WorkflowPath $sysWf) $false
 Test-Case 'master: one pending is pending' (Get-MasterState @(@{ Name = 'a'; State = 'success'; Url = '' }, @{ Name = 'b'; State = 'pending'; Url = '' })).State 'pending'
