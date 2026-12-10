@@ -11,6 +11,12 @@
     step fails when the database has no backup to restore from yet, and otherwise records this moment as the restore
     point: in the task log, with the command that restores to it, and as output variable RestorePoint. It creates no
     copy, so it adds no cost; restoring creates a new database next to the current one.
+
+    First deployment (owner, Dec 9 2026, staging): when no release of the project has succeeded in the environment yet
+    (Octopus.Release.CurrentForEnvironment.Number is empty) the database was created with this release, holds nothing
+    to restore, and Azure SQL cannot have taken a backup of it yet. The step then records "no restore point: first
+    deployment" and succeeds, with no RestorePoint. In an environment that already runs a release a missing backup
+    still fails the step, as before.
 #>
 [CmdletBinding()]
 param()
@@ -45,6 +51,11 @@ $server = [string] $outputs.sqlServerName.value
 $database = [string] $outputs.databaseName.value
 $db = az sql db show --resource-group $resourceGroup --server $server --name $database --output json | ConvertFrom-Json -AsHashtable
 if (-not $db.earliestRestoreDate) {
+    # Nothing has ever run here: the database is new and empty, so there is no data to put back.
+    if (-not [string] $OctopusParameters['Octopus.Release.CurrentForEnvironment.Number']) {
+        Write-Highlight "No restore point: first deployment of $release to ${environmentName}; $database is new and has no backup yet."
+        exit 0
+    }
     Fail-Step "$database has no automatic backup to restore from yet; deploy again once Azure SQL has taken its first backup."
 }
 $point = [datetimeoffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
