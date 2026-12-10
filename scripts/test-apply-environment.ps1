@@ -42,6 +42,8 @@ $needed = @(
     'Get-SecretSourceEnvironment'
     'Get-MissingSecretVaultName'
     'Copy-SourceSecret'
+    'New-StackParametersFile'
+    'Test-SecondApplyNeeded'
 )
 foreach ($fn in $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $fn.Name) {
@@ -368,6 +370,26 @@ Test-Case 'copy: the value goes by file' $script:azCalls[0].value 'sk-test-value
 Test-Bool 'copy: the value is not on the command line' (@($script:azCalls[0].args) -notcontains 'sk-test-value') $true
 Test-Bool 'copy: the private file is removed' (Test-Path -LiteralPath $script:azCalls[0].file) $false
 Test-Case 'copy: says what it copied' $script:highlights @('Copied secret ui-ai-openai-apikey from kv-source to kv-target (secretsFrom).')
+
+# The second apply after a first apply seeded the secrets: only when the vault is new and something was copied.
+Test-Bool 'second apply: new vault, secret copied' (Test-SecondApplyNeeded -VaultExistedBefore $false -VaultInApply $true -CopiedCount 1) $true
+Test-Bool 'second apply: nothing copied' (Test-SecondApplyNeeded -VaultExistedBefore $false -VaultInApply $true -CopiedCount 0) $false
+Test-Bool 'second apply: the vault existed (the copy ran before the apply)' (Test-SecondApplyNeeded -VaultExistedBefore $true -VaultInApply $true -CopiedCount 1) $false
+Test-Bool 'second apply: the apply reports no vault' (Test-SecondApplyNeeded -VaultExistedBefore $false -VaultInApply $false -CopiedCount 1) $false
+$environmentName = 'staging'; $versions = @{}; $password = 'pw'; $deployPrincipalId = 'principal'
+$none = @{ Generated = @{}; Present = [Collections.Generic.List[string]]::new(); Missing = [ordered] @{} }
+$withSecret = @{ Generated = @{}; Present = [Collections.Generic.List[string]]::new(); Missing = [ordered] @{} }
+$withSecret.Present.Add('ui-ai-openai-apikey')
+$file1 = New-StackParametersFile -Secrets $none
+$file2 = New-StackParametersFile -Secrets $withSecret
+try {
+    $p1 = (Get-Content -LiteralPath $file1 -Raw | ConvertFrom-Json -AsHashtable).parameters
+    $p2 = (Get-Content -LiteralPath $file2 -Raw | ConvertFrom-Json -AsHashtable).parameters
+    Test-Case 'parameters file: no present secret before the copy' @($p1.presentSecrets.value) @()
+    Test-Case 'parameters file: the seeded secret is present after it' @($p2.presentSecrets.value) @('ui-ai-openai-apikey')
+    Test-Case 'parameters file: the environment' $p2.environmentName.value 'staging'
+}
+finally { Remove-Item -LiteralPath $file1, $file2 -Force -ErrorAction SilentlyContinue }
 
 if ($failures -gt 0) {
     Write-Host "$failures apply-environment check(s) failed."

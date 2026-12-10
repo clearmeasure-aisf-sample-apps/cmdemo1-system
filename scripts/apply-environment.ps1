@@ -366,24 +366,39 @@ foreach ($name in $secrets.Missing.Keys) {
 Write-Host "Environment $environmentName, resource group $resourceGroup, stack $stackName"
 Write-Host "Versions on main: $(if ($versions.Count) { ($versions.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ' } else { 'none (placeholders)' })"
 
-$parameters = @{
-    '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
-    contentVersion = '1.0.0.0'
-    parameters     = @{
-        environmentName   = @{ value = $environmentName }
-        versions          = @{ value = $versions }
-        sqlAdminPassword  = @{ value = $password }
-        deployPrincipalId = @{ value = $deployPrincipalId }
-        presentSecrets    = @{ value = @($secrets.Present) }
-        generatedSecrets  = @{ value = $secrets.Generated }
+function New-StackParametersFile {
+    # The parameters file of the environment's stack (mode 0600, the caller removes it). Secrets is Get-DeployableSecret's
+    # result: the apply after the operator secrets were seeded passes a new one, so the apps reference them.
+    param([Parameter(Mandatory)] [hashtable] $Secrets)
+    $parameters = @{
+        '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
+        contentVersion = '1.0.0.0'
+        parameters     = @{
+            environmentName   = @{ value = $environmentName }
+            versions          = @{ value = $versions }
+            sqlAdminPassword  = @{ value = $password }
+            deployPrincipalId = @{ value = $deployPrincipalId }
+            presentSecrets    = @{ value = @($Secrets.Present) }
+            generatedSecrets  = @{ value = $Secrets.Generated }
+        }
     }
+    $file = Join-Path ([IO.Path]::GetTempPath()) "stack-$([Guid]::NewGuid().ToString('N')).json"
+    New-Item -ItemType File -Path $file | Out-Null
+    if (-not $IsWindows) {
+        [IO.File]::SetUnixFileMode($file, [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite)
+    }
+    $parameters | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $file -Encoding utf8NoBOM
+    return $file
 }
-$parametersFile = Join-Path ([IO.Path]::GetTempPath()) "stack-$([Guid]::NewGuid().ToString('N')).json"
-New-Item -ItemType File -Path $parametersFile | Out-Null
-if (-not $IsWindows) {
-    [IO.File]::SetUnixFileMode($parametersFile, [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite)
+function Test-SecondApplyNeeded {
+    # A first apply creates the vault, so the operator secrets can only be copied into it afterwards, and the apps
+    # reference a secret only when the stack is applied again with it present. Without that second apply the app
+    # waited for the next system release to the environment (staging, Dec 9 2026: ui 2.4.3326 stopped at "does not
+    # reference the secret ai-openai-apikey" and no system release could reach staging to fix it).
+    param([bool] $VaultExistedBefore, [bool] $VaultInApply, [int] $CopiedCount)
+    return (-not $VaultExistedBefore) -and $VaultInApply -and $CopiedCount -gt 0
 }
-$parameters | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $parametersFile -Encoding utf8NoBOM
+$parametersFile = New-StackParametersFile -Secrets $secrets
 
 # Zero downtime, measured: while this step changes the environment, a background probe asks every app's health
 # endpoint every few seconds. It follows the apps as they are, not as they were: every 15 seconds it lists the
@@ -827,9 +842,22 @@ finally {
     Remove-Item -LiteralPath $parametersFile -Force -ErrorAction SilentlyContinue
 }
 $applied = ($result | ConvertFrom-Json -AsHashtable).outputs
-# A first apply has just created the vault: seed the missing operator secrets now; the next apply references them.
+# A first apply has just created the vault: seed the missing operator secrets now, then apply the stack once more so
+# the apps reference them (they are not referenced until they are in the vault).
 if ($secretSourceVault -and -not ($outputs -and $outputs.ContainsKey('keyVaultName')) -and $applied -and $applied.ContainsKey('keyVaultName')) {
-    $null = Copy-SourceSecret -SourceVault $secretSourceVault -TargetVault ([string] $applied.keyVaultName.value) -Name @(Get-MissingSecretVaultName -Missing $secrets.Missing)
+    $seeded = @(Copy-SourceSecret -SourceVault $secretSourceVault -TargetVault ([string] $applied.keyVaultName.value) -Name @(Get-MissingSecretVaultName -Missing $secrets.Missing))
+    if (Test-SecondApplyNeeded -VaultExistedBefore $false -VaultInApply $true -CopiedCount $seeded.Count) {
+        Write-Highlight "Seeded $($seeded.Count) operator secret(s) from ${secretSource}: applying stack ${stackName} again so the apps reference them."
+        $secrets = Get-DeployableSecret -Outputs $applied -Deployables $deployablesHere
+        $parametersFile = New-StackParametersFile -Secrets $secrets
+        try {
+            $result = Invoke-StackApply -Name $stackName -Group $resourceGroup -TemplateFile $template -ParametersFile $parametersFile
+        }
+        finally {
+            Remove-Item -LiteralPath $parametersFile -Force -ErrorAction SilentlyContinue
+        }
+        $applied = ($result | ConvertFrom-Json -AsHashtable).outputs
+    }
 }
 # Capability "frontdoor": the environment's public address, one Front Door endpoint per deployable in the system's
 # profile (system.json azure.frontDoor; the seed creates it in a resource group of its own, shared by both tiers). It is
