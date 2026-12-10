@@ -236,6 +236,10 @@ $DeployableSettings = @{
         HealthRead       = 'none'
         BuildPath        = ''
         SmokeStep        = ''
+        # Master's state is read from the newest commit that ran this workflow (system.yml: the build and, in it, the
+        # capabilities), not from a later bot commit (a Record or Pin commit) that only ran ci: that one is green
+        # whatever the capabilities say (Dec 9 2026: system 1.0.333 went to prod while capabilities were red).
+        MasterWorkflowPath = '.github/workflows/system.yml'
     }
     # The DevOps Digital Twin (cmdemo1-digitaltwin), pipeline standard step 10 (owner's approval 2026-11-29): its Octopus
     # project is octopus/twin.tf of this repository, not a system.json deployable, so Repository names its repository.
@@ -506,6 +510,31 @@ function Get-MasterState {
     if (@($Checks).Count -eq 0) { return @{ State = 'pending'; Evidence = @('no check has reported yet') } }
     if ($c.Pending.Count -gt 0) { return @{ State = 'pending'; Evidence = @($c.Pending | ForEach-Object Name) } }
     @{ State = 'green'; Evidence = @() }
+}
+
+function Test-RanWorkflow {
+    # Whether any of a commit's checks (Get-CommitChecks, Workflow = the workflow file of its Actions run) is a job of
+    # the workflow. An empty path asks for nothing: every commit with a check qualifies, as before.
+    param([object[]] $Checks, [string] $WorkflowPath = '')
+    if (-not $WorkflowPath) { return @($Checks).Count -gt 0 }
+    @(@($Checks) | Where-Object { $_ -and $_.ContainsKey('Workflow') -and $_.Workflow -eq $WorkflowPath }).Count -gt 0
+}
+
+function Select-MasterCheck {
+    <# The commit master's state is judged by, and its checks: the head commit when it has checks (and, when
+       $WorkflowPath is set, ran that workflow), else the nearest earlier commit of $Earlier (newest first, the caller
+       passes at most 30) that does. A head commit that only monitor workflows ran for (the Pin commits of the Octopus
+       deployments) has no build result of its own, and neither has one that ran only ci when the workflow of
+       $WorkflowPath is the one that builds and proves the system. GetChecks: { param($Sha) } -> the commit's checks.
+       None qualifies: the head's sha with no checks (pending, "no check has reported yet"), never green by default. #>
+    param([string] $Head, [string[]] $Earlier, [scriptblock] $GetChecks, [string] $WorkflowPath = '')
+    $checks = @(& $GetChecks $Head)
+    if (Test-RanWorkflow -Checks $checks -WorkflowPath $WorkflowPath) { return @{ Sha = $Head; Checks = $checks } }
+    foreach ($sha in @($Earlier)) {
+        $c = @(& $GetChecks $sha)
+        if (Test-RanWorkflow -Checks $c -WorkflowPath $WorkflowPath) { return @{ Sha = $sha; Checks = $c } }
+    }
+    @{ Sha = $Head; Checks = @() }
 }
 
 function Get-MasterPendingDeadline {
@@ -2267,15 +2296,17 @@ function Read-MasterStateOnce {
         $head = [string] (Invoke-Gh @("repos/$appRepo/branches/$branch")).commit.sha
         if ($head -notmatch '^[0-9a-f]{40}$') { throw "no head commit of $branch" }
         # A head commit that only monitor workflows ran for (the Pin commits of the Octopus deployments) has no build
-        # result of its own: it is judged by the nearest earlier commit that has one (at most 30 back), never by the empty list.
-        $sha = $head
-        $checks = @(Get-CommitChecks $sha)
-        if ($checks.Count -eq 0) {
-            foreach ($c in @((Invoke-Gh @("repos/$appRepo/commits?sha=$head&per_page=30")) | Select-Object -Skip 1)) {
-                $checks = @(Get-CommitChecks ([string] $c.sha))
-                if ($checks.Count -gt 0) { $sha = [string] $c.sha; break }
-            }
+        # result of its own, and neither has one that did not run the workflow that builds the system (Settings
+        # MasterWorkflowPath): it is judged by the nearest earlier commit that has one (at most 30 back).
+        $workflowPath = if ($Settings.ContainsKey('MasterWorkflowPath')) { [string] $Settings.MasterWorkflowPath } else { '' }
+        $earlier = @()
+        $headChecks = @(Get-CommitChecks $head)
+        if (-not (Test-RanWorkflow -Checks $headChecks -WorkflowPath $workflowPath)) {
+            $earlier = @((Invoke-Gh @("repos/$appRepo/commits?sha=$head&per_page=30")) | Select-Object -Skip 1 | ForEach-Object { [string] $_.sha })
         }
+        $picked = Select-MasterCheck -Head $head -Earlier $earlier -WorkflowPath $workflowPath -GetChecks { param($Sha) if ($Sha -eq $head) { $headChecks } else { Get-CommitChecks $Sha } }.GetNewClosure()
+        $sha = $picked.Sha
+        $checks = @($picked.Checks)
         $m = Get-MasterState -Checks $checks
         @{ State = $m.State; Evidence = @($m.Evidence); Sha = $sha; Branch = $branch }
     } catch { @{ State = 'unknown'; Evidence = @("read failed: $($_.Exception.Message)"); Sha = $null; Branch = $null } }
@@ -2503,7 +2534,7 @@ function Get-CommitChecks([string] $Sha) {
                 try { $defaultBranch = [string] (Invoke-Gh @("repos/$appRepo")).default_branch } catch { $defaultBranch = '' }
             }
             if ($runId -and (Test-NotABuildOfTheReleaseRun -Conclusion ([string] $c.conclusion) -RunBranch $runBranch -DefaultBranch $defaultBranch)) { $ignored++; continue }
-            $checks.Add(@{ Name = $c.name; State = ConvertTo-CheckState $c.status $c.conclusion; Url = $c.html_url })
+            $checks.Add(@{ Name = $c.name; State = ConvertTo-CheckState $c.status $c.conclusion; Url = $c.html_url; Workflow = $workflowPath })
         }
         $page++
     } while (@($r.check_runs).Count -eq 100 -and $page -le 10)
