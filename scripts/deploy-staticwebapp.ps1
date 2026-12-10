@@ -150,6 +150,26 @@ $PSNativeCommandArgumentPassing = 'Standard'
 $PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = 'SilentlyContinue'
 
+function Get-StaticSiteTarget {
+    # The stack's entry of the static site (outputs.deployables[], a hashtable from ConvertFrom-Json -AsHashtable) as the
+    # step needs it. A Static Web App entry has staticSite; a storage-account website (decision 0035, #1548) has
+    # storageAccount and no staticSite. Read by key, never by property: under Set-StrictMode a key the entry does not
+    # have would throw ("The property 'staticSite' cannot be found", staging's first dashboard deployments).
+    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Entry)
+    $read = @{}
+    foreach ($key in 'hosting', 'staticSite', 'storageAccount', 'url') {
+        $read[$key] = if ($Entry.Contains($key) -and $null -ne $Entry[$key]) { [string] $Entry[$key] } else { '' }
+    }
+    $hosting = $read['hosting']
+    $target = @{ Hosting = $hosting; StaticSite = $read['staticSite']; StorageAccount = $read['storageAccount']; Url = $read['url'].TrimEnd('/'); Problem = '' }
+    $missing = @()
+    if (-not $target.Url) { $missing += 'url' }
+    if ($hosting -eq 'storagewebsite' -and -not $target.StorageAccount) { $missing += 'storageAccount' }
+    elseif ($hosting -ne 'storagewebsite' -and -not $target.StaticSite) { $missing += 'staticSite' }
+    if ($missing.Count -gt 0) { $target.Problem = "its entry has no $($missing -join ' and ')" }
+    $target
+}
+
 # An Azure step can drop the result message of Fail-Step (exit code 255, no reason): the reason is a plain line too.
 $octopusFailStep = if (Test-Path -LiteralPath function:Fail-Step) { ${function:Fail-Step} } else { $null }
 function Fail-Step {
@@ -2171,8 +2191,10 @@ $entry = @($outputs.deployables.value | Where-Object { $_.name -eq $name -and $_
 if (-not $entry) {
     Fail-Step "Stack stack-$slug-$environmentName has no static site named ${name}: deploy the latest $slug-system release to $environmentName first."
 }
-$staticSite = [string] $entry.staticSite
-$url = ([string] $entry.url).TrimEnd('/')
+$site = Get-StaticSiteTarget -Entry $entry
+if ($site.Problem) { Fail-Step "Stack stack-$slug-$environmentName names $name with hosting $($site.Hosting), but $($site.Problem): deploy the latest $slug-system release to $environmentName first." }
+$staticSite = $site.StaticSite
+$url = $site.Url
 
 # system.json on main, through the API (raw.githubusercontent.com caches for minutes): the current desired state of
 # the whole system, not the commit of an older release.
@@ -2516,9 +2538,9 @@ if ($runtimeProblem) {
     Fail-Step "The dashboard's runtime diagrams could not be made: $((@("$runtimeProblem" -split '\r?\n'))[0]) (the full output is above)"
 }
 
-if ($entry['hosting'] -eq 'storagewebsite') {
-    Publish-StorageWebsite -Account ([string] $entry.storageAccount) -Folder $folder -Url $url -Generated ([string] $topology.generated)
-    Write-Highlight "$name $version deployed to the static website of $($entry.storageAccount) in ${environmentName}: $url ($summary)"
+if ($site.Hosting -eq 'storagewebsite') {
+    Publish-StorageWebsite -Account $site.StorageAccount -Folder $folder -Url $url -Generated ([string] $topology.generated)
+    Write-Highlight "$name $version deployed to the static website of $($site.StorageAccount) in ${environmentName}: $url ($summary)"
     # The address the stack reported, for the step "Record address" (addresses.json), as for a Static Web App below.
     Set-OctopusVariable -name 'Url' -value $url
     exit 0
