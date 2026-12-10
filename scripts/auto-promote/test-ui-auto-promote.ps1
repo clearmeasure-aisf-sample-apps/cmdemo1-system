@@ -1699,12 +1699,10 @@ Test-Case 'no-commit: notes with a sha still evaluate' @([bool] $withCommitResol
 Test-Case 'held before title unchanged when flags are not no-commit' (Get-HeldIssueTitle -Version '1.0.27' -Environment 'uat' -Flags @() -Name 'dashboard') 'dashboard 1.0.27 held before uat'
 
 # --- Per-deployable settings (ui; dashboard and system 2026-11-10 #560; fworker and aisf excluded) ---
-Test-Case 'settings: covered deployables' @($DeployableSettings.Keys | Sort-Object) @('dashboard', 'digitaltwin', 'system', 'ui')
-Test-Case 'settings: promote order' $PromoteOrder @('ui', 'dashboard', 'system', 'digitaltwin')
-# The twin (pipeline standard step 10): its own repository; prod no longer paused (its database has room, twin #96).
-Test-Case 'settings: digitaltwin repository' $DeployableSettings.digitaltwin.Repository 'cmdemo1-digitaltwin'
-# Staging is open (Dec 9 2026): ui, dashboard and the twin go tdd -> uat -> staging -> prod.
-Test-Case 'settings: digitaltwin nothing paused' @($DeployableSettings.digitaltwin.PausedEnvironments) @()
+Test-Case 'settings: covered deployables' @($DeployableSettings.Keys | Sort-Object) @('dashboard', 'system', 'ui')
+Test-Case 'settings: promote order' $PromoteOrder @('ui', 'dashboard', 'system')
+# The digital twin is deprecated (Dec 9 2026): it is no longer a deployable the promoter knows.
+Test-Case 'settings: no digitaltwin' $DeployableSettings.ContainsKey('digitaltwin') $false
 Test-Case 'settings: ui nothing paused' $DeployableSettings.ui.ContainsKey('PausedEnvironments') $false
 Test-Case 'settings: dashboard nothing paused' $DeployableSettings.dashboard.ContainsKey('PausedEnvironments') $false
 Test-Case 'settings: system never paused' $DeployableSettings.system.ContainsKey('PausedEnvironments') $false
@@ -1900,13 +1898,13 @@ Test-Case 'ripe hold elsewhere: own deployable hold is not' ($null -eq (Get-Ripe
 $r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 9 'dashboard 1.0.1 held before prod' 70), (New-RipeHold 834 'system 1.0.250 held before prod' 96)) -Now $ripeNow -Name 'ui'
 Test-Case 'ripe hold elsewhere: longest waiting wins' $r.Deployable 'system'
 # A deployable paused at the hold's environment (or before it) cannot take the slot: no yield to it (staging, Dec 9 2026).
-$pausedSettings = @{ digitaltwin = @{ PausedEnvironments = @('staging') }; system = @{} }
+$pausedSettings = @{ dashboard = @{ PausedEnvironments = @('staging') }; system = @{} }
 $stageNames = @('tdd', 'uat', 'staging', 'prod')
-Test-Case 'ripe hold elsewhere: paused before the hold environment is not' ($null -eq (Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'digitaltwin 1.0.358 held before prod' 96)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames)) $true
-Test-Case 'ripe hold elsewhere: paused at the hold environment is not' ($null -eq (Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'digitaltwin 1.0.358 held before staging' 96)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames)) $true
-$r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'digitaltwin 1.0.358 held before uat' 96)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames
+Test-Case 'ripe hold elsewhere: paused before the hold environment is not' ($null -eq (Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'dashboard 1.0.358 held before prod' 96)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames)) $true
+Test-Case 'ripe hold elsewhere: paused at the hold environment is not' ($null -eq (Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'dashboard 1.0.358 held before staging' 96)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames)) $true
+$r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'dashboard 1.0.358 held before uat' 96)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames
 Test-Case 'ripe hold elsewhere: paused only after the hold environment still counts' $r.Number 1537
-$r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'digitaltwin 1.0.358 held before prod' 96), (New-RipeHold 834 'system 1.0.250 held before prod' 70)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames
+$r = Get-RipeHeldElsewhere -HeldIssues @((New-RipeHold 1537 'dashboard 1.0.358 held before prod' 96), (New-RipeHold 834 'system 1.0.250 held before prod' 70)) -Now $ripeNow -Name 'ui' -Settings $pausedSettings -EnvironmentNames $stageNames
 Test-Case 'ripe hold elsewhere: the unpaused hold wins over an older paused one' $r.Deployable 'system'
 # A ripe hold blocked only by a red master of its repository cannot take the slot: no yield to it (staging, Dec 9 2026).
 $redMasterBody = $pipeHoldBody + "`n`nPipeline change is the only flag: promoted automatically after 2026-12-10 00:25 UTC if master of the application repository is green (owner rule 2026-10-14). Not now: master is red: capabilities / report https://example.invalid/job/1.`n"

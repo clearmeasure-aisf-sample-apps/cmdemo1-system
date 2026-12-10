@@ -454,11 +454,6 @@
       "note": "Work orders demo fork; retired Dec 9 2026 (deployables[].retired, decision 0058): it ran in no environment; formerly released to its own Octopus project cmdemo1-recommend as deployable recommend (tdd and uat only; OIDC trust via bootstrap/deploy-identity-seed.parameters.json, github-release-recommendations)."
     },
     {
-      "repository": "cmdemo1-digitaltwin",
-      "pipelineStandard": "std-v1.2",
-      "note": "Deploys through its own Octopus project cmdemo1-digitaltwin; joins deployables when it moves onto cmdemo1-lifecycle (rollout step 10)."
-    },
-    {
       "repository": "cmdemo1-system",
       "pipelineStandard": "std-v1.3",
       "note": "This repository: the standard's home. Qodana n/a (no .NET/JS code outside std-fixture)."
