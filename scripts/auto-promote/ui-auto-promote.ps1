@@ -2121,6 +2121,11 @@ function Test-PausedAt {
     }
     $false
 }
+function Test-HoldBlockedByRedMaster([string] $Body) {
+    # Whether a pipeline-only hold's note says it is not promoted now because master of its repository is red
+    # (Get-Decision writes "Not now: master is red" into the hold issue body, refreshed every run).
+    [bool] ($Body -match '(?m)Not now: master is red')
+}
 function Get-RipeHeldElsewhere {
     <# The open pipeline-only hold of another deployable that has waited longest past its hold window ($PipelineOverrideMinutes),
        or $null. Used to give that deployable the free slot before a newly queued release of this one: the order of $PromoteOrder
@@ -2129,7 +2134,10 @@ function Get-RipeHeldElsewhere {
        $RipeHoldYieldMaxMinutes of age, so a hold that never clears cannot starve the other deployables. A hold into an
        environment its deployable is paused at (PausedEnvironments: that environment or an earlier one of $EnvironmentNames)
        does not count either: that deployable cannot take the slot, so yielding to it only stalls this one (staging, Dec 9
-       2026: ui yielded to the paused twin's prod hold). #>
+       2026: ui yielded to the paused twin's prod hold). A hold whose note says it waits for a red master of its repository
+       (Get-Decision: "Not now: master is red") does not count either: the clock has run but it cannot be promoted until
+       master turns green, so yielding to it only stalls this one (staging, Dec 9 2026: the dashboard yielded to system
+       1.0.333's prod hold while master was red because the dashboard was not in staging yet, a deadlock). #>
     param([object[]] $HeldIssues, [datetime] $Now, [string] $Name = $Deployable, [string[]] $Order = $PromoteOrder,
           [int] $WindowMinutes = $PipelineOverrideMinutes, [int] $MaxMinutes = $RipeHoldYieldMaxMinutes,
           [hashtable] $Settings = $DeployableSettings, [string[]] $EnvironmentNames = @())
@@ -2143,6 +2151,7 @@ function Get-RipeHeldElsewhere {
             $age = ($Now - ([datetime] $hi.createdAt).ToUniversalTime()).TotalMinutes
             if ($age -lt $WindowMinutes -or $age -gt $MaxMinutes) { continue }
             if (Test-PausedAt -Settings $Settings -Name $other -Environment ([string] $parts.Environment) -EnvironmentNames $EnvironmentNames) { continue }
+            if (Test-HoldBlockedByRedMaster ([string] $hi.body)) { continue }
             if (-not $best -or $age -gt $best.AgeMinutes) {
                 $best = @{ Deployable = $other; Version = [string] $parts.Version; Environment = [string] $parts.Environment; Number = $hi.number; AgeMinutes = [int] $age }
             }
