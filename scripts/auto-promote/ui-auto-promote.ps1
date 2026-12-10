@@ -241,32 +241,12 @@ $DeployableSettings = @{
         # whatever the capabilities say (Dec 9 2026: system 1.0.333 went to prod while capabilities were red).
         MasterWorkflowPath = '.github/workflows/system.yml'
     }
-    # The DevOps Digital Twin (cmdemo1-digitaltwin), pipeline standard step 10 (owner's approval 2026-11-29): its Octopus
-    # project is octopus/twin.tf of this repository, not a system.json deployable, so Repository names its repository.
-    # Application: the service, its infrastructure and its deploy scripts. No HTTP health read: "Verify twin" (health
-    # gate and replay checks) already ran in the previous environment. PausedEnvironments: never promoted there (and so
-    # nowhere after it) while the entry stands. Empty since the prod database has room again (cmdemo1-digitaltwin #96).
-    digitaltwin = @{
-        Repository         = 'cmdemo1-digitaltwin'
-        ApplicationPaths   = @('src/**', 'infra/**', 'deploy/scripts/**', 'scripts/**', 'docs/platforms/**')
-        UnflaggedFolders   = @()
-        HealthPath         = ''
-        HealthRead         = 'none'
-        BuildPath          = ''
-        SmokeStep          = ''
-        # The twin goes tdd -> uat -> staging -> prod like the others (owner, Dec 9 2026).
-        PausedEnvironments = @()
-        # Twin 1.0.282 (2026-12-05) failed in uat at 3:40 PM CT and was offered there twice more (4:49 and 6:36 PM CT),
-        # each failed and reverted, about 4.5 hours of uat. A twin release that failed in an environment is never offered
-        # there again (0 retries), and a release older than the newest one that succeeded in the previous environment
-        # (tdd before uat, uat before prod) is never offered (Select-Candidate -NeverOlderThanNewestPrevious).
-        FailedDeploymentRetryLimit   = 0
-        NeverOlderThanNewestPrevious = $true
-    }
+    # The DevOps Digital Twin (cmdemo1-digitaltwin) is deprecated and removed from every environment (Jeffrey Palermo,
+    # Dec 9 2026): it is no longer promoted, and its Octopus project is gone. Do not add it back.
     # AISF and fworker (deprecated) are excluded (#560): do not add them.
 }
 # Order the workflow runs when deployable=all (one after the other; never two promotions to one environment at once).
-$PromoteOrder = @('ui', 'dashboard', 'system', 'digitaltwin')
+$PromoteOrder = @('ui', 'dashboard', 'system')
 # Pipeline-only override (owner's decision, Jeffrey Palermo 2026-10-14): a release whose only flag is a pipeline or infra
 # change is promoted anyway this many minutes after its deployment to the previous environment finished, when master of
 # the application repository is green. Security-advisory exemption (owner, Jeffrey Palermo 2026-11-11): the same case
@@ -307,9 +287,8 @@ $RunbookBusyPause = { param([int] $Seconds) Start-Sleep -Seconds $Seconds }
 $QueuedTaskStaleMinutes = 20
 # Octopus projects of the space that run their own instance in each environment and do not share the system's
 # one-task-per-environment queue (Octopus.Task.ConcurrencyTag): an unfinished task of one never blocks a promotion here.
-# The digital twin deploys every release to tdd and uat (and prod), about 7 to 30 minutes each, in parallel with the
-# apps' deployments; counting it as busy kept dashboard out of uat for hours on 2026-11-29. Names after "<slug>-".
-$IndependentProjectNames = @('digitaltwin')
+# None today: the digital twin, which was one, was retired on 2026-12-09. Names after "<slug>-".
+$IndependentProjectNames = @()
 $script:independentProjectIds = @()
 # When master's head has only pending checks (none failed), wait in the same run and re-read check runs and statuses
 # this often, for at most this long, before holding (issue #697). $MasterPendingPause is replaced by the harness so

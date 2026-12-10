@@ -1,6 +1,6 @@
 # cmdemo1 pipeline standard
 
-Every deployable of the system (workorders' ui, dashboard, digitaltwin, system) reaches tdd, uat and prod through the
+Every deployable of the system (workorders' ui, dashboard, system) reaches tdd, uat and prod through the
 same gates. A repository supplies parameters only (`pipeline.json`); the gates live here:
 
 | What | Where |
@@ -87,7 +87,7 @@ One pipeline, nine stages, the same gates everywhere. A repo supplies **paramete
 | G6 | SAST | CodeQL (advanced setup inside the reusable workflow, `security-extended`), no new high or critical findings; Qodana stays an extra for workorders |
 | G7 | Dependencies | `dotnet list package --vulnerable --include-transitive` (or `actions/dependency-review-action` on PRs) fails on high or critical; NuGet new-package gate |
 | G8 | Secrets | gitleaks CLI on PR and push, plus GitHub secret scanning and push protection on |
-| G9 | Acceptance in CI | Required where the app has a UI or API test suite (workorders Playwright; twin API tests); `n/a` must be declared |
+| G9 | Acceptance in CI | Required where the app has a UI or API test suite (workorders Playwright); `n/a` must be declared |
 
 **Release stage (only after `Pipeline result` is green on the default branch)**
 
@@ -107,7 +107,7 @@ One pipeline, nine stages, the same gates everywhere. A repo supplies **paramete
 | D2 | Record restore point (image or package plus config; DB backup or PITR marker if there's a DB) | yes | yes | yes |
 | D3 | Pin version | yes | yes | yes |
 | D4 | Migrate DB (`n/a` without a DB) | yes | yes | yes |
-| D5 | Deploy (Update deployable / Apply environment / Deploy twin) | yes | yes | yes |
+| D5 | Deploy (Update deployable / Apply environment) | yes | yes | yes |
 | D6 | **Verify deployed**: serving version = release (`/_build` commit and version) | yes | yes | yes |
 | D7 | **Health**: `/_healthcheck` Healthy with dependency checks | yes | yes | yes |
 | D8 | **Smoke**: the same `Smoke` suite, read-only and safe for prod (Playwright smoke for UIs; HTTP and API probes for API-only apps) | yes | yes | yes |
@@ -125,7 +125,7 @@ One pipeline, nine stages, the same gates everywhere. A repo supplies **paramete
 | P4 | Smoke passed in the previous environment |
 | P5 | No `Hold` label in the chain; pipeline or infra change → the 60-minute hold rule (unchanged owner decisions, including the GHSA exemption and test-project exemption). The chain is compared with the commit running in the target; when nothing is deployed there yet (a new environment such as staging), with the release running in the previous environment (owner, Dec 9 2026) |
 | P6 | One deployable per environment at a time; a flagged release → `release-held` issue |
-| P7 | **Every deployable is covered**, including digitaltwin (its lifecycle moves to cmdemo1-lifecycle: tdd auto, uat and prod manual) |
+| P7 | **Every deployable is covered** (the digital twin, deprecated and removed from every environment on Dec 9 2026, is not one any more) |
 
 **Environment-health signals that never block a release (G11)**
 DB capacity, cost and drift are alarms, not deploy gates: they open or update an issue (as drift.yml does) and page. A release gate must judge the release (version, health, smoke, regressions), never only the environment's state. A capacity check may block only if the deploy makes it worse.
