@@ -2304,7 +2304,9 @@ function Read-MasterStateOnce {
         if (-not (Test-RanWorkflow -Checks $headChecks -WorkflowPath $workflowPath)) {
             $earlier = @((Invoke-Gh @("repos/$appRepo/commits?sha=$head&per_page=30")) | Select-Object -Skip 1 | ForEach-Object { [string] $_.sha })
         }
-        $picked = Select-MasterCheck -Head $head -Earlier $earlier -WorkflowPath $workflowPath -GetChecks { param($Sha) if ($Sha -eq $head) { $headChecks } else { Get-CommitChecks $Sha } }.GetNewClosure()
+        # No .GetNewClosure() on the block below: a closure runs in a module scope that does not see this script's functions
+        # (Get-CommitChecks), which made every master read 'unknown' and held every release (PR 1562, Dec 9 2026).
+        $picked = Select-MasterCheck -Head $head -Earlier $earlier -WorkflowPath $workflowPath -GetChecks { param($Sha) if ($Sha -eq $head) { $headChecks } else { Get-CommitChecks $Sha } }
         $sha = $picked.Sha
         $checks = @($picked.Checks)
         $m = Get-MasterState -Checks $checks

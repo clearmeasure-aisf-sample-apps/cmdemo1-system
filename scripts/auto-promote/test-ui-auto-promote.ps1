@@ -1800,6 +1800,25 @@ Test-Case 'loaded for dashboard: held title by default' (Get-HeldTitle '1.0.27' 
 . (Join-Path $PSScriptRoot 'ui-auto-promote.ps1') -LoadOnly -Deployable system
 Test-Case 'loaded for system: settings' @($Settings.HealthRead, $Settings.BuildPath) @('none', '')
 Test-Case 'loaded for system: master is judged by the commit that ran system.yml' $Settings.MasterWorkflowPath '.github/workflows/system.yml'
+
+# Read-MasterStateOnce end to end with the GitHub reads stubbed: the block that reads an earlier commit must find
+# Get-CommitChecks, a function of the script (a closure did not: every master read was "unknown", Dec 9 2026).
+Set-Variable -Name appRepo -Value 'org/cmdemo1-system'
+function Invoke-Gh([string[]] $Arguments) {
+    $path = [string] $Arguments[0]
+    if ($path -eq 'repos/org/cmdemo1-system') { return [pscustomobject] @{ default_branch = 'main' } }
+    if ($path -like 'repos/org/cmdemo1-system/branches/*') { return [pscustomobject] @{ commit = [pscustomobject] @{ sha = ('b' * 40) } } }
+    if ($path -like 'repos/org/cmdemo1-system/commits?sha=*') { return @([pscustomobject] @{ sha = ('b' * 40) }, [pscustomobject] @{ sha = ('c' * 40) }, [pscustomobject] @{ sha = ('d' * 40) }) }
+    throw "unexpected read $path"
+}
+${function:Get-CommitChecks} = {
+    param([string] $Sha)
+    if ($Sha -eq ('b' * 40)) { return @(@{ Name = 'ci / Pipeline result'; State = 'success'; Url = ''; Workflow = '.github/workflows/ci.yml' }) }
+    if ($Sha -eq ('c' * 40)) { return @() }
+    @(@{ Name = 'capabilities / report'; State = 'failure'; Url = 'https://example.invalid/r'; Workflow = '.github/workflows/system.yml' })
+}
+$read = Read-MasterStateOnce
+Test-Case 'master read: a ci-only head is judged by the earlier commit that ran system.yml (red, not unknown)' @($read.State, $read.Sha) @('red', ('d' * 40))
 Test-Case 'loaded for system: held title by default' (Get-HeldTitle '1.0.1' 'uat') 'system 1.0.1 held before uat'
 Test-Case 'loaded for system: pipeline by default' @(Get-PipelineEvidence -Paths @('infra/main.bicep', '.github/workflows/x.yml')).Count 1
 Test-Case 'system: no HTTP health required: promote' (Get-PromotionDecision -Facts (New-Facts @{ HealthRequired = $false; HealthAddressKnown = $false; HealthReads = @(); Paths = @('infra/main.bicep') })).Decision 'promote'
