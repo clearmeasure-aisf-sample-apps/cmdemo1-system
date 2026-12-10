@@ -151,6 +151,7 @@
     },
     {
       "name": "recommend",
+      "retired": true,
       "repository": "cmdemo1-recommendations",
       "port": 8080,
       "healthPath": "/_healthcheck",
@@ -450,7 +451,7 @@
     {
       "repository": "cmdemo1-recommendations",
       "pipelineStandard": "std-v1.4",
-      "note": "Work orders demo fork; releases to its own Octopus project cmdemo1-recommend as deployable recommend (tdd and uat only; OIDC trust via bootstrap/deploy-identity-seed.parameters.json, github-release-recommendations)."
+      "note": "Work orders demo fork; retired Dec 9 2026 (deployables[].retired, decision 0058): it ran in no environment; formerly released to its own Octopus project cmdemo1-recommend as deployable recommend (tdd and uat only; OIDC trust via bootstrap/deploy-identity-seed.parameters.json, github-release-recommendations)."
     },
     {
       "repository": "cmdemo1-digitaltwin",
