@@ -42,7 +42,7 @@ $needed = @(
     'Get-SecretSourceEnvironment'
     'Get-MissingSecretVaultName'
     'Copy-SourceSecret'
-    'New-StackParametersFile'
+    'Write-StackParametersFile'
     'Test-SecondApplyNeeded'
 )
 foreach ($fn in $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
@@ -376,12 +376,12 @@ Test-Bool 'second apply: new vault, secret copied' (Test-SecondApplyNeeded -Vaul
 Test-Bool 'second apply: nothing copied' (Test-SecondApplyNeeded -VaultExistedBefore $false -VaultInApply $true -CopiedCount 0) $false
 Test-Bool 'second apply: the vault existed (the copy ran before the apply)' (Test-SecondApplyNeeded -VaultExistedBefore $true -VaultInApply $true -CopiedCount 1) $false
 Test-Bool 'second apply: the apply reports no vault' (Test-SecondApplyNeeded -VaultExistedBefore $false -VaultInApply $false -CopiedCount 1) $false
-$environmentName = 'staging'; $versions = @{}; $password = 'pw'; $deployPrincipalId = 'principal'
+$stack = @{ EnvironmentName = 'staging'; Versions = @{}; SqlAdminValue = 'pw'; DeployPrincipalId = 'principal' }
 $none = @{ Generated = @{}; Present = [Collections.Generic.List[string]]::new(); Missing = [ordered] @{} }
 $withSecret = @{ Generated = @{}; Present = [Collections.Generic.List[string]]::new(); Missing = [ordered] @{} }
 $withSecret.Present.Add('ui-ai-openai-apikey')
-$file1 = New-StackParametersFile -Secrets $none
-$file2 = New-StackParametersFile -Secrets $withSecret
+$file1 = Write-StackParametersFile -Secrets $none @stack
+$file2 = Write-StackParametersFile -Secrets $withSecret @stack
 try {
     $p1 = (Get-Content -LiteralPath $file1 -Raw | ConvertFrom-Json -AsHashtable).parameters
     $p2 = (Get-Content -LiteralPath $file2 -Raw | ConvertFrom-Json -AsHashtable).parameters

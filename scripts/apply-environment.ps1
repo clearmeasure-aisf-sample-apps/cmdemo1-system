@@ -366,18 +366,19 @@ foreach ($name in $secrets.Missing.Keys) {
 Write-Host "Environment $environmentName, resource group $resourceGroup, stack $stackName"
 Write-Host "Versions on main: $(if ($versions.Count) { ($versions.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ' } else { 'none (placeholders)' })"
 
-function New-StackParametersFile {
+function Write-StackParametersFile {
     # The parameters file of the environment's stack (mode 0600, the caller removes it). Secrets is Get-DeployableSecret's
     # result: the apply after the operator secrets were seeded passes a new one, so the apps reference them.
-    param([Parameter(Mandatory)] [hashtable] $Secrets)
+    param([Parameter(Mandatory)] [hashtable] $Secrets, [Parameter(Mandatory)] [string] $EnvironmentName, [Parameter(Mandatory)] [hashtable] $Versions,
+          [Parameter(Mandatory)] [AllowEmptyString()] [string] $SqlAdminValue, [Parameter(Mandatory)] [string] $DeployPrincipalId)
     $parameters = @{
         '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
         contentVersion = '1.0.0.0'
         parameters     = @{
-            environmentName   = @{ value = $environmentName }
-            versions          = @{ value = $versions }
-            sqlAdminPassword  = @{ value = $password }
-            deployPrincipalId = @{ value = $deployPrincipalId }
+            environmentName   = @{ value = $EnvironmentName }
+            versions          = @{ value = $Versions }
+            sqlAdminPassword  = @{ value = $SqlAdminValue }
+            deployPrincipalId = @{ value = $DeployPrincipalId }
             presentSecrets    = @{ value = @($Secrets.Present) }
             generatedSecrets  = @{ value = $Secrets.Generated }
         }
@@ -398,7 +399,7 @@ function Test-SecondApplyNeeded {
     param([bool] $VaultExistedBefore, [bool] $VaultInApply, [int] $CopiedCount)
     return (-not $VaultExistedBefore) -and $VaultInApply -and $CopiedCount -gt 0
 }
-$parametersFile = New-StackParametersFile -Secrets $secrets
+$parametersFile = Write-StackParametersFile -Secrets $secrets -EnvironmentName $environmentName -Versions $versions -SqlAdminValue $password -DeployPrincipalId $deployPrincipalId
 
 # Zero downtime, measured: while this step changes the environment, a background probe asks every app's health
 # endpoint every few seconds. It follows the apps as they are, not as they were: every 15 seconds it lists the
@@ -849,7 +850,7 @@ if ($secretSourceVault -and -not ($outputs -and $outputs.ContainsKey('keyVaultNa
     if (Test-SecondApplyNeeded -VaultExistedBefore $false -VaultInApply $true -CopiedCount $seeded.Count) {
         Write-Highlight "Seeded $($seeded.Count) operator secret(s) from ${secretSource}: applying stack ${stackName} again so the apps reference them."
         $secrets = Get-DeployableSecret -Outputs $applied -Deployables $deployablesHere
-        $parametersFile = New-StackParametersFile -Secrets $secrets
+        $parametersFile = Write-StackParametersFile -Secrets $secrets -EnvironmentName $environmentName -Versions $versions -SqlAdminValue $password -DeployPrincipalId $deployPrincipalId
         try {
             $result = Invoke-StackApply -Name $stackName -Group $resourceGroup -TemplateFile $template -ParametersFile $parametersFile
         }
