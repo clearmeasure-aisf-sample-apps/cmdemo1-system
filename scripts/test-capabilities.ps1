@@ -195,6 +195,44 @@ function Test-SystemDeployed([string] $Environment) {
     # More than 100 deployments, none of them a success: not a new environment, so it is checked.
     $items.Count -ge 100
 }
+function Test-DeployableDeployed([string] $Slug, [string] $Environment) {
+    # Whether any deployment of the project to the environment succeeded (Octopus, newest 100), like Test-SystemDeployed:
+    # staging (Dec 9 2026) was built by the system before ui had ever deployed to it, and the telemetry checks of ui
+    # failed for an environment where nothing of ui had run yet. Fewer than 100 deployments and none a success: never
+    # deployed. An environment or project Octopus does not have counts as deployed, so its own check reports it.
+    $environmentId = Get-EnvironmentId $Environment
+    if (-not $environmentId) { return $true }
+    $project = Get-Project $Slug
+    if (-not $project) { return $true }
+    $items = @((Invoke-Octopus "/api/$space/deployments?projects=$($project.Id)&environments=$environmentId&take=100").Items)
+    foreach ($d in $items) { if ((Invoke-Octopus "/api/tasks/$($d.TaskId)").State -eq 'Success') { return $true } }
+    $items.Count -ge 100
+}
+function Get-FirstSystemDeployment([string] $Environment) {
+    # When the first deployment of the system project to the environment succeeded (its task's completion, UTC), or $null
+    # when none did, or when the newest 100 deployments hold no way to tell (a long-running environment is not new).
+    $environmentId = Get-EnvironmentId $Environment
+    if (-not $environmentId) { return $null }
+    $project = Get-Project $systemProject
+    $items = @((Invoke-Octopus "/api/$space/deployments?projects=$($project.Id)&environments=$environmentId&take=100").Items)
+    if ($items.Count -ge 100) { return $null }
+    $times = @(foreach ($d in $items) {
+            $task = Invoke-Octopus "/api/tasks/$($d.TaskId)"
+            if ($task.State -eq 'Success' -and $task.CompletedTime) { ([datetimeoffset] $task.CompletedTime).UtcDateTime }
+        })
+    if ($times.Count -eq 0) { return $null }
+    ($times | Measure-Object -Minimum).Minimum
+}
+function Get-NewEnvironment([string[]] $Environments, [scriptblock] $FirstDeployed, [datetime] $Now, [int] $Hours = 24) {
+    <# The environments whose first successful system deployment is less than $Hours hours old (owner, Dec 9 2026):
+       Azure's cost data is a day behind, and cost.json cannot list an environment before it has a day of cost, so a
+       brand-new environment has that long (CAP-083). After it, an environment missing from cost.json fails as before.
+       A read that fails throws; an environment with no first deployment (never deployed, or too old to tell) is not new. #>
+    @($Environments | Where-Object {
+            $first = & $FirstDeployed ([string] $_)
+            $null -ne $first -and ($Now - ([datetime] $first).ToUniversalTime()).TotalHours -lt $Hours
+        } | ForEach-Object { [string] $_ })
+}
 function Find-LastDeployment([string] $Slug, [string] $Environment) {
     # The latest successful deployment of a project to an environment, or $null when there is none yet.
     $project = Get-Project $Slug
@@ -801,6 +839,10 @@ $checks = [ordered] @{
         # in the last 30 days through the app's OpenTelemetry SDK (Azure Monitor exporter).
         $on = @($system.environments | Where-Object { @($_.capabilities) -contains 'telemetry' } | ForEach-Object { [string] $_.name })
         if ($on.Count -eq 0) { Skip-Check 'no environment has capability telemetry yet' }
+        # An environment this deployable has never deployed to has no requests to count (Get-UnbuiltEnvironment).
+        $notDeployed = @(Get-UnbuiltEnvironment -Environments @($on | ForEach-Object { @{ name = $_ } }) -HasSystemDeployment { param($e) Test-DeployableDeployed $deployableProject $e })
+        $on = @($on | Where-Object { $notDeployed -notcontains $_ })
+        if ($on.Count -eq 0) { Skip-Check "$deployableProject has not deployed successfully to $($notDeployed -join ', ') yet" }
         $role = "$slug-$deployable"
         foreach ($e in $on) {
             # A container app's settings are readable; a web app's are not (listing them is an action the reader lacks
@@ -822,6 +864,9 @@ $checks = [ordered] @{
         # name (OTEL_SERVICE_NAME, <slug>-<deployable>) arrived in Application Insights in the last 30 days.
         $on = @($system.environments | Where-Object { @($_.capabilities) -contains 'telemetry' } | ForEach-Object { [string] $_.name })
         if ($on.Count -eq 0) { Skip-Check 'no environment has capability telemetry yet' }
+        $notDeployed = @(Get-UnbuiltEnvironment -Environments @($on | ForEach-Object { @{ name = $_ } }) -HasSystemDeployment { param($e) Test-DeployableDeployed $deployableProject $e })
+        $on = @($on | Where-Object { $notDeployed -notcontains $_ })
+        if ($on.Count -eq 0) { Skip-Check "$deployableProject has not deployed successfully to $($notDeployed -join ', ') yet" }
         $role = "$slug-$deployable"
         foreach ($e in $on) {
             $component = "/subscriptions/$($system.azure.subscriptionId)/resourceGroups/$(Get-Group $e)/providers/Microsoft.Insights/components/appi-$slug-$e"
@@ -1135,6 +1180,9 @@ $checks = [ordered] @{
         Assert-That ($asOf -gt [datetime]::UtcNow.AddDays(-3)) "cost.json on branch status is as of $($cost['asOf']): workflow delivery has not read the cost for more than two days"
         $named = @($cost['environments'] | Where-Object { $_ } | ForEach-Object { [string] $_['name'] })
         $absent = @(@($environments) + 'shared' | Where-Object { $named -notcontains $_ })
+        # A brand-new environment has a day for its first cost to reach Azure's cost data (Get-NewEnvironment).
+        $grace = @(if ($absent.Count -gt 0) { Get-NewEnvironment -Environments @($absent | Where-Object { $_ -ne 'shared' }) -FirstDeployed { param($e) Get-FirstSystemDeployment $e } -Now ([datetime]::UtcNow) })
+        $absent = @($absent | Where-Object { $grace -notcontains $_ })
         Assert-That ($absent.Count -eq 0) "cost.json does not list $($absent -join ', ')"
         Assert-That ($cost['system'] -is [hashtable] -and $null -ne $cost.system['monthToDate']) 'cost.json has no cost of the system for the month: a resource group could not be read'
         "cost as of $($cost['asOf']): $($cost['currency']) $($cost.system['monthToDate']) this month for $($named -join ', ')"
