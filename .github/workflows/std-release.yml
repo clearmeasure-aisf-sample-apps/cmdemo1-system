@@ -139,6 +139,8 @@ jobs:
 
       - name: Download the release's other artifacts (pipeline.json release.artifacts)
         if: steps.order.outputs.release == 'true' && toJSON(fromJSON(steps.cfg.outputs.json).release.artifacts) != 'null'
+        # A stalled `gh run download` (2.4.3353, 2026-12-11) hung for the whole 30-minute job timeout; it normally takes ~25 s.
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACTS: ${{ toJSON(fromJSON(steps.cfg.outputs.json).release.artifacts) }}
@@ -147,7 +149,13 @@ jobs:
           jq -c '.[]' <<<"$ARTIFACTS" | while read -r a; do
             NAME=$(jq -r .name <<<"$a"); DIR=$(jq -r .path <<<"$a")
             case "$DIR" in /*|*..*) echo "::error::release.artifacts path must stay in the workspace (got $DIR)"; exit 1 ;; esac
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$NAME" --dir "$DIR"
+            ok=""
+            for attempt in 1 2 3; do
+              if timeout --kill-after=15s 240s gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$NAME" --dir "$DIR"; then ok=1; break; fi
+              echo "::warning::gh run download ${NAME} failed or stalled (attempt ${attempt}/3); retrying"
+              case "$DIR" in .|./|"") ;; *) rm -rf "$DIR" ;; esac; sleep 10
+            done
+            [ -n "$ok" ] || { echo "::error::could not download artifact ${NAME} after 3 attempts"; exit 1; }
             echo "- Artifact ${NAME} -> ${DIR}" >> "$GITHUB_STEP_SUMMARY"
           done
 
