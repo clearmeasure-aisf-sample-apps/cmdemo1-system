@@ -1,0 +1,217 @@
+{
+  "generated": "2026-12-12T09:28:48Z",
+  "system": "cmdemo1",
+  "octopus": "https://clearmeasure.octopus.app/app#/Spaces-355",
+  "deployments": [],
+  "recent": [
+    {
+      "project": "cmdemo1-ui",
+      "release": "2.4.3372",
+      "environment": "prod",
+      "result": "succeeded",
+      "finished": "2026-12-12T08:58:27Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12505769"
+    },
+    {
+      "project": "cmdemo1-ui",
+      "release": "2.4.3372",
+      "environment": "staging",
+      "result": "succeeded",
+      "finished": "2026-12-12T07:52:07Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12505434"
+    },
+    {
+      "project": "cmdemo1-ui",
+      "release": "2.4.3372",
+      "environment": "uat",
+      "result": "succeeded",
+      "finished": "2026-12-12T05:57:48Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12504905"
+    },
+    {
+      "project": "cmdemo1-ui",
+      "release": "2.4.3372",
+      "environment": "tdd",
+      "result": "succeeded",
+      "finished": "2026-12-12T04:15:33Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12504386"
+    },
+    {
+      "project": "cmdemo1-system",
+      "release": "1.0.347",
+      "environment": "prod",
+      "result": "succeeded",
+      "finished": "2026-12-10T11:53:28Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12492657"
+    },
+    {
+      "project": "cmdemo1-dashboard",
+      "release": "1.0.2668",
+      "environment": "prod",
+      "result": "succeeded",
+      "finished": "2026-12-10T09:50:48Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12492102"
+    },
+    {
+      "project": "cmdemo1-system",
+      "release": "1.0.347",
+      "environment": "staging",
+      "result": "succeeded",
+      "finished": "2026-12-10T09:02:04Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12491863"
+    },
+    {
+      "project": "cmdemo1-dashboard",
+      "release": "1.0.2668",
+      "environment": "staging",
+      "result": "succeeded",
+      "finished": "2026-12-10T08:25:15Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12491668"
+    },
+    {
+      "project": "cmdemo1-dashboard",
+      "release": "1.0.2668",
+      "environment": "uat",
+      "result": "succeeded",
+      "finished": "2026-12-10T08:08:14Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12491599"
+    },
+    {
+      "project": "cmdemo1-system",
+      "release": "1.0.347",
+      "environment": "uat",
+      "result": "succeeded",
+      "finished": "2026-12-10T07:57:49Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12491519"
+    },
+    {
+      "project": "cmdemo1-dashboard",
+      "release": "1.0.2668",
+      "environment": "tdd",
+      "result": "succeeded",
+      "finished": "2026-12-10T07:30:12Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12491421"
+    },
+    {
+      "project": "cmdemo1-system",
+      "release": "1.0.347",
+      "environment": "tdd",
+      "result": "succeeded",
+      "finished": "2026-12-10T07:24:25Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12491384"
+    },
+    {
+      "project": "cmdemo1-recommend",
+      "release": "2.4.254",
+      "environment": "tdd",
+      "result": "succeeded",
+      "finished": "2026-12-08T22:57:55Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12478315"
+    },
+    {
+      "project": "cmdemo1-recommend",
+      "release": "2.4.237",
+      "environment": "uat",
+      "result": "succeeded",
+      "finished": "2026-12-08T18:21:04Z",
+      "startedBy": "ai-ops",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12476426"
+    },
+    {
+      "project": "cmdemo1-fworker",
+      "release": "1.0.1240",
+      "environment": "tdd",
+      "result": "succeeded",
+      "finished": "2026-11-10T00:03:25Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12224693"
+    },
+    {
+      "project": "cmdemo1-fworker",
+      "release": "1.0.1238",
+      "environment": "uat",
+      "result": "succeeded",
+      "finished": "2026-11-09T23:42:17Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12224582"
+    },
+    {
+      "project": "cmdemo1-fworker",
+      "release": "1.0.631",
+      "environment": "prod",
+      "result": "succeeded",
+      "finished": "2026-10-26T11:03:16Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12119359"
+    },
+    {
+      "project": "cmdemo1-scorecard",
+      "release": "1.0.40",
+      "environment": "prod",
+      "result": "succeeded",
+      "finished": "2026-10-22T12:34:00Z",
+      "startedBy": "ai-ops",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12091541"
+    },
+    {
+      "project": "cmdemo1-scorecard",
+      "release": "1.0.40",
+      "environment": "uat",
+      "result": "succeeded",
+      "finished": "2026-10-22T12:29:38Z",
+      "startedBy": "ai-ops",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12091498"
+    },
+    {
+      "project": "cmdemo1-scorecard",
+      "release": "1.0.40",
+      "environment": "tdd",
+      "result": "succeeded",
+      "finished": "2026-10-22T06:31:53Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12089839"
+    },
+    {
+      "project": "cmdemo1-aisf",
+      "release": "1.0.22",
+      "environment": "prod",
+      "result": "succeeded",
+      "finished": "2026-10-15T04:48:40Z",
+      "startedBy": "ai-ops",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12041953"
+    },
+    {
+      "project": "cmdemo1-aisf",
+      "release": "1.0.22",
+      "environment": "uat",
+      "result": "succeeded",
+      "finished": "2026-10-15T04:01:14Z",
+      "startedBy": "ai-ops",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12041894"
+    },
+    {
+      "project": "cmdemo1-aisf",
+      "release": "1.0.22",
+      "environment": "tdd",
+      "result": "succeeded",
+      "finished": "2026-10-14T17:43:37Z",
+      "startedBy": "cmdemo1-github",
+      "url": "https://clearmeasure.octopus.app/app#/Spaces-355/tasks/ServerTasks-12038960"
+    }
+  ],
+  "freezes": [],
+  "missing": []
+}
