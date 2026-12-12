@@ -11,8 +11,12 @@
     through the ARM API from a private file (never in an argument), writes it and the connection string to the
     environment's Key Vault, restarts each container app's latest revision so it reads the new secret, and checks
     that each of them answers its health path. The next "Apply environment" reads the password from the vault, so Git
-    and the environment stay consistent. The container apps are the only apps that sign in to the database: this
-    system has no other database login to rotate.
+    and the environment stay consistent.
+
+    What it does not rotate: a deployable on App Service signs in to the database with a login of its own
+    (<name>-sql-password in the vault, made once by "Apply environment"), which this runbook leaves alone and nothing
+    else changes. In a system without container apps the runbook therefore restarts nothing, and its last line says
+    so.
 #>
 [CmdletBinding()]
 param()
@@ -92,40 +96,26 @@ try {
     $password = $null
     $connection = $null
     Write-Host "Updated sql-admin-password and sql-connection-string in $vault"
-    $rotatedAt = Get-Date
 }
 finally {
     Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# Container Apps reads a new version of a Key Vault secret "within 30 minutes" and then restarts the revisions that use
-# it by itself; restarting a revision does not bring the new value sooner (scripts/restart-apps.ps1 says why). An app
-# that reads the SQL connection string therefore fails its health path, which queries the database, until that read
-# happens: the Nov 1 2026 run in prod ended with the ui app at status 0 for the whole of a 10-minute wait, and the run
-# failed (cmdemo1-system #494). Each such app gets those 30 minutes plus 10 to start and answer, counted from the
-# vault write. An app that holds no SQL connection string (database false) does not use the password: it is left running.
-$refreshMinutes = 30
-$startMinutes = 10
-$deadline = $rotatedAt.AddMinutes($refreshMinutes + $startMinutes)
 $failed = 0
 $restarted = 0
-# A static site has no database access at all: only container apps restart.
+# App Service deployables use logins of their own, not the administrator password, and a static site has no database
+# access at all: only container apps restart.
 foreach ($deployable in @($outputs.deployables.value | Where-Object { $_['containerApp'] })) {
     $app = [string] $deployable.containerApp
-    # An app with no secrets at all has none in its configuration: the query then prints nothing (or a blank line), not an error.
-    $secretNames = @(az containerapp show --name $app --resource-group $resourceGroup --query 'properties.configuration.secrets[].name' --output tsv | ForEach-Object { "$_".Trim() })
-    if ('sql-connection-string' -notin $secretNames) {
-        Write-Host "$app holds no SQL connection string: left running"
-        continue
-    }
     $appId = ([string] (az containerapp show --name $app --resource-group $resourceGroup --query id --output tsv)).Trim()
     $revision = ([string] (az containerapp show --name $app --resource-group $resourceGroup --query properties.latestRevisionName --output tsv)).Trim()
     az rest --method post --url "https://management.azure.com$appId/revisions/$revision/restart?api-version=2024-03-01" --output none
     $uri = "$(([string] $deployable.url).TrimEnd('/'))$($deployable.healthPath)"
+    $deadline = (Get-Date).AddMinutes(10)
     $status = 0
-    while ($true) {
+    while ((Get-Date) -lt $deadline) {
         try { $status = [int] (Invoke-WebRequest -Uri $uri -TimeoutSec 60 -SkipHttpErrorCheck).StatusCode } catch { $status = 0 }
-        if ($status -eq 200 -or (Get-Date) -ge $deadline) { break }
+        if ($status -eq 200) { break }
         Start-Sleep -Seconds 15
     }
     if ($status -eq 200) {
@@ -133,7 +123,7 @@ foreach ($deployable in @($outputs.deployables.value | Where-Object { $_['contai
         $restarted++
     }
     else {
-        Write-Warning "$app did not answer 200 on $uri within $($refreshMinutes + $startMinutes) minutes of the rotation (Container Apps reads a changed Key Vault secret within $refreshMinutes; last $status)."
+        Write-Warning "$app did not answer 200 on $uri within 10 minutes after the rotation (last $status)."
         $failed++
     }
 }

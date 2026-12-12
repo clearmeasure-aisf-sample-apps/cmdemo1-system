@@ -1,4 +1,3 @@
-#!/usr/bin/env pwsh
 #Requires -Version 7.4
 
 <#
@@ -132,32 +131,9 @@ if (-not $env:OCTOPUS_API_KEY -and -not $env:OCTOPUS_ACCESS_TOKEN) {
 }
 $OctopusUrl = $OctopusUrl.TrimEnd('/')
 
-function Test-OctopusTransient($ErrorRecord) {
-    # A failure worth one more try (issue #1282): the request timed out, the connection dropped, or Octopus answered
-    # 408, 429 or 5xx. Any other answer (401, 403, 404...) is final.
-    $exception = $ErrorRecord.Exception
-    if ($exception -is [Microsoft.PowerShell.Commands.HttpResponseException]) {
-        $status = [int] $exception.Response.StatusCode
-        return $status -eq 408 -or $status -eq 429 -or $status -ge 500
-    }
-    $exception -is [System.Threading.Tasks.TaskCanceledException] -or $exception -is [System.TimeoutException] -or
-    $exception -is [System.Net.Http.HttpRequestException] -or $exception -is [System.IO.IOException]
-}
 function Invoke-Octopus([string] $Request) {
-    # One read of the Octopus API. Each request gives up after 30 seconds (without -TimeoutSec, Invoke-RestMethod waits
-    # forever on a connection that stops answering, and the run holds its concurrency group: issue #1282); a transient
-    # failure is tried twice more, 5 and then 15 seconds later, and then thrown, as is any other failure at once.
     $headers = if ($env:OCTOPUS_API_KEY) { @{ 'X-Octopus-ApiKey' = $env:OCTOPUS_API_KEY } } else { @{ Authorization = "Bearer $env:OCTOPUS_ACCESS_TOKEN" } }
-    $pauses = @(5, 15)
-    for ($attempt = 0; ; $attempt++) {
-        try { return Invoke-RestMethod -Uri "$OctopusUrl$Request" -Headers $headers -TimeoutSec 30 }
-        catch {
-            if ($attempt -ge $pauses.Count -or -not (Test-OctopusTransient $_)) { throw }
-            # The type only: a message can name the host.
-            Write-Host "Octopus read $Request failed ($($_.Exception.GetType().Name)); trying again in $($pauses[$attempt]) s."
-            Start-Sleep -Seconds $pauses[$attempt]
-        }
-    }
+    Invoke-RestMethod -Uri "$OctopusUrl$Request" -Headers $headers
 }
 
 function Get-Utc {
