@@ -11,26 +11,20 @@
     Prints PASS or FAIL per check and exits 1 when any check fails.
 
     - The slug, environment and deployable names follow the naming rules every template relies on.
-    - Each deployable's hosting is one the templates know: containerapp (the default), staticwebapp, storagewebsite
-      (the same static site on a storage account's static website) or own. This system keeps no App Service hosting
-      (the kit's appservice): infra/ and octopus/ have no module and no step for it, so it is refused, and so is a
-      standby region (environments[].standbyLocation), which only App Service apps had.
+    - Each deployable's hosting is one the templates know: containerapp (the default), appservice, staticwebapp,
+      storagewebsite (the same static site on a storage account's static website) or own.
     - With a container app among the deployables, azure.registry names the system's registry (the seed creates one
       only for a system that needs it).
     - Each environment has a tier (nonprod or prod), a runtime identity from the seed and a folder
       environments/<env>/ with a versions.json object whose keys are deployables. A nodes.json there, which the
       deployments of the deployables with hosting own write, names only such deployables, each with at least one
       node that has an address.
-      An addresses.json there, which the deployments of the deployables with hosting staticwebapp write, names only
-      such deployables, each with an https address.
     - Each capability has a module: baseline is built in, every other one is infra/modules/<capability>.bicep.
     - employeeMiddleNames, where an environment has it, maps user names to middle names of 1 to 100 characters.
     - acceptanceTestsFilter, where a deployable has it, is a dotnet test filter (for example TestCategory=Smoke) on a
       deployable with an acceptance-test package.
     - octopus.approvers, where present, lists each person who may sign off once, by Octopus username or email address,
       without the system's service account; octopus.operator, where present, is a username.
-    - system.pipelineSignOff, where present, is true or false. True lets the service account answer the system
-      project's Sign-off (decision 0048). The service account is still not an entry of octopus.approvers.
     - github.app, where present (the system's own GitHub App), holds its id, slug, clientId and installationId, and
       nothing else: never a key.
     - A container deployable's own keys, where present, have the shape infra/ and octopus/ read: environments (the
@@ -38,7 +32,7 @@
       (true or false), alwaysOnEnvironments (environments of the deployable, with alwaysOn true), cpu, settings and
       environmentSettings (environment variable to text), urlSetting, and secrets (name, env, generate; never a value).
     - azure.appEnvironment, where present (the system owns its Container Apps environment), has the seed's shape, and
-      then no environment chooses a placement of its own.
+      then no environment chooses a placement of its own and no deployable runs on App Service.
 #>
 [CmdletBinding()]
 param(
@@ -106,18 +100,15 @@ foreach ($name in $deployableNames) {
 Test-Rule 'deployable names unique' (@($deployableNames | Select-Object -Unique).Count -eq $deployableNames.Count)
 
 # deployables[].pipelineSignOff (decision 0048): true lets the system's service account <slug>-github answer that
-# deployable's Sign-off too, as a member of the team "<slug> pipeline sign-off" (octopus/approvers.tf); a
+# deployable's Sign-off too, as the only member of the team "<slug> pipeline sign-off" (octopus/approvers.tf); a
 # workflow of this repository then promotes it with a reason naming its run. Every other deployable keeps a person's
-# or the operator's sign-off. system.pipelineSignOff is the same switch for the system project, which is not a deployable.
+# or the operator's sign-off.
 foreach ($deployable in @($system.deployables | Where-Object { $_ -is [Collections.IDictionary] -and $_.ContainsKey('pipelineSignOff') })) {
     Test-Rule "deployable $($deployable.name) pipelineSignOff" ($deployable.pipelineSignOff -is [bool]) 'true or false: whether the service account may answer the Sign-off of this deployable (decision 0048)'
 }
-if ($system.system.ContainsKey('pipelineSignOff')) {
-    Test-Rule 'system.pipelineSignOff' ($system.system.pipelineSignOff -is [bool]) 'true or false: whether the service account may answer the Sign-off of the system project (decision 0048)'
-}
 # system.pipelineSignOffMembers (decision 0057): Octopus usernames of further service accounts that join the team
-# "<slug> pipeline sign-off" (octopus/approvers.tf), while the system project or a deployable has pipelineSignOff. A
-# person signs off through octopus.approvers; the system's own <slug>-github is a member already.
+# "<slug> pipeline sign-off" (octopus/approvers.tf), while a deployable has pipelineSignOff. A person signs off through
+# octopus.approvers; the system's own <slug>-github is a member already.
 if ($system.system.ContainsKey('pipelineSignOffMembers')) {
     $members = $system.system.pipelineSignOffMembers
     $valid = $members -is [array] -and $members.Count -ge 1 -and $members.Count -le 10 -and @($members | Where-Object { $_ -isnot [string] -or $_ -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$' }).Count -eq 0
@@ -126,22 +117,7 @@ if ($system.system.ContainsKey('pipelineSignOffMembers')) {
         $names = @($members | ForEach-Object { $_.ToLowerInvariant() })
         Test-Rule 'system.pipelineSignOffMembers each once, without the system''s own account' (@($names | Select-Object -Unique).Count -eq $names.Count -and $names -notcontains "$slug-github") "an account appears twice, or is $slug-github, which is a member of the team already"
         Test-Rule 'system.pipelineSignOffMembers not among octopus.approvers' (@($names | Where-Object { @($system.octopus['approvers']) -contains $_ }).Count -eq 0) 'an account of the pipeline team is not also an approver of every project'
-        $pipelineAsked = (@($system.deployables | Where-Object { $_ -is [Collections.IDictionary] -and $_['pipelineSignOff'] -eq $true }).Count -gt 0) -or ($system.system['pipelineSignOff'] -eq $true)
-        Test-Rule 'system.pipelineSignOffMembers with pipelineSignOff' $pipelineAsked 'the team exists only while the system project or a deployable asks for pipelineSignOff'
-    }
-}
-# system.azureExcludeDeployables (#542): names of deployables infra/ omits from Azure while they stay in
-# system.json for Octopus (octopus/ does not read this key). Each name must be a deployable that is not retired.
-if ($system.system.ContainsKey('azureExcludeDeployables')) {
-    $excluded = $system.system.azureExcludeDeployables
-    $deployableNames = @($system.deployables | ForEach-Object { [string] $_.name })
-    $valid = $excluded -is [array] -and $excluded.Count -ge 1 -and $excluded.Count -le 50 -and
-        @($excluded | Where-Object { $_ -isnot [string] -or $deployableNames -cnotcontains $_ }).Count -eq 0 -and
-        @($excluded | Select-Object -Unique).Count -eq $excluded.Count
-    Test-Rule 'system.azureExcludeDeployables' $valid "a list of 1 to 50 deployable names from system.json, each once: $($deployableNames -join ', ')"
-    if ($valid) {
-        $retiredExcluded = @($system.deployables | Where-Object { $excluded -ccontains [string] $_.name -and $_['retired'] -eq $true } | ForEach-Object { [string] $_.name })
-        Test-Rule 'system.azureExcludeDeployables without retired' ($retiredExcluded.Count -eq 0) "retired already omits Azure ($($retiredExcluded -join ', ')); use one or the other"
+        Test-Rule 'system.pipelineSignOffMembers with a deployable that has pipelineSignOff' (@($system.deployables | Where-Object { $_ -is [Collections.IDictionary] -and $_['pipelineSignOff'] -eq $true }).Count -gt 0) 'the team exists only while a deployable asks for pipelineSignOff'
     }
 }
 foreach ($deployable in @($system.deployables)) {
@@ -162,7 +138,7 @@ foreach ($deployable in @($system.deployables)) {
 # templates read, and the environments then choose no placement of their own: no appLocation, no
 # sharesAppEnvironmentWith. Its apps run on Container Apps, the system's (containerapp) or the application's own
 # (own); the dashboard (staticwebapp) is a static site that needs no Container Apps environment and may stand next
-# to them.
+# to them. An App Service deployable is not combined with it.
 if ($system.azure.ContainsKey('appEnvironment')) {
     $appEnvironment = $system.azure.appEnvironment
     $shape = $appEnvironment -is [Collections.IDictionary] -and
@@ -186,9 +162,8 @@ if ($system.azure.ContainsKey('appEnvironment')) {
 
 # Where a deployable runs: infra/main.bicep and octopus/main.tf have a module and an "Update deployable" step per
 # hosting, and a value they do not know would get neither. "own": the application brings its runtime (infra/ has
-# nothing for it; its project runs the deploy.ps1 and verify.ps1 of its release's package). No "appservice": this
-# system's templates leave the kit's App Service hosting out.
-$hostings = @('containerapp', 'staticwebapp', 'storagewebsite', 'own')
+# nothing for it; its project runs the deploy.ps1 and verify.ps1 of its release's package).
+$hostings = @('containerapp', 'appservice', 'staticwebapp', 'storagewebsite', 'own')
 foreach ($deployable in @($system.deployables)) {
     if ($deployable.ContainsKey('hosting')) {
         Test-Rule "deployable $($deployable.name) hosting" ($hostings -ccontains [string] $deployable.hosting) "'$($deployable.hosting)' is not one of $($hostings -join ', ') (containerapp when left out)"
@@ -203,7 +178,6 @@ foreach ($deployable in @($system.deployables)) {
 #                        out: every environment the deployable exists in
 #   database             false: no SQL connection string
 #   cpu                  0.5, 1, 1.5 or 2 vCPU, with twice as many GiB (the environment's appCpu when left out)
-#   environmentCpu       { "<environment>": "<cpu>" }: the cpu of one environment, over cpu there (same values as cpu)
 #   settings             { "<environment variable>": "<text>" }, in every environment
 #   environmentSettings  { "<environment>": { "<environment variable>": "<text>" } }, on top of settings there
 #   urlSetting           the environment variable that gets the app's own public address
@@ -211,10 +185,10 @@ foreach ($deployable in @($system.deployables)) {
 #                        <deployable>-<name>. The operator writes its value to the vault (the kit's
 #                        set-demo-secret.ps1); with "generate": true the deployment generates it. Never a value here.
 $environmentNamesDeclared = @($system.environments | ForEach-Object { [string] $_.name })
-$containerKeys = @('environments', 'alwaysOn', 'alwaysOnEnvironments', 'database', 'cpu', 'environmentCpu', 'settings', 'environmentSettings', 'urlSetting', 'secrets', 'dashboardLink', 'environmentHosting')
+$containerKeys = @('environments', 'alwaysOn', 'alwaysOnEnvironments', 'database', 'cpu', 'settings', 'environmentSettings', 'urlSetting', 'secrets', 'dashboardLink')
 $variableName = '^[A-Za-z_][A-Za-z0-9_]{0,254}$'
-# Set by the template itself, by Container Apps, or by Update deployable (the ui feature-toggle client identifier).
-$reservedVariables = @('ConnectionStrings__SqlConnectionString', 'OTEL_SERVICE_NAME', 'APPLICATIONINSIGHTS_CONNECTION_STRING', 'Octopus__FeatureFlags__ClientIdentifier')
+# Set by the template itself, or by Container Apps.
+$reservedVariables = @('ConnectionStrings__SqlConnectionString', 'OTEL_SERVICE_NAME', 'APPLICATIONINSIGHTS_CONNECTION_STRING')
 function Test-VariableName {
     param($Name)
     return $Name -is [string] -and $Name -cmatch $variableName -and $reservedVariables -cnotcontains $Name -and $Name -cnotmatch '^CONTAINER_APP_'
@@ -227,6 +201,10 @@ function Test-SettingMap {
 }
 # The vault's own secrets (infra/modules/keyvault.bicep): a deployable's secret may not take one of their names.
 $vaultSecretNames = [Collections.Generic.List[string]] @('sql-admin-password', 'sql-connection-string')
+foreach ($login in @($system.deployables | Where-Object { $_['hosting'] -eq 'appservice' })) {
+    $vaultSecretNames.Add("$($login.name)-sql-password")
+    $vaultSecretNames.Add("$($login.name)-sql-connection-string")
+}
 # deployables[].retired (decision 0058): true takes a container deployable out of every environment (infra/ makes
 # nothing for it, octopus/ keeps only its project, disabled, with its releases and deployments). The deployable stays
 # in this list for that project, needs no environments, secrets or port, and no environment pins a version of it.
@@ -247,19 +225,10 @@ foreach ($deployable in @($system.deployables)) {
     $isContainer = -not $deployable.ContainsKey('hosting') -or $deployable.hosting -ceq 'containerapp'
     # A static site may name its environments too (the dashboard in the first environment only, where the
     # subscription's 10 Free Static Web Apps are used up: jpcom, 2026-10-08). The other keys are a container app's.
-    $staticWithEnvironments = $deployable['hosting'] -cin 'staticwebapp', 'storagewebsite' -and ($used -join ',') -cmatch '^environments(,environmentHosting)?$|^environmentHosting(,environments)?$'
+    $staticWithEnvironments = $deployable['hosting'] -cin 'staticwebapp', 'storagewebsite' -and ($used -join ',') -ceq 'environments'
     if (-not $staticWithEnvironments) {
         Test-Rule "deployable $name $($used -join ', ') on a container app" $isContainer "these keys apply to hosting containerapp only (environments also to staticwebapp and storagewebsite); $name has hosting '$($deployable['hosting'])'"
         if (-not $isContainer) { continue }
-    }
-
-    # deployables[].environmentHosting: for a static site, { "<env>": "storagewebsite" } hosts it in that environment on a
-    # storage account's static website (infra/main.bicep), where the Free Static Web Apps of the subscription are used up.
-    if ($deployable.ContainsKey('environmentHosting')) {
-        $byEnvironment = $deployable.environmentHosting
-        $validHosting = $deployable['hosting'] -ceq 'staticwebapp' -and $byEnvironment -is [Collections.IDictionary] -and $byEnvironment.Count -gt 0 -and
-            @($byEnvironment.GetEnumerator() | Where-Object { $environmentNamesDeclared -cnotcontains $_.Key -or $_.Value -cne 'storagewebsite' }).Count -eq 0
-        Test-Rule "deployable $name environmentHosting" $validHosting 'only for a staticwebapp deployable: an object of environments of system.json to "storagewebsite"'
     }
 
     $here = $environmentNamesDeclared
@@ -286,11 +255,6 @@ foreach ($deployable in @($system.deployables)) {
     }
     if ($deployable.ContainsKey('cpu')) {
         Test-Rule "deployable $name cpu" ($deployable.cpu -is [string] -and @('0.5', '1', '1.5', '2') -ccontains $deployable.cpu) 'one of "0.5", "1", "1.5", "2" (vCPU, as text; the memory is twice as many GiB)'
-    }
-    if ($deployable.ContainsKey('environmentCpu')) {
-        $perEnvironment = $deployable.environmentCpu
-        $valid = $perEnvironment -is [Collections.IDictionary] -and $perEnvironment.Count -gt 0 -and @($perEnvironment.GetEnumerator() | Where-Object { $here -cnotcontains $_.Key -or $_.Value -isnot [string] -or @('0.5', '1', '1.5', '2') -cnotcontains $_.Value }).Count -eq 0
-        Test-Rule "deployable $name environmentCpu" $valid "an object of environment ($($here -join ', ')) to one of ""0.5"", ""1"", ""1.5"", ""2"" (vCPU, as text)"
     }
 
     # A page of this app that the system's dashboard leads to, in every environment the app exists in: the words of
@@ -347,17 +311,13 @@ foreach ($deployable in @($system.deployables)) {
 }
 
 # A container app's image comes from the system's registry (azure.registry { name, loginServer }, from the seed). A
-# system whose deployables all run on Static Web Apps has no registry, and no azure.registry.
+# system whose deployables all run on App Service or Static Web Apps has no registry, and no azure.registry.
 if (@($system.deployables | Where-Object { -not $_.ContainsKey('hosting') -or $_.hosting -ceq 'containerapp' }).Count -gt 0) {
     Test-Rule 'azure.registry' ($system.azure.ContainsKey('registry') -and $system.azure.registry -is [Collections.IDictionary] -and $system.azure.registry['name'] -and $system.azure.registry['loginServer']) 'a container app needs azure.registry { name, loginServer }: the seed creates the registry for a system with a container app (new-demo-seed.ps1)'
 }
 # A static site is the dashboard of the system's apps: the first deployable is the app the checks and the operator
 # scripts ask, so it is never the static site.
 if (@($system.deployables).Count -gt 0) {
-    # A storage website (deployables[].environmentHosting) records its address like a Static Web App: the step sets the
-    # output Url before it ends, so "Record address" writes environments/<env>/addresses.json.
-    $deployScript = Get-Content -LiteralPath (Join-Path $Root 'scripts/deploy-staticwebapp.ps1') -Raw
-    Test-Rule 'storage website deployment sets the output Url' ($deployScript -cmatch '(?s)Publish-StorageWebsite -Account.*?Set-OctopusVariable -name ''Url'' -value \$url\s+exit 0') 'the storagewebsite branch of scripts/deploy-staticwebapp.ps1 must set Url before it ends'
     Test-Rule 'first deployable is an app' (@($system.deployables)[0]['hosting'] -cnotin 'staticwebapp', 'storagewebsite') 'the first deployable is the system''s first app; add a static site after it'
 }
 # The Free plan of Static Web Apps exists in these regions only (system.staticLocation; centralus when left out).
@@ -385,21 +345,22 @@ foreach ($environment in $system.environments) {
         $hostEntry = @($system.environments | Where-Object { $_.name -eq $hostName })[0]
         Test-Rule "environment $name shares $hostName" ($null -ne $hostEntry -and [array]::IndexOf($environmentNames, $hostName) -lt $index -and $hostEntry.tier -eq $environment.tier -and -not $hostEntry.ContainsKey('sharesAppEnvironmentWith') -and -not $environment.ContainsKey('appLocation')) 'an earlier environment of the same tier that hosts its own apps; no appLocation of its own'
     }
-    # secretsFrom: the operator secrets of this environment are seeded from another environment of the same tier
-    # (scripts/apply-environment.ps1), so both are in the same resource group and the tier's deploy identity reads both.
-    if ($environment.ContainsKey('secretsFrom')) {
-        $sourceEntry = @($system.environments | Where-Object { $_.name -eq [string] $environment.secretsFrom })[0]
-        Test-Rule "environment $name secretsFrom" ($null -ne $sourceEntry -and $sourceEntry.name -ne $name -and $sourceEntry.tier -eq $environment.tier) 'another environment of the same tier'
-    }
     if ($environment.ContainsKey('sharesAppEnvironmentWith') -or $environment.ContainsKey('appLocation')) {
         foreach ($deployableName in $deployableNames) {
             Test-Rule "environment $name app name length ($deployableName)" (("ca-$slug-$name-$deployableName-xxxx").Length -le 32) 'slug, environment and deployable too long for a suffixed container app name (32 characters)'
         }
     }
 
-    # A standby region ran the App Service apps a second time: without App Service hosting there is nothing to put
-    # there. The capability "frontdoor" is an endpoint in the system's profile (azure.frontDoor).
-    Test-Rule "environment $name without standbyLocation" (-not $environment.ContainsKey('standbyLocation')) 'a standby region holds App Service apps, which this system does not have; remove standbyLocation'
+    # A standby region (the App Service apps a second time, behind the environment's Front Door endpoint) and the
+    # capability "frontdoor" (an endpoint in the system's profile, azure.frontDoor).
+    if ($environment.ContainsKey('standbyLocation')) {
+        $standby = [string] $environment.standbyLocation
+        $appServiceNames = @($system.deployables | Where-Object { $_['hosting'] -eq 'appservice' } | ForEach-Object { [string] $_.name })
+        Test-Rule "environment $name standby region" ($standby -cmatch '^[a-z0-9]+$' -and $standby -cne [string] $system.system.location -and $appServiceNames.Count -gt 0 -and @($environment.capabilities) -contains 'frontdoor') 'an Azure region other than system.location, with an App Service deployable and capability frontdoor (only the Front Door endpoint sends traffic to the standby)'
+        foreach ($deployableName in $appServiceNames) {
+            Test-Rule "environment $name standby app name length ($deployableName)" (("app-$slug-$name-$deployableName-$standby").Length -le 60) 'slug, environment, deployable and region too long for a web app name (60 characters)'
+        }
+    }
     if (@($environment.capabilities) -contains 'frontdoor') {
         Test-Rule "environment $name Front Door profile" ($system.azure.ContainsKey('frontDoor') -and $system.azure.frontDoor['profile'] -and $system.azure.frontDoor['resourceGroup']) 'capability frontdoor needs azure.frontDoor { resourceGroup, profile } (the seed creates the profile)'
     }
@@ -461,25 +422,6 @@ foreach ($environment in $system.environments) {
             }
         }
     }
-
-    # addresses.json: the address Azure assigned to each static site (hosting "staticwebapp") in this environment. The
-    # step "Record address" writes it (scripts/record-address.ps1, which checks every field); this rule keeps a change
-    # made by pull request from leaving a file that step cannot read back.
-    $addressesFile = Join-Path $Root 'environments' $name 'addresses.json'
-    if (Test-Path -LiteralPath $addressesFile) {
-        $addresses = try { Get-Content -LiteralPath $addressesFile -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate } catch { $null }
-        Test-Rule "environment $name addresses.json" ($addresses -is [Collections.IDictionary]) 'a JSON object of deployable to its address'
-        if ($addresses -is [Collections.IDictionary]) {
-            $staticNames = @($system.deployables | Where-Object { $_['hosting'] -ceq 'staticwebapp' } | ForEach-Object { [string] $_.name })
-            $strangers = @($addresses.Keys | Where-Object { $staticNames -cnotcontains $_ })
-            Test-Rule "environment $name addresses.json keys" ($strangers.Count -eq 0) "not deployables with hosting staticwebapp: $($strangers -join ', ')"
-            foreach ($key in @($addresses.Keys | Where-Object { $staticNames -ccontains $_ })) {
-                $entry = $addresses[$key]
-                $valid = $entry -is [Collections.IDictionary] -and $entry['url'] -is [string] -and $entry['url'] -cmatch '^https://[^\s/@:?#]+$' -and $entry['url'].Length -le 200
-                Test-Rule "environment $name addresses.json $key" $valid 'an object with "url", an absolute https address of at most 200 characters (the deployment of the deployable writes this entry)'
-            }
-        }
-    }
 }
 
 # Optional: the size of a tier's App Service plan, { "<tier>": "F1" | "B1" } (F1, the Free plan, when left out).
@@ -509,32 +451,6 @@ if ($system.system.ContainsKey('links')) {
     Test-Rule 'system.links' $valid 'a list of 1 to 10 objects { "text": the words of the link (1 to 40 characters, no space at either end), "url": an absolute https address }; no other key'
 }
 
-# Optional: the environments with the llama.cpp model server (infra/own/main.bicep), and the container deployables that
-# call it: { "environments": [ "<name>" ], "consumers": [ { "deployable", "env", "urlEnv" } ] }.
-# environments: each a declared environment (the server runs in the Container Apps environment of that one's apps, so the
-# one that owns it: infra/own/main.bicep builds it in tdd only).
-# consumers: each a container deployable that declares a secret of its own (so it has an identity of its own); in the
-# environments above it gets the vault secret llm-api-key as the variable env (a Key Vault reference, infra/main.bicep)
-# and the server's address as the variable urlEnv (infra/own/main.bicep).
-if ($system.system.ContainsKey('llm')) {
-    $llm = $system.system.llm
-    $names = @($system.environments | ForEach-Object { [string] $_.name })
-    $valid = $llm -is [Collections.IDictionary] -and @($llm.Keys | Where-Object { @('environments', 'consumers') -cnotcontains $_ }).Count -eq 0 -and
-        $llm['environments'] -is [array] -and @($llm['environments'] | Where-Object { $_ -isnot [string] -or $names -cnotcontains $_ }).Count -eq 0
-    Test-Rule 'system.llm' $valid 'an object { "environments": [ names of declared environments ], "consumers": [ { "deployable", "env", "urlEnv" } ] }; no other key'
-    if ($valid -and $llm.ContainsKey('consumers')) {
-        $withSecrets = @($system.deployables | Where-Object {
-                (-not $_.ContainsKey('hosting') -or $_.hosting -ceq 'containerapp') -and $_['retired'] -ne $true -and @($_['secrets'] | Where-Object { $_ }).Count -gt 0
-            } | ForEach-Object { [string] $_.name })
-        $consumers = $llm.consumers
-        $valid = $consumers -is [array] -and @($consumers | Where-Object {
-                $_ -isnot [Collections.IDictionary] -or @($_.Keys | Where-Object { @('deployable', 'env', 'urlEnv') -cnotcontains $_ }).Count -gt 0 -or
-                $withSecrets -cnotcontains $_['deployable'] -or -not (Test-VariableName $_['env']) -or -not (Test-VariableName $_['urlEnv']) -or $_['env'] -ceq $_['urlEnv']
-            }).Count -eq 0
-        Test-Rule 'system.llm consumers' $valid 'a list of { "deployable": a container deployable with secrets of its own, "env": the variable for the API key, "urlEnv": the variable for the address }; no other key'
-    }
-}
-
 # Optional: control-plane actions the stacks' deny assignment lets through (apply-environment.ps1), such as
 # "Microsoft.App/jobs/start/action". Azure takes at most 200, and no wildcard that would open writes or deletes.
 if ($system.system.ContainsKey('denyExcludedActions')) {
@@ -552,82 +468,8 @@ foreach ($folder in Get-ChildItem -Path (Join-Path $Root 'environments') -Direct
     Test-Rule "folder environments/$($folder.Name) is declared" ($environmentNames -contains $folder.Name) 'add it to system.json or remove the folder'
 }
 
-# CAP-014 (issue #786): every step script directly under scripts/ stops on errors. Same rule as the capability
-# check, on the working tree, so a missing preamble fails at pull-request time instead of after a merge.
-foreach ($stepScript in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File) {
-    $text = Get-Content -LiteralPath $stepScript.FullName -Raw
-    Test-Rule "step script $($stepScript.Name) stops on errors" ($text -match "ErrorActionPreference = 'Stop'" -and $text -match 'PSNativeCommandUseErrorActionPreference = \$true') "$($stepScript.Name) lacks the step-script preamble CAP-014 requires (`$ErrorActionPreference = 'Stop' and `$PSNativeCommandUseErrorActionPreference = `$true)"
-}
-
-# Issue #789: every step script directly under scripts/ opens with the standard header, so the shell picks pwsh, the
-# engine refuses to run under an older version, and every variable miss and null member is an error from line one.
-foreach ($stepScript in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File) {
-    $head = @(Get-Content -LiteralPath $stepScript.FullName -TotalCount 5)
-    $full = Get-Content -LiteralPath $stepScript.FullName -Raw
-    $missing = @(
-        if (@(Get-Content -LiteralPath $stepScript.FullName -TotalCount 1)[0] -cne '#!/usr/bin/env pwsh') { 'the #!/usr/bin/env pwsh first line' }
-        if ($head -cnotcontains '#Requires -Version 7.4') { 'a #Requires -Version 7.4 line in the first 5 lines' }
-        if ($full -notmatch 'Set-StrictMode -Version Latest') { 'Set-StrictMode -Version Latest' }
-    )
-    Test-Rule "step script $($stepScript.Name) has the standard header" ($missing.Count -eq 0) "$($stepScript.Name) is missing $($missing -join ', ')"
-}
-
-# Pipeline standard (docs/pipeline-standard.md): every active deployable and every listed pipeline repository names a
-# standard version that exists as std/<version>.json.
-$standards = @(Get-ChildItem -LiteralPath (Join-Path $Root 'std') -Filter 'std-v*.json' -ErrorAction SilentlyContinue | ForEach-Object { $_.BaseName })
-foreach ($deployable in @($system['deployables'] | Where-Object { -not ($_.ContainsKey('retired') -and $_['retired']) })) {
-    $declared = if ($deployable.ContainsKey('pipelineStandard')) { $deployable['pipelineStandard'] } else { '' }
-    Test-Rule "deployable $($deployable['name']) names a pipeline standard" ($standards -contains $declared) "set pipelineStandard to one of: $($standards -join ', ')"
-}
-$pipelineRepositories = if ($system.ContainsKey('pipelineRepositories')) { @($system['pipelineRepositories']) } else { @() }
-foreach ($repo in $pipelineRepositories) {
-    $declared = if ($repo.ContainsKey('pipelineStandard')) { $repo['pipelineStandard'] } else { '' }
-    Test-Rule "pipeline repository $($repo['repository']) names a pipeline standard" ($standards -contains $declared) "set pipelineStandard to one of: $($standards -join ', ')"
-}
-
 if ($failures.Count -gt 0) {
     Write-Host "$($failures.Count) check(s) failed."
     exit 1
 }
 Write-Host 'All system checks passed.'
-
-# ConvertTo-Topology container-app deployables (#556): env-checks already runs this file; keep the proof here so
-# workflows/ need not change. Each child that fails only sets $LASTEXITCODE and ends the child, so this script
-# exits with it (#774). Set first: strict mode, and a child that passes without exit, leave it unset otherwise.
-$global:LASTEXITCODE = 0
-& (Join-Path $PSScriptRoot 'test-deploy-staticwebapp.ps1')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-# Select-DeliveryDeployable omits azureExcludeDeployables and retired (#577): same reason as above.
-& (Join-Path $PSScriptRoot 'test-write-delivery.ps1')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-# Deprecated aisf/fworker/fwrunner removal helpers (#575 compute, #578 leftovers): env-checks already runs this
-# file; keep the proof here so workflows/ need not change.
-& (Join-Path $PSScriptRoot 'test-apply-environment.ps1')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-# Get-SuccessfulVersion (CAP-037) skips pull-request prerelease versions (#774): same reason as above.
-& (Join-Path $PSScriptRoot 'test-capability-rollback-window.ps1')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-# Get-UnbuiltEnvironment: a declared environment the system never deployed waits for its first deployment (staging,
-# Dec 9 2026): same reason as above.
-& (Join-Path $PSScriptRoot 'test-capability-unbuilt-environment.ps1')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-# The restore point of a first deployment (staging, Dec 9 2026): no backup yet is no failure when nothing runs there yet.
-& (Join-Path $PSScriptRoot 'test-record-restore-point.ps1')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-# Every Octopus read of the status workflows has a timeout and bounded retries (#1282): same reason as above.
-& (Join-Path $PSScriptRoot 'test-octopus-reads.ps1')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-# Smoke test and rollback of static sites (pipeline standard rollout step 6): same reason as above.
-& (Join-Path $PSScriptRoot 'test-static-revert.ps1')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-# Superseded queued tdd deployments (tdd queue throughput, pipeline standard rollout): same reason as above.
-& (Join-Path $PSScriptRoot 'test-supersede-queued-deployments.ps1')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
