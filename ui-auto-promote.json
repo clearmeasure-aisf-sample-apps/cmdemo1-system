@@ -1,0 +1,1058 @@
+{
+  "dashboard/env-tdd": [
+    {
+      "at": "2026-12-11T12:50:20.9169275Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T13:44:04.5068944Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T14:44:23.2504215Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T15:43:43.9265595Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T16:45:45.5284914Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T17:41:37.4406686Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T18:44:41.8807276Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T19:41:15.4877646Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T20:47:06.0720659Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T21:46:20.7813139Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T22:46:54.8272012Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T23:41:10.7923637Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T01:01:06.3274508Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T01:54:32.9247617Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T02:47:15.6057238Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T04:02:49.5817160Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T04:45:57.6193815Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T05:49:34.6746356Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T06:53:18.6185834Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T07:42:55.3455051Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T08:49:45.3006010Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T09:41:58.7057541Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T10:41:18.6784899Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T11:42:02.2017879Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T12:47:12.3870250Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    }
+  ],
+  "ui/Deployments-61489": [
+    {
+      "status": "Healthy",
+      "at": "2026-12-11T05:44:35.3459116Z"
+    }
+  ],
+  "ui/Deployments-61572": [
+    {
+      "status": "Healthy",
+      "at": "2026-12-12T01:00:50.2648361Z"
+    }
+  ],
+  "ui/Deployments-61568": [
+    {
+      "at": "2026-12-11T22:41:19.3347622Z",
+      "status": "Healthy"
+    },
+    {
+      "at": "2026-12-11T22:46:19.4805625Z",
+      "status": "Healthy"
+    },
+    {
+      "at": "2026-12-11T23:40:49.5459855Z",
+      "status": "Healthy"
+    }
+  ],
+  "dashboard/env-staging": [
+    {
+      "at": "2026-12-11T12:50:21.8249287Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T13:44:05.0253174Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T14:44:23.8101036Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T15:43:44.7251156Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T16:45:46.2106828Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T17:41:37.9180800Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T18:44:42.7437948Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T19:41:15.9617290Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T20:47:06.5874000Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T21:46:21.4149306Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T22:46:55.6626115Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T23:41:11.3394446Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T01:01:06.7535178Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T01:54:33.7839677Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T02:47:16.5429083Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T04:02:50.2368307Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T04:45:58.7524933Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T05:49:35.6715045Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T06:53:19.1570947Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T07:42:55.8302164Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T08:49:45.8322686Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T09:41:59.4834534Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T10:41:19.3577201Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T11:42:03.0368971Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T12:47:13.0416554Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    }
+  ],
+  "ui/Deployments-61594": [
+    {
+      "status": "Healthy",
+      "at": "2026-12-12T05:49:19.5597983Z"
+    }
+  ],
+  "ui/Deployments-61578": [
+    {
+      "status": "Healthy",
+      "at": "2026-12-12T01:48:45.9532446Z"
+    },
+    {
+      "status": "Healthy",
+      "at": "2026-12-12T01:53:46.7098957Z"
+    }
+  ],
+  "ui/Deployments-61596": [
+    {
+      "at": "2026-12-12T07:42:38.4039233Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/Deployments-61565": [
+    {
+      "at": "2026-12-11T22:46:39.4542662Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/env-uat": [
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T12:49:48.5606581Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T13:43:58.0218093Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T14:44:17.3153576Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T15:43:38.2480347Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T16:45:07.0739062Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T17:41:33.479488Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T18:44:36.5531925Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T19:41:09.9089198Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T20:41:36.8101641Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T21:40:52.0108538Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T21:40:59.5216233Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T21:45:58.2993322Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T22:41:11.0244454Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-11T23:40:42.1181863Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-12T01:00:12.8584506Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-12T01:00:50.2648361Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "",
+      "at": "2026-12-12T01:48:12.6072967Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-12T02:46:10.6847029Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T03:46:25.8890106Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T03:47:05.1396846Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T03:51:32.9811087Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T04:44:57.6784259Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T04:45:35.1721461Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T05:43:25.6043374Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T06:52:16.412644Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T07:42:24.3261937Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T07:42:38.4039233Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T08:43:51.6262807Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T09:41:54.4930772Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T10:41:13.5159889Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T11:41:57.9827941Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T12:46:41.9813107Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/Deployments-61595": [
+    {
+      "at": "2026-12-12T05:43:37.882957Z",
+      "status": "Healthy"
+    },
+    {
+      "at": "2026-12-12T05:48:33.7404223Z",
+      "status": "Healthy"
+    },
+    {
+      "at": "2026-12-12T06:52:56.0726366Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/Deployments-61590": [
+    {
+      "at": "2026-12-12T03:47:05.1396846Z",
+      "status": "Healthy"
+    },
+    {
+      "at": "2026-12-12T03:51:32.9811087Z",
+      "status": "Healthy"
+    },
+    {
+      "at": "2026-12-12T04:45:35.1721461Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/Deployments-61563": [
+    {
+      "status": "Healthy",
+      "at": "2026-12-11T20:41:46.5063157Z"
+    },
+    {
+      "status": "Healthy",
+      "at": "2026-12-11T20:46:43.4689677Z"
+    }
+  ],
+  "ui/Deployments-61494": [
+    {
+      "at": "2026-12-11T03:47:15.9080163Z",
+      "status": "Healthy"
+    },
+    {
+      "at": "2026-12-11T03:51:46.3633119Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/Deployments-61598": [
+    {
+      "status": "Healthy",
+      "at": "2026-12-12T08:44:01.6291116Z"
+    },
+    {
+      "status": "Healthy",
+      "at": "2026-12-12T08:49:00.4088595Z"
+    }
+  ],
+  "ui/env-tdd": [
+    {
+      "commit": "",
+      "at": "2026-12-11T12:49:18.4637023Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T13:43:55.9589394Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T14:44:15.8040666Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T15:43:36.3437121Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T16:44:37.3864003Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T17:41:33.0814631Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T18:44:34.8027405Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T19:41:09.4154764Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T20:41:36.3342413Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T20:41:46.5063157Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T20:46:43.4689677Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-11T21:40:51.460858Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-11T22:41:09.1115079Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-11T22:46:39.4542662Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "fbcdc2160446c98618a19a33d6232a38bd4ea2f5",
+      "at": "2026-12-11T23:40:41.6323299Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "fbcdc2160446c98618a19a33d6232a38bd4ea2f5",
+      "at": "2026-12-12T00:59:42.5296968Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "",
+      "at": "2026-12-12T01:47:42.0820662Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T02:45:45.367598Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T02:46:49.0637714Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "de36191b8f0a3402635f94aa762f83d70c916414",
+      "at": "2026-12-12T03:46:00.8897044Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T04:44:55.7101824Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T05:43:23.7858375Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T05:49:19.5597983Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T06:51:46.180314Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T07:42:24.0768813Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T08:43:49.9377757Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T09:41:54.0212808Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T10:41:13.0188299Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T11:41:57.3963431Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T12:46:16.5701621Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/Deployments-61480": [
+    {
+      "at": "2026-12-11T01:00:48.866136Z",
+      "status": "Healthy"
+    },
+    {
+      "at": "2026-12-11T01:05:16.5147402Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/Deployments-61507": [
+    {
+      "status": "Healthy",
+      "at": "2026-12-11T07:44:03.8438667Z"
+    },
+    {
+      "status": "Healthy",
+      "at": "2026-12-11T07:48:59.7215921Z"
+    }
+  ],
+  "ui/Deployments-61504": [
+    {
+      "at": "2026-12-11T06:56:07.4451189Z",
+      "status": "Healthy"
+    },
+    {
+      "at": "2026-12-11T07:00:35.4054315Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/Deployments-61579": [
+    {
+      "at": "2026-12-12T02:46:49.0637714Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/Deployments-61485": [
+    {
+      "status": "Healthy",
+      "at": "2026-12-11T01:49:32.7334495Z"
+    },
+    {
+      "status": "Healthy",
+      "at": "2026-12-11T01:54:31.6100495Z"
+    }
+  ],
+  "ui/Deployments-61478": [
+    {
+      "at": "2026-12-10T23:41:31.9425799Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/env-staging": [
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T12:50:18.5203849Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T13:43:59.7108361Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T14:44:18.9034647Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T15:43:40.3398102Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "",
+      "at": "2026-12-11T16:45:40.9142583Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T17:41:33.9257807Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T18:44:38.2935097Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T19:41:11.6617053Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T20:41:37.2607489Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "07844c302dacb89ce4848ab021989375ca406dd1",
+      "at": "2026-12-11T21:40:52.5541912Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T22:41:12.9956851Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T22:41:19.3347622Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T22:46:19.4805625Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T23:40:42.6471252Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-11T23:40:49.5459855Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "f78d22dc01e69fa5e401756763faa2ee3375aa0b",
+      "at": "2026-12-12T01:00:41.1902605Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-12T01:48:39.9319381Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-12T01:48:45.9532446Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-12T01:53:46.7098957Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-12T02:46:38.8056998Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-12T03:46:55.3784889Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ef409630d61e027ddc72f75580c97b8792f68a39",
+      "at": "2026-12-12T04:45:24.6215564Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T05:43:27.3602088Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T05:43:37.882957Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T05:48:33.7404223Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "",
+      "at": "2026-12-12T06:52:47.0484774Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T06:52:56.0726366Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "2aea1cad4baeafda4a0c2f73ecf9a34c59490c76",
+      "at": "2026-12-12T07:42:26.0107723Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T08:43:53.4987767Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T08:44:01.6291116Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T08:49:00.4088595Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T09:41:54.9286688Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T10:41:14.0888136Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T11:41:58.5033849Z",
+      "status": "Healthy"
+    },
+    {
+      "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+      "at": "2026-12-12T12:47:09.1212767Z",
+      "status": "Healthy"
+    }
+  ],
+  "ui/Deployments-61498": [
+    {
+      "status": "Healthy",
+      "at": "2026-12-11T04:47:03.2797468Z"
+    },
+    {
+      "status": "Healthy",
+      "at": "2026-12-11T04:52:00.7925734Z"
+    }
+  ],
+  "ui/Deployments-61566": [
+    {
+      "at": "2026-12-11T21:40:59.5216233Z",
+      "status": "Healthy"
+    },
+    {
+      "at": "2026-12-11T21:45:58.2993322Z",
+      "status": "Healthy"
+    }
+  ],
+  "dashboard/env-uat": [
+    {
+      "at": "2026-12-11T12:50:21.0492580Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T13:44:04.6145927Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T14:44:23.6663359Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T15:43:44.2605643Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T16:45:45.8593721Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T17:41:37.5478813Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T18:44:42.2464694Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T19:41:15.6051898Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T20:47:06.1732609Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T21:46:20.9571832Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T22:46:54.9456975Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-11T23:41:10.9026695Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T01:01:06.4140960Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T01:54:33.3157936Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T02:47:16.2109221Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T04:02:49.7608512Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T04:45:58.0400458Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T05:49:35.2117723Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T06:53:18.7272776Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T07:42:55.7606612Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T08:49:45.4691529Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T09:41:59.0815823Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T10:41:18.8643729Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T11:42:02.5622153Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    },
+    {
+      "at": "2026-12-12T12:47:12.6541836Z",
+      "status": "Healthy",
+      "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017"
+    }
+  ]
+}
