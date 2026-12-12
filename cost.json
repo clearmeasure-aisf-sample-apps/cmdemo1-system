@@ -1,0 +1,112 @@
+{
+  "generated": "2026-12-12T06:52:14Z",
+  "currency": "USD",
+  "asOf": "2026-12-11",
+  "system": {
+    "yesterday": 3.29,
+    "last7Days": 147.8,
+    "monthToDate": 176.75
+  },
+  "environments": [
+    {
+      "name": "tdd",
+      "yesterday": 0.94,
+      "last7Days": 23.66,
+      "monthToDate": 29.73,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 16.81
+        },
+        {
+          "name": "Azure Front Door Service",
+          "monthToDate": 6.94
+        },
+        {
+          "name": "Log Analytics",
+          "monthToDate": 4.15
+        }
+      ]
+    },
+    {
+      "name": "uat",
+      "yesterday": 0.67,
+      "last7Days": 13.49,
+      "monthToDate": 18.42,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 14.18
+        },
+        {
+          "name": "Log Analytics",
+          "monthToDate": 2.46
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 1.77
+        }
+      ]
+    },
+    {
+      "name": "staging",
+      "yesterday": 0.76,
+      "last7Days": 1.66,
+      "monthToDate": 1.66,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 1.08
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 0.33
+        },
+        {
+          "name": "Log Analytics",
+          "monthToDate": 0.26
+        }
+      ]
+    },
+    {
+      "name": "prod",
+      "yesterday": 0.71,
+      "last7Days": 12.22,
+      "monthToDate": 17.29,
+      "topServices": [
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 11.67
+        },
+        {
+          "name": "Log Analytics",
+          "monthToDate": 3.82
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 1.77
+        }
+      ]
+    },
+    {
+      "name": "shared",
+      "yesterday": 0.21,
+      "last7Days": 96.77,
+      "monthToDate": 109.65,
+      "topServices": [
+        {
+          "name": "Log Analytics",
+          "monthToDate": 68.68
+        },
+        {
+          "name": "Azure Container Apps",
+          "monthToDate": 30.64
+        },
+        {
+          "name": "SQL Database",
+          "monthToDate": 7.5
+        }
+      ]
+    }
+  ]
+}
