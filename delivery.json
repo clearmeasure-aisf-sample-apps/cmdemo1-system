@@ -1,0 +1,354 @@
+{
+  "generated": "2026-12-26T23:54:22Z",
+  "environments": [
+    {
+      "name": "tdd",
+      "deployables": [
+        {
+          "name": "ui",
+          "version": "2.4.3383",
+          "deployedAt": "2026-12-26T22:22:28Z",
+          "signedOffBy": null,
+          "reason": null,
+          "lastPersonSignOff": null,
+          "commit": "2d093813e14dc4702026996611a8b7c2fe9e9016",
+          "commitAt": "2026-12-26T22:01:30Z",
+          "leadTimeHours": 0.3,
+          "behindFirst": {
+            "versions": 0,
+            "days": 0
+          },
+          "deploymentsLast7Days": 1,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-ui/deployments/releases/2.4.3383"
+        },
+        {
+          "name": "dashboard",
+          "version": "1.0.2675",
+          "deployedAt": "2026-12-26T21:11:40Z",
+          "signedOffBy": null,
+          "reason": null,
+          "lastPersonSignOff": null,
+          "commit": "6eb560370d40a451cbade06885715f5fa9551b95",
+          "commitAt": "2026-12-26T20:58:53Z",
+          "leadTimeHours": 0.2,
+          "behindFirst": {
+            "versions": 0,
+            "days": 0
+          },
+          "deploymentsLast7Days": 1,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-dashboard/deployments/releases/1.0.2675"
+        },
+        {
+          "name": "system",
+          "version": "1.0.348",
+          "deployedAt": "2026-12-26T21:54:25Z",
+          "signedOffBy": null,
+          "reason": null,
+          "lastPersonSignOff": null,
+          "commit": "09775cace83d9b73a1ed37492b1614dd174f4ee8",
+          "commitAt": "2026-12-26T21:44:49Z",
+          "leadTimeHours": 0.2,
+          "behindFirst": {
+            "versions": 0,
+            "days": 0
+          },
+          "deploymentsLast7Days": 1,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-system/deployments/releases/1.0.348"
+        }
+      ],
+      "health": {
+        "last24Hours": {
+          "reports": 24,
+          "healthy": 24
+        },
+        "last7Days": {
+          "reports": 104,
+          "healthy": 104
+        },
+        "lastFailure": null,
+        "containerApps": [
+          {
+            "name": "ui",
+            "last": {
+              "result": "healthy",
+              "at": "2026-12-26T23:37:34Z"
+            },
+            "last24Hours": {
+              "reports": 24,
+              "healthy": 24
+            },
+            "last7Days": {
+              "reports": 104,
+              "healthy": 104
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "uat",
+      "deployables": [
+        {
+          "name": "ui",
+          "version": "2.4.3383",
+          "deployedAt": "2026-12-26T23:49:33Z",
+          "signedOffBy": "cmdemo1-github",
+          "reason": "Auto-promoted after 60 minutes: pipeline change accepted (owner rule 2026-10-14), master green, no other flag; checks green (69 passed), deployment and health ok in tdd, no Hold label; run https://github.com/clearmeasure-aisf-sample-apps/cmdemo1-system/actions/runs/52026332528",
+          "lastPersonSignOff": null,
+          "commit": "2d093813e14dc4702026996611a8b7c2fe9e9016",
+          "commitAt": "2026-12-26T22:01:30Z",
+          "leadTimeHours": 1.8,
+          "behindFirst": {
+            "versions": 0,
+            "days": 0
+          },
+          "deploymentsLast7Days": 1,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-ui/deployments/releases/2.4.3383"
+        },
+        {
+          "name": "dashboard",
+          "version": "1.0.2675",
+          "deployedAt": "2026-12-26T21:52:03Z",
+          "signedOffBy": "cmdemo1-github",
+          "reason": "Auto-promoted after 60 minutes: pipeline change accepted (owner rule 2026-10-14), master green, no other flag; checks green (13 passed), deployment and health ok in tdd, no Hold label; run https://github.com/clearmeasure-aisf-sample-apps/cmdemo1-system/actions/runs/52012678675",
+          "lastPersonSignOff": null,
+          "commit": "6eb560370d40a451cbade06885715f5fa9551b95",
+          "commitAt": "2026-12-26T20:58:53Z",
+          "leadTimeHours": 0.9,
+          "behindFirst": {
+            "versions": 0,
+            "days": 0
+          },
+          "deploymentsLast7Days": 1,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-dashboard/deployments/releases/1.0.2675"
+        },
+        {
+          "name": "system",
+          "version": "1.0.348",
+          "deployedAt": "2026-12-26T23:10:41Z",
+          "signedOffBy": "cmdemo1-github",
+          "reason": "Auto-promoted after 60 minutes: pipeline change accepted (owner rule 2026-10-14), master green, no other flag; checks green (16 passed), deployment and health ok in tdd, no Hold label; run https://github.com/clearmeasure-aisf-sample-apps/cmdemo1-system/actions/runs/52019564660",
+          "lastPersonSignOff": null,
+          "commit": "09775cace83d9b73a1ed37492b1614dd174f4ee8",
+          "commitAt": "2026-12-26T21:44:49Z",
+          "leadTimeHours": 1.4,
+          "behindFirst": {
+            "versions": 0,
+            "days": 0
+          },
+          "deploymentsLast7Days": 1,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-system/deployments/releases/1.0.348"
+        }
+      ],
+      "health": {
+        "last24Hours": {
+          "reports": 24,
+          "healthy": 24
+        },
+        "last7Days": {
+          "reports": 104,
+          "healthy": 104
+        },
+        "lastFailure": null,
+        "containerApps": [
+          {
+            "name": "ui",
+            "last": {
+              "result": "healthy",
+              "at": "2026-12-26T23:37:45Z"
+            },
+            "last24Hours": {
+              "reports": 24,
+              "healthy": 24
+            },
+            "last7Days": {
+              "reports": 104,
+              "healthy": 104
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "staging",
+      "deployables": [
+        {
+          "name": "ui",
+          "version": "2.4.3372",
+          "deployedAt": "2026-12-12T07:52:07Z",
+          "signedOffBy": "cmdemo1-github",
+          "reason": "Auto-promoted: no flag. checks green (72 passed), deployment and health ok in uat, no pipeline change, no Hold label; run https://github.com/clearmeasure-aisf-sample-apps/cmdemo1-system/actions/runs/48948331227",
+          "lastPersonSignOff": null,
+          "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+          "commitAt": "2026-12-12T03:50:28Z",
+          "leadTimeHours": 4.0,
+          "behindFirst": {
+            "versions": 1,
+            "days": 0.1
+          },
+          "deploymentsLast7Days": 0,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-ui/deployments/releases/2.4.3372"
+        },
+        {
+          "name": "dashboard",
+          "version": "1.0.2675",
+          "deployedAt": "2026-12-26T23:10:22Z",
+          "signedOffBy": "cmdemo1-github",
+          "reason": "Auto-promoted after 60 minutes: pipeline change accepted (owner rule 2026-10-14), master green, no other flag; checks green (13 passed), deployment and health ok in uat, no Hold label; run https://github.com/clearmeasure-aisf-sample-apps/cmdemo1-system/actions/runs/52019564660",
+          "lastPersonSignOff": null,
+          "commit": "6eb560370d40a451cbade06885715f5fa9551b95",
+          "commitAt": "2026-12-26T20:58:53Z",
+          "leadTimeHours": 2.2,
+          "behindFirst": {
+            "versions": 0,
+            "days": 0
+          },
+          "deploymentsLast7Days": 1,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-dashboard/deployments/releases/1.0.2675"
+        },
+        {
+          "name": "system",
+          "version": "1.0.348",
+          "deployedAt": "2026-12-26T23:54:04Z",
+          "signedOffBy": "cmdemo1-github",
+          "reason": "Auto-promoted after 60 minutes: pipeline change accepted (owner rule 2026-10-14), master green, no other flag; checks green (16 passed), deployment and health ok in uat, no Hold label; run https://github.com/clearmeasure-aisf-sample-apps/cmdemo1-system/actions/runs/52026332528",
+          "lastPersonSignOff": null,
+          "commit": "09775cace83d9b73a1ed37492b1614dd174f4ee8",
+          "commitAt": "2026-12-26T21:44:49Z",
+          "leadTimeHours": 2.2,
+          "behindFirst": {
+            "versions": 0,
+            "days": 0
+          },
+          "deploymentsLast7Days": 1,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-system/deployments/releases/1.0.348"
+        }
+      ],
+      "health": {
+        "last24Hours": {
+          "reports": 24,
+          "healthy": 24
+        },
+        "last7Days": {
+          "reports": 104,
+          "healthy": 104
+        },
+        "lastFailure": null,
+        "containerApps": [
+          {
+            "name": "ui",
+            "last": {
+              "result": "healthy",
+              "at": "2026-12-26T23:37:32Z"
+            },
+            "last24Hours": {
+              "reports": 24,
+              "healthy": 24
+            },
+            "last7Days": {
+              "reports": 104,
+              "healthy": 104
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "prod",
+      "deployables": [
+        {
+          "name": "ui",
+          "version": "2.4.3372",
+          "deployedAt": "2026-12-12T08:58:27Z",
+          "signedOffBy": "cmdemo1-github",
+          "reason": "Auto-promoted: no flag. checks green (85 passed), deployment and health ok in staging, no pipeline change, no Hold label; run https://github.com/clearmeasure-aisf-sample-apps/cmdemo1-system/actions/runs/48953777164",
+          "lastPersonSignOff": null,
+          "commit": "ba738e0cf2478f3c9834dc74a21960e4ddcdae86",
+          "commitAt": "2026-12-12T03:50:28Z",
+          "leadTimeHours": 5.1,
+          "behindFirst": {
+            "versions": 1,
+            "days": 0.1
+          },
+          "deploymentsLast7Days": 0,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-ui/deployments/releases/2.4.3372"
+        },
+        {
+          "name": "dashboard",
+          "version": "1.0.2668",
+          "deployedAt": "2026-12-10T09:50:48Z",
+          "signedOffBy": "cmdemo1-github",
+          "reason": "Auto-promoted after 60 minutes: pipeline change accepted (owner rule 2026-10-14), master green, no other flag; checks green (12 passed), deployment and health ok in staging, no Hold label; run https://github.com/clearmeasure-aisf-sample-apps/cmdemo1-system/actions/runs/48517613824",
+          "lastPersonSignOff": null,
+          "commit": "6a5c569a26dfc1de4c6e5f076400c9d982659017",
+          "commitAt": "2026-12-10T07:19:02Z",
+          "leadTimeHours": 2.5,
+          "behindFirst": {
+            "versions": 1,
+            "days": 0.1
+          },
+          "deploymentsLast7Days": 0,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-dashboard/deployments/releases/1.0.2668"
+        },
+        {
+          "name": "system",
+          "version": "1.0.347",
+          "deployedAt": "2026-12-10T11:53:28Z",
+          "signedOffBy": "cmdemo1-github",
+          "reason": "Auto-promoted after 60 minutes: pipeline change accepted (owner rule 2026-10-14), master green, no other flag; checks green (16 passed), deployment and health ok in staging, no Hold label; run https://github.com/clearmeasure-aisf-sample-apps/cmdemo1-system/actions/runs/48538239556",
+          "lastPersonSignOff": null,
+          "commit": "2afa3f89448f85ce2e1b282830ed0aa13c5a4428",
+          "commitAt": "2026-12-10T07:15:28Z",
+          "leadTimeHours": 4.6,
+          "behindFirst": {
+            "versions": 1,
+            "days": 0.1
+          },
+          "deploymentsLast7Days": 0,
+          "failedLast7Days": 0,
+          "releaseUrl": "https://clearmeasure.octopus.app/app#/Spaces-355/projects/cmdemo1-system/deployments/releases/1.0.347"
+        }
+      ],
+      "health": {
+        "last24Hours": {
+          "reports": 24,
+          "healthy": 24
+        },
+        "last7Days": {
+          "reports": 104,
+          "healthy": 104
+        },
+        "lastFailure": null,
+        "containerApps": [
+          {
+            "name": "ui",
+            "last": {
+              "result": "healthy",
+              "at": "2026-12-26T23:37:45Z"
+            },
+            "last24Hours": {
+              "reports": 24,
+              "healthy": 24
+            },
+            "last7Days": {
+              "reports": 104,
+              "healthy": 104
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "failover": null
+}
