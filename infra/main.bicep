@@ -48,8 +48,9 @@ var sqlLocation = union({ sqlLocation: location }, system.system).sqlLocation
 var rawEnvironment = first(filter(system.environments, e => e.name == environmentName))!
 var environment = union({ appLocation: location, appCpu: '0.5' }, rawEnvironment)
 var capabilities = union(['baseline'], environment.capabilities)
-var systemAppEnvironment = union({ appEnvironment: {} }, system.azure).appEnvironment
-var usesSystemAppEnvironment = !empty(systemAppEnvironment)
+var rawSystemAppEnvironment = union({ appEnvironment: {} }, system.azure).appEnvironment
+var usesSystemAppEnvironment = !empty(rawSystemAppEnvironment)
+var systemAppEnvironment = union({ location: '', name: '', resourceGroup: '' }, rawSystemAppEnvironment)
 var sharedWith = string(union({ sharesAppEnvironmentWith: '' }, rawEnvironment).sharesAppEnvironmentWith)
 var hostEnvironment = empty(sharedWith) ? rawEnvironment : first(filter(system.environments, e => e.name == sharedWith))!
 var appLocation = usesSystemAppEnvironment ? string(systemAppEnvironment.location) : union({ appLocation: location }, hostEnvironment).appLocation
@@ -104,9 +105,9 @@ var azureExcludedDeployables = union({ azureExcludeDeployables: [] }, system.sys
 var hostedDeployables = filter(
   map(
     map(system.deployables, d => union({ hosting: 'containerapp', environments: [environmentName], environmentHosting: {} }, d)),
-    d => union(d, { hosting: d.environmentHosting[?environmentName] ?? d.hosting })
+    d => union(d, { hosting: any(d.environmentHosting)[?environmentName] ?? d.hosting })
   ),
-  d => contains(d.environments, environmentName) && !(d.?retired ?? false) && !contains(azureExcludedDeployables, d.name)
+  d => contains(d.environments, environmentName) && !(any(d).?retired ?? false) && !contains(azureExcludedDeployables, d.name)
 )
 // A container deployable may declare more (all optional, modules/containerapps.bicep): a size of its own (cpu, and
 // environmentCpu.<env> for one environment's size, the memory follows from it), one
@@ -158,7 +159,7 @@ var containerApps = map(containerDeployables, d => {
   name: d.name
   port: d.port
   healthPath: d.healthPath
-  cpu: string(d.environmentCpu[?environmentName] ?? d.cpu)
+  cpu: string(any(d.environmentCpu)[?environmentName] ?? d.cpu)
   alwaysOn: d.alwaysOn && (empty(d.alwaysOnEnvironments) || contains(d.alwaysOnEnvironments, environmentName))
   database: d.database
   urlSetting: d.urlSetting
@@ -166,7 +167,7 @@ var containerApps = map(containerDeployables, d => {
     ? ''
     : resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-${slug}-${environmentName}-${d.name}')
   settings: map(
-    items(union(d.settings, d.environmentSettings[?environmentName] ?? {})),
+    items(union(d.settings, any(d.environmentSettings)[?environmentName] ?? {})),
     s => { name: s.key, value: string(s.value) }
   )
   secrets: concat(
