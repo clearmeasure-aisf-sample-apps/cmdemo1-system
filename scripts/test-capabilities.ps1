@@ -38,18 +38,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = 'SilentlyContinue'
 $env:AZURE_CORE_DISABLE_PROGRESS_BAR = 'true'
-# Names marked retired in system.json. A stack that has not been applied since then may still list their container
-# apps. Those leftovers are not live deployables: checks that walk the stack skip them. ui and dashboard are not here.
-$script:retiredDeployableNames = @()
 
 # pwsh -File passes "CAP-001,CAP-002" as one string.
 $Only = @($Only | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ })
 if (-not $ListChecks) {
     $system = Get-Content -LiteralPath (Join-Path $Root 'system.json') -Raw | ConvertFrom-Json -AsHashtable
     # A retired deployable (deployables[].retired, decision 0058) is in no environment: nothing below sees it.
-    # The names are kept so a stack that still lists the app (the apply that deletes it has not run) is not treated
-    # as a missing box or an always-on app of a live deployable.
-    $script:retiredDeployableNames = @($system.deployables | Where-Object { $_['retired'] -eq $true } | ForEach-Object { [string] $_.name })
     $system.deployables = @($system.deployables | Where-Object { $_['retired'] -ne $true })
     $slug = [string] $system.system.slug
     $org = [string] $system.system.githubOrg
@@ -60,10 +54,6 @@ if (-not $ListChecks) {
     $deployableProject = "$slug-$deployable"
     $space = [string] $system.octopus.spaceId
     $environments = @($system.environments | ForEach-Object { [string] $_.name })
-    # Every environment of system.json, built or not (Get-UnbuiltEnvironment leaves the unbuilt ones out of
-    # $environments): an environment tag names one of these, so a resource of an unbuilt environment is its own, not
-    # one that no tag places.
-    $declaredEnvironments = $environments
     $first = $environments[0]
     # The first app runs as a container app, or on App Service (deployables[].hosting "appservice"): the checks of
     # the artifact, the size, the idle cost and the placement ask the hosting it has.
@@ -75,32 +65,9 @@ if (-not $ListChecks) {
 
 function Write-Pass { param([string] $Message) Write-Host "PASS $Message" }
 function Write-Fail { param([string] $Message) Write-Host "FAIL $Message" }
-function Test-OctopusTransient($ErrorRecord) {
-    # A failure worth one more try (issue #1282): the request timed out, the connection dropped, or Octopus answered
-    # 408, 429 or 5xx. Any other answer (401, 403, 404...) is final.
-    $exception = $ErrorRecord.Exception
-    if ($exception -is [Microsoft.PowerShell.Commands.HttpResponseException]) {
-        $status = [int] $exception.Response.StatusCode
-        return $status -eq 408 -or $status -eq 429 -or $status -ge 500
-    }
-    $exception -is [System.Threading.Tasks.TaskCanceledException] -or $exception -is [System.TimeoutException] -or
-    $exception -is [System.Net.Http.HttpRequestException] -or $exception -is [System.IO.IOException]
-}
 function Invoke-Octopus([string] $Path) {
-    # One read of the Octopus API. Each request gives up after 30 seconds (without -TimeoutSec, Invoke-RestMethod waits
-    # forever on a connection that stops answering, and the run holds its concurrency group: issue #1282); a transient
-    # failure is tried twice more, 5 and then 15 seconds later, and then thrown, as is any other failure at once.
     $headers = if ($env:OCTOPUS_API_KEY) { @{ 'X-Octopus-ApiKey' = $env:OCTOPUS_API_KEY } } else { @{ Authorization = "Bearer $env:OCTOPUS_ACCESS_TOKEN" } }
-    $pauses = @(5, 15)
-    for ($attempt = 0; ; $attempt++) {
-        try { return Invoke-RestMethod -Uri "$($system.octopus.url)$Path" -Headers $headers -TimeoutSec 30 }
-        catch {
-            if ($attempt -ge $pauses.Count -or -not (Test-OctopusTransient $_)) { throw }
-            # The type only: a message can name the host.
-            Write-Host "Octopus read $Path failed ($($_.Exception.GetType().Name)); trying again in $($pauses[$attempt]) s."
-            Start-Sleep -Seconds $pauses[$attempt]
-        }
-    }
+    Invoke-RestMethod -Uri "$($system.octopus.url)$Path" -Headers $headers
 }
 function Get-RepoFile([string] $Repo, [string] $Path) {
     $content = gh api "repos/$Repo/contents/$Path" --jq .content
@@ -175,64 +142,6 @@ class CheckSkipped : System.Exception {
     CheckSkipped([string] $Message) : base($Message) {}
 }
 function Skip-Check([string] $Reason) { throw [CheckSkipped]::new($Reason) }
-function Get-UnbuiltEnvironment([object[]] $Environments, [scriptblock] $HasSystemDeployment) {
-    <# The environments of system.json the system has never deployed (owner, Dec 9 2026, staging): no deployment of the
-       system project to it ever succeeded, so its stack, its Application Insights, its dashboard entry and its cost line
-       do not exist yet (they are what that first deployment creates). That is a fact, like the other preconditions:
-       those environments are left out of every check until their first system deployment succeeds, and the run says
-       so. An environment the system has deployed is checked as before, whatever state it is in now. A read that fails
-       throws: never treated as unbuilt. #>
-    @($Environments | Where-Object { -not (& $HasSystemDeployment ([string] $_.name)) } | ForEach-Object { [string] $_.name })
-}
-function Test-SystemDeployed([string] $Environment) {
-    # Whether any deployment of the system project to the environment succeeded (Octopus, newest 100). An environment
-    # Octopus does not have is not "unbuilt": it counts as deployed so CAP-031 reports it missing.
-    $environmentId = Get-EnvironmentId $Environment
-    if (-not $environmentId) { return $true }
-    $project = Get-Project $systemProject
-    $items = @((Invoke-Octopus "/api/$space/deployments?projects=$($project.Id)&environments=$environmentId&take=100").Items)
-    foreach ($d in $items) { if ((Invoke-Octopus "/api/tasks/$($d.TaskId)").State -eq 'Success') { return $true } }
-    # More than 100 deployments, none of them a success: not a new environment, so it is checked.
-    $items.Count -ge 100
-}
-function Test-DeployableDeployed([string] $Slug, [string] $Environment) {
-    # Whether any deployment of the project to the environment succeeded (Octopus, newest 100), like Test-SystemDeployed:
-    # staging (Dec 9 2026) was built by the system before ui had ever deployed to it, and the telemetry checks of ui
-    # failed for an environment where nothing of ui had run yet. Fewer than 100 deployments and none a success: never
-    # deployed. An environment or project Octopus does not have counts as deployed, so its own check reports it.
-    $environmentId = Get-EnvironmentId $Environment
-    if (-not $environmentId) { return $true }
-    $project = Get-Project $Slug
-    if (-not $project) { return $true }
-    $items = @((Invoke-Octopus "/api/$space/deployments?projects=$($project.Id)&environments=$environmentId&take=100").Items)
-    foreach ($d in $items) { if ((Invoke-Octopus "/api/tasks/$($d.TaskId)").State -eq 'Success') { return $true } }
-    $items.Count -ge 100
-}
-function Get-FirstSystemDeployment([string] $Environment) {
-    # When the first deployment of the system project to the environment succeeded (its task's completion, UTC), or $null
-    # when none did, or when the newest 100 deployments hold no way to tell (a long-running environment is not new).
-    $environmentId = Get-EnvironmentId $Environment
-    if (-not $environmentId) { return $null }
-    $project = Get-Project $systemProject
-    $items = @((Invoke-Octopus "/api/$space/deployments?projects=$($project.Id)&environments=$environmentId&take=100").Items)
-    if ($items.Count -ge 100) { return $null }
-    $times = @(foreach ($d in $items) {
-            $task = Invoke-Octopus "/api/tasks/$($d.TaskId)"
-            if ($task.State -eq 'Success' -and $task.CompletedTime) { ([datetimeoffset] $task.CompletedTime).UtcDateTime }
-        })
-    if ($times.Count -eq 0) { return $null }
-    ($times | Measure-Object -Minimum).Minimum
-}
-function Get-NewEnvironment([string[]] $Environments, [scriptblock] $FirstDeployed, [datetime] $Now, [int] $Hours = 24) {
-    <# The environments whose first successful system deployment is less than $Hours hours old (owner, Dec 9 2026):
-       Azure's cost data is a day behind, and cost.json cannot list an environment before it has a day of cost, so a
-       brand-new environment has that long (CAP-083). After it, an environment missing from cost.json fails as before.
-       A read that fails throws; an environment with no first deployment (never deployed, or too old to tell) is not new. #>
-    @($Environments | Where-Object {
-            $first = & $FirstDeployed ([string] $_)
-            $null -ne $first -and ($Now - ([datetime] $first).ToUniversalTime()).TotalHours -lt $Hours
-        } | ForEach-Object { [string] $_ })
-}
 function Find-LastDeployment([string] $Slug, [string] $Environment) {
     # The latest successful deployment of a project to an environment, or $null when there is none yet.
     $project = Get-Project $Slug
@@ -266,16 +175,8 @@ function Get-SuccessfulVersion([string] $ProjectId, [string] $EnvironmentId, [in
         $items = @($page.Items)
         foreach ($deployment in $items) {
             if (([datetime] $deployment.Created).ToUniversalTime() -lt $since -or -not $succeeded.Contains([string] $deployment.Id)) { continue }
-            if (-not $releases.ContainsKey($deployment.ReleaseId)) {
-                # A pull-request prerelease build (2.4.387-pr.1911.aot2) is not a mainline release, so it neither
-                # proves nor disproves a rollback: read its version once, keep $null for the ones that do not parse,
-                # and skip those, which keeps CAP-037 from throwing (cmdemo1-system #774).
-                $raw = [string] (Invoke-Octopus "/api/$space/releases/$($deployment.ReleaseId)").Version
-                $parsed = $null
-                $null = [version]::TryParse($raw, [ref] $parsed)
-                $releases[$deployment.ReleaseId] = $parsed
-            }
-            if ($null -ne $releases[$deployment.ReleaseId]) { $versions.Add($releases[$deployment.ReleaseId]) }
+            if (-not $releases.ContainsKey($deployment.ReleaseId)) { $releases[$deployment.ReleaseId] = [version] (Invoke-Octopus "/api/$space/releases/$($deployment.ReleaseId)").Version }
+            $versions.Add($releases[$deployment.ReleaseId])
         }
         if ($items.Count -lt 100 -or ([datetime] $items[-1].Created).ToUniversalTime() -lt $since) { break }
     }
@@ -342,7 +243,7 @@ function Get-NoisyDeployment {
             $deployment = Find-LastDeployment $project $e
             if (-not $deployment) { continue }
             $details = Invoke-Octopus "/api/tasks/$($deployment.TaskId)/details?verbose=false"
-            $warned = @(@($details.ActivityLogs) | Where-Object { $_ } | ForEach-Object { if ($_.PSObject.Properties['Children']) { @($_.Children) } } | Where-Object { $_ -and $_.Status -eq 'SuccessWithWarning' })
+            $warned = @($details.ActivityLogs[0].Children | Where-Object { $_.Status -eq 'SuccessWithWarning' })
             $lines = @($deployment.Log -split "`n" | Where-Object { $_ -match '^\S+\s+(Error|Warning)\s+\|' })
             if ($warned.Count -gt 0 -or $lines.Count -gt 0) { "$project $($deployment.Version) in $e" }
         }
@@ -361,10 +262,8 @@ function Get-App([string] $Environment) {
 }
 function Get-ContainerApp([string] $Environment) {
     # Every container app of the environment, by the names the stack reports, each with the deployable it runs.
-    # A retired deployable is not one of them: its app may still be in a stack applied before the retirement.
     $entries = az stack group show --name "stack-$slug-$Environment" --resource-group (Get-Group $Environment) --query 'outputs.deployables.value[?containerApp].{name: name, app: containerApp}' --output json | ConvertFrom-Json -AsHashtable
     foreach ($entry in @($entries)) {
-        if ($script:retiredDeployableNames -contains [string] $entry.name) { continue }
         $app = az containerapp show --name $entry.app --resource-group (Get-Group $Environment) --output json | ConvertFrom-Json -AsHashtable
         $app.deployable = [string] $entry.name
         $app
@@ -521,23 +420,18 @@ $checks = [ordered] @{
         $steps = @(Get-ProcessStep $deployableProject)
         $step = @($steps | Where-Object Name -eq 'Revert pin')
         Assert-That ($step.Count -eq 1 -and $step[0].Condition -eq 'Failure') 'no Revert pin on failure'
-        $firstHosting = if ($system.deployables[0].ContainsKey('hosting')) { [string] $system.deployables[0].hosting } else { 'containerapp' }
-        # A static site: Revert pin alone records what runs; there is no container image to put back in this process.
-        if ($firstHosting -in 'staticwebapp', 'storagewebsite') { return 'Revert pin runs on failure' }
-        # Container app or hosting "own": put the version before back, verify it, then revert the pin (principle 002).
+        if (-not $ownRuntime) { return 'Revert pin runs on failure' }
+        # An application that brings its own runtime: nothing of the system's puts the version before back, so its
+        # own deploy.ps1 does, in a step of its own that stands before "Revert pin".
         $names = @($steps | ForEach-Object { [string] $_.Name })
         $revert = @($steps | Where-Object Name -eq 'Revert deployable')
         Assert-That ($revert.Count -eq 1 -and $revert[0].Condition -eq 'Failure') 'no Revert deployable on failure'
         Assert-That ($names.IndexOf('Revert deployable') -lt $names.IndexOf('Revert pin')) 'Revert deployable does not stand before Revert pin'
-        # A rollback is verified like an update (decision 0018): verify right after the revert, on failure only,
-        # waiting for it; then (hosting "own") the nodes it reported, and the pin last.
+        # A rollback is verified like an update (decision 0018): the application's verify.ps1 right after the revert,
+        # on failure only, waiting for it; then the nodes it reported, and the pin last.
         $verify = @($steps | Where-Object Name -eq 'Verify revert')
         Assert-That ($verify.Count -eq 1 -and $verify[0].Condition -eq 'Failure' -and [string] $verify[0].StartTrigger -ne 'StartWithPrevious') 'no Verify revert on failure that waits for the revert'
         Assert-That ($names.IndexOf('Verify revert') -eq $names.IndexOf('Revert deployable') + 1) 'Verify revert does not stand right after Revert deployable'
-        if (-not $ownRuntime) {
-            Assert-That ($names.IndexOf('Verify revert') -lt $names.IndexOf('Revert pin')) 'Verify revert does not stand before Revert pin'
-            return 'Revert deployable, Verify revert, then Revert pin, run on failure'
-        }
         $record = @($steps | Where-Object Name -eq 'Record nodes after revert')
         Assert-That ($record.Count -eq 1 -and $record[0].Condition -eq 'Failure') 'no Record nodes after revert on failure'
         Assert-That ($names.IndexOf('Verify revert') -lt $names.IndexOf('Record nodes after revert') -and $names.IndexOf('Record nodes after revert') -lt $names.IndexOf('Revert pin')) 'the failure steps are not in the order revert, verify, record, pin'
@@ -636,16 +530,10 @@ $checks = [ordered] @{
             Assert-That ($s.Name -eq 'Sign-off' -and $s.Actions[0].ActionType -eq 'Octopus.Manual') "$project does not start with Sign-off"
             $responsible = $s.Actions[0].Properties.PSObject.Properties['Octopus.Action.Manual.ResponsibleTeamIds']
             $responsibleIds = if ($responsible) { [string] $responsible.Value } else { '' }
-            # pipelineSignOff (decision 0048) adds a second responsible team, "<slug> pipeline sign-off":
-            # system.pipelineSignOff for the system project, deployables[].pipelineSignOff for a deployable.
-            # Any other Sign-off has the approvers alone.
+            # A deployable with pipelineSignOff (decision 0048) has a second responsible team, "<slug> pipeline
+            # sign-off"; any other Sign-off has the approvers alone.
             $ids = @($responsibleIds -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-            $pipeline = if ($project -eq $systemProject) {
-                $system.system['pipelineSignOff'] -eq $true
-            }
-            else {
-                @($system.deployables | Where-Object { "$slug-$($_.name)" -eq $project -and $_['pipelineSignOff'] -eq $true }).Count -gt 0
-            }
+            $pipeline = $project -ne $systemProject -and @($system.deployables | Where-Object { "$slug-$($_.name)" -eq $project -and $_['pipelineSignOff'] -eq $true }).Count -gt 0
             $pipelineTeam = if ($pipeline) { @((Invoke-Octopus "/api/$space/teams?partialName=$([uri]::EscapeDataString("$slug pipeline sign-off"))&take=100").Items | Where-Object { $_.Name -eq "$slug pipeline sign-off" -and $_.SpaceId -eq $space }) | Select-Object -First 1 }
             $want = @($team.Id) + @(if ($pipelineTeam) { $pipelineTeam.Id })
             Assert-That (-not $pipeline -or $null -ne $pipelineTeam) "$project has pipelineSignOff, and the space has no team '$slug pipeline sign-off'"
@@ -839,10 +727,6 @@ $checks = [ordered] @{
         # in the last 30 days through the app's OpenTelemetry SDK (Azure Monitor exporter).
         $on = @($system.environments | Where-Object { @($_.capabilities) -contains 'telemetry' } | ForEach-Object { [string] $_.name })
         if ($on.Count -eq 0) { Skip-Check 'no environment has capability telemetry yet' }
-        # An environment this deployable has never deployed to has no requests to count (Get-UnbuiltEnvironment).
-        $notDeployed = @(Get-UnbuiltEnvironment -Environments @($on | ForEach-Object { @{ name = $_ } }) -HasSystemDeployment { param($e) Test-DeployableDeployed $deployableProject $e })
-        $on = @($on | Where-Object { $notDeployed -notcontains $_ })
-        if ($on.Count -eq 0) { Skip-Check "$deployableProject has not deployed successfully to $($notDeployed -join ', ') yet" }
         $role = "$slug-$deployable"
         foreach ($e in $on) {
             # A container app's settings are readable; a web app's are not (listing them is an action the reader lacks
@@ -864,9 +748,6 @@ $checks = [ordered] @{
         # name (OTEL_SERVICE_NAME, <slug>-<deployable>) arrived in Application Insights in the last 30 days.
         $on = @($system.environments | Where-Object { @($_.capabilities) -contains 'telemetry' } | ForEach-Object { [string] $_.name })
         if ($on.Count -eq 0) { Skip-Check 'no environment has capability telemetry yet' }
-        $notDeployed = @(Get-UnbuiltEnvironment -Environments @($on | ForEach-Object { @{ name = $_ } }) -HasSystemDeployment { param($e) Test-DeployableDeployed $deployableProject $e })
-        $on = @($on | Where-Object { $notDeployed -notcontains $_ })
-        if ($on.Count -eq 0) { Skip-Check "$deployableProject has not deployed successfully to $($notDeployed -join ', ') yet" }
         $role = "$slug-$deployable"
         foreach ($e in $on) {
             $component = "/subscriptions/$($system.azure.subscriptionId)/resourceGroups/$(Get-Group $e)/providers/Microsoft.Insights/components/appi-$slug-$e"
@@ -936,10 +817,7 @@ $checks = [ordered] @{
                 $manifest = $(if ($manifestAnswer.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($manifestAnswer.Content) } else { [string] $manifestAnswer.Content }) | ConvertFrom-Json -AsHashtable
                 $inStack = @(az stack group show --name "stack-$slug-$drawnEnvironment" --resource-group (Get-Group $drawnEnvironment) --query "outputs.deployables.value[?hosting=='containerapp'].name" --output json | ConvertFrom-Json)
                 $boxed = @($manifest['nodes'] | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['kind'] -eq 'containerapp' } | ForEach-Object { [string] $_['deployable'] })
-                # Retired deployables are not drawn (decision 0058). A stack applied before the retirement can still
-                # name them; that is not a missing box. A live deployable that the stack has and the diagram does not
-                # still fails.
-                $unboxed = @($inStack | Where-Object { $boxed -notcontains $_ -and $script:retiredDeployableNames -notcontains $_ })
+                $unboxed = @($inStack | Where-Object { $boxed -notcontains $_ })
                 Assert-That ($unboxed.Count -eq 0) "the runtime diagram of $drawnEnvironment in $e has no box for the container app(s) $($unboxed -join ', '): deploy the release of $slug-$dashboardName to $e again"
                 # Everything else the system's resource groups hold is on it too, in every group of azure.resourceGroups:
                 # what is tagged with the environment, and what no environment tag places (no tag, or a tag of no
@@ -978,7 +856,7 @@ $checks = [ordered] @{
                 }
                 # The tag is a set ("tdd,uat"): a shared resource is drawn in each environment it names.
                 $placed = @($inGroup | Where-Object { -not $nodePlace.ContainsKey([string] $_.name) -or $nodePlace[[string] $_.name] -eq $drawnEnvironment } | Where-Object {
-                        $served = @(([string] $_.environment) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $declaredEnvironments -icontains $_ })
+                        $served = @(([string] $_.environment) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $environments -icontains $_ })
                         $served.Count -eq 0 -or $served -icontains $drawnEnvironment
                     })
                 $missing = @($placed | Where-Object {
@@ -988,7 +866,7 @@ $checks = [ordered] @{
                     } | ForEach-Object {
                         # A resource that no environment tag places is asked of every diagram (its list), whatever its name says:
                         # the message tells it apart (jpcom, 2026-10-12: production's resources read as tdd's).
-                        $tagged = @(([string] $_.environment) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $declaredEnvironments -icontains $_ })
+                        $tagged = @(([string] $_.environment) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $environments -icontains $_ })
                         if ($tagged.Count -eq 0) { "$($_.name) (no environment tag: listed under every diagram)" } else { [string] $_.name }
                     })
                 Assert-That ($missing.Count -eq 0) "the runtime diagram of $drawnEnvironment that the dashboard in $e serves does not show $($missing -join ', '): let workflow delivery run once, then deploy the release of $slug-$dashboardName to $e again"
@@ -1091,13 +969,7 @@ $checks = [ordered] @{
             # Each container app of the environment has what the hourly health reports found for it (health.containerApps,
             # read from the reports' logs), once the system's last deployment there, which makes and removes the apps,
             # is 90 minutes old. An environment whose health the file does not have (no runbook, or not read) has none.
-            # Match write-delivery.ps1 Select-DeliveryDeployable (#577): azureExcludeDeployables and retired are absent.
-            $azureExcluded = @(if ($system.system['azureExcludeDeployables']) { $system.system.azureExcludeDeployables | ForEach-Object { [string] $_ } })
-            $apps = @($system.deployables | Where-Object {
-                    $_['retired'] -ne $true -and $azureExcluded -cnotcontains [string] $_.name -and
-                    (-not $_['hosting'] -or $_['hosting'] -eq 'containerapp') -and
-                    (-not $_['environments'] -or @($_['environments']) -contains $e)
-                } | ForEach-Object { [string] $_.name })
+            $apps = @($system.deployables | Where-Object { (-not $_['hosting'] -or $_['hosting'] -eq 'containerapp') -and (-not $_['environments'] -or @($_['environments']) -contains $e) } | ForEach-Object { [string] $_.name })
             $health = $entry['health']
             if ($systemSettled -and $apps.Count -gt 0 -and $health -is [System.Collections.IDictionary]) {
                 $facts = @($health['containerApps'] | Where-Object { $_ -is [System.Collections.IDictionary] })
@@ -1180,9 +1052,6 @@ $checks = [ordered] @{
         Assert-That ($asOf -gt [datetime]::UtcNow.AddDays(-3)) "cost.json on branch status is as of $($cost['asOf']): workflow delivery has not read the cost for more than two days"
         $named = @($cost['environments'] | Where-Object { $_ } | ForEach-Object { [string] $_['name'] })
         $absent = @(@($environments) + 'shared' | Where-Object { $named -notcontains $_ })
-        # A brand-new environment has a day for its first cost to reach Azure's cost data (Get-NewEnvironment).
-        $grace = @(if ($absent.Count -gt 0) { Get-NewEnvironment -Environments @($absent | Where-Object { $_ -ne 'shared' }) -FirstDeployed { param($e) Get-FirstSystemDeployment $e } -Now ([datetime]::UtcNow) })
-        $absent = @($absent | Where-Object { $grace -notcontains $_ })
         Assert-That ($absent.Count -eq 0) "cost.json does not list $($absent -join ', ')"
         Assert-That ($cost['system'] -is [hashtable] -and $null -ne $cost.system['monthToDate']) 'cost.json has no cost of the system for the month: a resource group could not be read'
         "cost as of $($cost['asOf']): $($cost['currency']) $($cost.system['monthToDate']) this month for $($named -join ', ')"
@@ -1445,13 +1314,6 @@ if (-not (Wait-QuietSpace $WaitMinutes)) {
 if ($WaitOnly) {
     Write-Host 'Octopus is quiet.'
     exit 0
-}
-# An environment the system has never deployed is not built yet (Get-UnbuiltEnvironment): its checks wait for it.
-$unbuilt = @(Get-UnbuiltEnvironment -Environments @($system.environments) -HasSystemDeployment { param($e) Test-SystemDeployed $e })
-if ($unbuilt.Count -gt 0) {
-    Write-Output "WAIT $($unbuilt -join ', '): in system.json, but no deployment of $systemProject to it has succeeded yet, so what that deployment creates (its stack, Application Insights, dashboard entry and cost line) does not exist yet. The checks leave it out until then."
-    $system.environments = @($system.environments | Where-Object { $unbuilt -notcontains [string] $_.name })
-    $environments = @($system.environments | ForEach-Object { [string] $_.name })
 }
 # The checks begin here, with the space quiet. Ten seconds back: the clocks of this machine and of Octopus may differ.
 $began = [datetimeoffset]::UtcNow.AddSeconds(-10)

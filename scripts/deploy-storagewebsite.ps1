@@ -33,13 +33,13 @@ function Get-StorageContentType {
     # Set explicitly: what az guesses depends on the worker's az and Python versions.
     param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Extension)
     $types = @{
-        '.html'        = 'text/html;charset=utf-8'
-        '.htm'         = 'text/html;charset=utf-8'
-        '.css'         = 'text/css;charset=utf-8'
-        '.js'          = 'text/javascript;charset=utf-8'
-        '.mjs'         = 'text/javascript;charset=utf-8'
-        '.json'        = 'application/json;charset=utf-8'
-        '.map'         = 'application/json;charset=utf-8'
+        '.html'        = 'text/html; charset=utf-8'
+        '.htm'         = 'text/html; charset=utf-8'
+        '.css'         = 'text/css; charset=utf-8'
+        '.js'          = 'text/javascript; charset=utf-8'
+        '.mjs'         = 'text/javascript; charset=utf-8'
+        '.json'        = 'application/json; charset=utf-8'
+        '.map'         = 'application/json; charset=utf-8'
         '.webmanifest' = 'application/manifest+json'
         '.wasm'        = 'application/wasm'
         '.dat'         = 'application/octet-stream'
@@ -57,8 +57,8 @@ function Get-StorageContentType {
         '.woff2'       = 'font/woff2'
         '.ttf'         = 'font/ttf'
         '.otf'         = 'font/otf'
-        '.txt'         = 'text/plain;charset=utf-8'
-        '.puml'        = 'text/plain;charset=utf-8'
+        '.txt'         = 'text/plain; charset=utf-8'
+        '.puml'        = 'text/plain; charset=utf-8'
         '.xml'         = 'application/xml'
         '.gz'          = 'application/gzip'
     }
@@ -67,22 +67,8 @@ function Get-StorageContentType {
     return 'application/octet-stream'
 }
 
-function Get-UnsafeStorageArgument {
-    # The arguments a shell would change. az on the Octopus worker is a wrapper script that passes its arguments on
-    # unquoted, so the worker's shell splits a value at a space and expands *, ? and [...] against the working directory
-    # (Deployments-61448: '--num-results *' became the names of the files of the step's folder, "unrecognized
-    # arguments"). Every argument of every az command here must be free of whitespace and glob characters.
-    param([AllowEmptyCollection()] [string[]] $Arguments)
-    @($Arguments | Where-Object { $_ -match '[\s*?\[\]]' })
-}
-
 function Invoke-StorageCommand {
     param([Parameter(Mandatory)] [string[]] $Arguments)
-    $unsafe = @(Get-UnsafeStorageArgument -Arguments $Arguments)
-    if ($unsafe.Count -gt 0) {
-        # Refused before az runs: the worker's shell would split or expand it (see Get-UnsafeStorageArgument).
-        return @{ Output = [string[]] @(); Errors = [string[]] @("argument(s) a shell would split or expand: $($unsafe -join ', ')"); Code = [int] 2 }
-    }
     $PSNativeCommandUseErrorActionPreference = $false
     $written = @(az @Arguments 2>&1)
     $code = $LASTEXITCODE
@@ -97,17 +83,6 @@ function Invoke-StorageCommand {
     return @{ Output = [string[]] $output; Errors = $errors; Code = [int] $code }
 }
 
-function Get-StorageBlobName {
-    # The blob names of the JSON az storage blob list wrote (its lines), one by one (callers wrap them in @());
-    # fails when the listing reached the limit.
-    param([AllowEmptyCollection()] [string[]] $Lines, [int] $Limit = 5000)
-    $text = ($Lines -join "`n").Trim()
-    if (-not $text) { return }
-    $names = [string[]] @(@($text | ConvertFrom-Json -AsHashtable -NoEnumerate) | ForEach-Object { $_ } | Where-Object { $_ -is [System.Collections.IDictionary] } | ForEach-Object { [string] $_['name'] } | Where-Object { $_ })
-    if ($names.Count -ge $Limit) { throw "the listing reached $Limit names; this step lists at most $Limit files" }
-    $names
-}
-
 function Publish-StorageWebsite {
     # -Folder (the release's files and the topology this step wrote) onto the static website of storage account
     # -Account; -Url is the site's address, and -Generated the time stamp of the topology it must then serve.
@@ -118,9 +93,7 @@ function Publish-StorageWebsite {
         [Parameter(Mandatory)] [string] $Generated
     )
     $login = @('--account-name', $Account, '--auth-mode', 'login', '--only-show-errors')
-    # No '--num-results *' and no '--query [].name': both are glob patterns to the worker's shell. At most 5000 names
-    # (az's page; a release of this size has a few hundred files), as JSON, read here; reaching the limit fails below.
-    $list = @('storage', 'blob', 'list', '--container-name', '$web', '--num-results', '5000', '--output', 'json') + $login
+    $list = @('storage', 'blob', 'list', '--container-name', '$web', '--num-results', '*', '--query', '[].name', '--output', 'tsv') + $login
     $switched = Invoke-StorageCommand -Arguments (@('storage', 'blob', 'service-properties', 'update', '--static-website', 'true', '--index-document', 'index.html', '--404-document', '404.html', '--output', 'none') + $login)
     if ($switched.Code -ne 0 -or $switched.Errors.Count -gt 0) {
         Fail-Step "The static website of $Account could not be switched on (exit code $($switched.Code)): $($switched.Errors -join ' ')"
@@ -139,7 +112,7 @@ function Publish-StorageWebsite {
         Write-Host "The files of $Account cannot be listed yet (a role assigned moments ago, or a new `$web container); retrying in 30 seconds."
         Start-Sleep -Seconds 30
     }
-    $before = @(Get-StorageBlobName -Lines $listing.Output)
+    $before = @($listing.Output | Where-Object { $_ })
 
     $names = [Collections.Generic.List[string]]::new()
     $batches = [ordered] @{}
@@ -185,7 +158,7 @@ function Publish-StorageWebsite {
     if ($after.Code -ne 0 -or $after.Errors.Count -gt 0) {
         Fail-Step "The files of $Account could not be listed after the upload (exit code $($after.Code)): $($after.Errors -join ' ')"
     }
-    $held = @(Get-StorageBlobName -Lines $after.Output)
+    $held = @($after.Output | Where-Object { $_ })
     $missing = @($names | Where-Object { $held -cnotcontains $_ })
     $extra = @($held | Where-Object { $names -cnotcontains $_ })
     if ($missing.Count -gt 0 -or $extra.Count -gt 0) {
