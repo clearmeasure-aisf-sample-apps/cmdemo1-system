@@ -59,7 +59,7 @@ jobs:
     outputs:
       released: ${{ steps.order.outputs.release }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       # The standard's actions and std/ files (std-v1.3): a released tag of cmdemo1-system (std-vX or std-vX.Y), checked
       # out on its own path without credentials; or "self", only in cmdemo1-system itself (std-selftest), where the caller's
@@ -76,7 +76,7 @@ jobs:
           fi
           echo "::error::std-ref must be a pipeline standard tag, std-vX or std-vX.Y (got '$STD_REF'); 'self' only in $STD_REPO"
           exit 1
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         # Only the tag the step above validated (its output), never the raw input.
         if: steps.standard.outputs.tag != ''
         with: { repository: "${{ env.STD_REPO }}", ref: "${{ steps.standard.outputs.tag }}", path: .std, persist-credentials: false, sparse-checkout: .github/actions }

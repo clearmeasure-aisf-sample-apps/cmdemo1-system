@@ -61,7 +61,7 @@ jobs:
       language: ${{ steps.flags.outputs.language }}
       dependencies: ${{ steps.flags.outputs.dependencies }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
       # The standard's actions and std/ files (std-v1.3): a released tag of cmdemo1-system (std-vX or std-vX.Y), checked
       # out on its own path without credentials; or "self", only in cmdemo1-system itself (std-selftest), where the caller's
       # own checkout is the standard. Anything else (a branch, a sha, a pull request ref) fails closed: never checked out here.
@@ -77,7 +77,7 @@ jobs:
           fi
           echo "::error::std-ref must be a pipeline standard tag, std-vX or std-vX.Y (got '$STD_REF'); 'self' only in $STD_REPO"
           exit 1
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         # Only the tag the step above validated (its output), never the raw input.
         if: steps.standard.outputs.tag != ''
         with: { repository: "${{ env.STD_REPO }}", ref: "${{ steps.standard.outputs.tag }}", path: .std, persist-credentials: false, sparse-checkout: ".github/actions\nstd" }
@@ -137,7 +137,7 @@ jobs:
       CFG: ${{ needs.config.outputs.json }}
       VERSION: ${{ needs.config.outputs.version }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       # The standard's actions and std/ files (std-v1.3): a released tag of cmdemo1-system (std-vX or std-vX.Y), checked
       # out on its own path without credentials; or "self", only in cmdemo1-system itself (std-selftest), where the caller's
@@ -154,7 +154,7 @@ jobs:
           fi
           echo "::error::std-ref must be a pipeline standard tag, std-vX or std-vX.Y (got '$STD_REF'); 'self' only in $STD_REPO"
           exit 1
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         # Only the tag the step above validated (its output), never the raw input.
         if: steps.standard.outputs.tag != ''
         with: { repository: "${{ env.STD_REPO }}", ref: "${{ steps.standard.outputs.tag }}", path: .std, persist-credentials: false, sparse-checkout: ".github/actions\nstd" }
@@ -258,7 +258,7 @@ jobs:
       CFG: ${{ needs.config.outputs.json }}
       STD: ${{ needs.config.outputs.std }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
 
       - name: Read settings
@@ -380,7 +380,7 @@ jobs:
       matrix:
         language: ${{ fromJSON(needs.config.outputs.codeql) }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
       - uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
@@ -411,7 +411,7 @@ jobs:
     env:
       CFG: ${{ needs.config.outputs.json }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
       - name: Set up .NET (global.json)
         if: needs.config.outputs.dotnet_version == ''
         uses: actions/setup-dotnet@v6
@@ -444,7 +444,7 @@ jobs:
       CFG: ${{ needs.config.outputs.json }}
       STD: ${{ needs.config.outputs.std }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - name: Settings (linter and fail threshold from the standard; baseline from the repository)
         id: q
@@ -485,7 +485,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       # The standard's actions and std/ files (std-v1.3): a released tag of cmdemo1-system (std-vX or std-vX.Y), checked
       # out on its own path without credentials; or "self", only in cmdemo1-system itself (std-selftest), where the caller's
@@ -502,7 +502,7 @@ jobs:
           fi
           echo "::error::std-ref must be a pipeline standard tag, std-vX or std-vX.Y (got '$STD_REF'); 'self' only in $STD_REPO"
           exit 1
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         # Only the tag the step above validated (its output), never the raw input.
         if: steps.standard.outputs.tag != ''
         with: { repository: "${{ env.STD_REPO }}", ref: "${{ steps.standard.outputs.tag }}", path: .std, persist-credentials: false, sparse-checkout: ".github/actions\nstd" }
@@ -517,7 +517,7 @@ jobs:
     env:
       CFG: ${{ needs.config.outputs.json }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
       - name: Set up .NET (global.json)
         if: needs.config.outputs.dotnet_version == ''
         uses: actions/setup-dotnet@v6
