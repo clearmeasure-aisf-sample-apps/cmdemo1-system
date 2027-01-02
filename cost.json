@@ -1,0 +1,76 @@
+{
+  "generated": "2027-01-02T06:43:54Z",
+  "currency": "USD",
+  "asOf": "2027-01-01",
+  "system": {
+    "yesterday": 0.82,
+    "last7Days": 15.34,
+    "monthToDate": 0.82
+  },
+  "environments": [
+    {
+      "name": "tdd",
+      "yesterday": 0.17,
+      "last7Days": 4.32,
+      "monthToDate": 0.17,
+      "topServices": [
+        {
+          "name": "SQL Database",
+          "monthToDate": 0.15
+        }
+      ]
+    },
+    {
+      "name": "uat",
+      "yesterday": 0.15,
+      "last7Days": 3.12,
+      "monthToDate": 0.15,
+      "topServices": [
+        {
+          "name": "SQL Database",
+          "monthToDate": 0.15
+        }
+      ]
+    },
+    {
+      "name": "staging",
+      "yesterday": 0.15,
+      "last7Days": 3.53,
+      "monthToDate": 0.15,
+      "topServices": [
+        {
+          "name": "SQL Database",
+          "monthToDate": 0.15
+        }
+      ]
+    },
+    {
+      "name": "prod",
+      "yesterday": 0.16,
+      "last7Days": 3.02,
+      "monthToDate": 0.16,
+      "topServices": [
+        {
+          "name": "SQL Database",
+          "monthToDate": 0.15
+        }
+      ]
+    },
+    {
+      "name": "shared",
+      "yesterday": 0.19,
+      "last7Days": 1.35,
+      "monthToDate": 0.19,
+      "topServices": [
+        {
+          "name": "Container Registry",
+          "monthToDate": 0.18
+        },
+        {
+          "name": "Azure Monitor",
+          "monthToDate": 0.02
+        }
+      ]
+    }
+  ]
+}
